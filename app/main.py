@@ -105,7 +105,7 @@ def state():
     with store.lock:
         jobs = sorted(store.jobs, key=lambda j: j["created"], reverse=True)
         profiles = [dict(p, login_open=chrome.login_running(p["id"]), watching=p["id"] in worker.watch_logins,
-                         in_use=p["id"] in worker.busy_profiles) for p in store.profiles]
+                         in_use=p["id"] in worker.busy_profiles and p["id"] in [store.get_job(j).get("profile_id") for j in worker.running_jobs() if store.get_job(j)]) for p in store.profiles]
         logs = store.logs[-200:]
     known = [p["credits"] for p in profiles if p["enabled"] and p["credits"] is not None]
     cost = worker.cost_for(cfg["default_model"])
@@ -350,7 +350,7 @@ def login_profile(pid: str):
         worker.queue_credit_check(pid)
         return {"ok": True}
     if pid in worker.busy_profiles:
-        raise HTTPException(400, "Akun ini sedang dipakai untuk generate. Tunggu sampai selesai.")
+        raise HTTPException(400, "Akun ini sedang dicek atau dipakai generate. Tunggu beberapa detik lalu coba lagi.")
     try:
         chrome.open_for_login(cfg, pid, store.profile_dir(prof), cfg["flow_url"])
     except Exception as e:

@@ -29,6 +29,7 @@ class Worker:
         self.running = {}  # nomor slot -> id job / tugas
         self.watch_logins = {}  # profil yang sedang login -> dicek otomatis saat jendela ditutup
         self.auto_checking = set()
+        self.pending_checks = set()
         self.auto_last = {}
         self.threads = []
 
@@ -68,6 +69,9 @@ class Worker:
         self.cancel_ids.add(jid)
 
     def queue_credit_check(self, pid):
+        if pid in self.pending_checks:
+            return  # sudah ada di antrean / sedang dicek
+        self.pending_checks.add(pid)
         self.tasks.put(("check", pid))
 
     def busy(self):
@@ -187,7 +191,13 @@ class Worker:
                 kind, pid, job = claimed
                 if kind == "task":
                     self.running[slot] = f"task:{pid}"
-                    self._check_profile(pid, slot)
+                    try:
+                        self._check_profile(pid, slot)
+                    finally:
+                        self.pending_checks.discard(pid)
+                        p = self.store.get_profile(pid)
+                        if p and p.get("status") == "checking":
+                            self.store.update_profile(pid, status="idle")
                 else:
                     self.running[slot] = job["id"]
                     self._process(job, pid, slot)
@@ -246,6 +256,8 @@ class Worker:
             if not runner.is_logged_in():
                 return  # belum login; cek lagi nanti
             time.sleep(3)  # beri waktu Flow selesai memuat
+            if not runner.is_logged_in():
+                return
             self.store.log(f"Login '{prof['name']}' terdeteksi. Membaca kredit lalu menutup Chrome…", profile=prof["name"])
             credits, reset = runner.read_account()
             cost = self.cost_for(cfg["default_model"])

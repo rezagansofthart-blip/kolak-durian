@@ -42,7 +42,8 @@ MONTHS = {
 DEFAULT_UI = {
     # "Detail akun" adalah DIV role=button (bukan <button>) — divalidasi di Chrome user, Nov 2026
     "account_button": ".header-user-button, [role='button'][aria-label='Detail akun'], [role='button'][aria-label='Account details']",
-    "logged_in_marker": ".header-user-button, a[href*='SignOutOptions'], button.new-project-button",
+    "logged_in_marker": ".header-user-button, a[href*='SignOutOptions']",
+    "logged_out_marker": "a[href*='ServiceLogin'], a[href*='accounts.google.com/signin']",
     "account_panel": ".flow-account-panel-overlay, [role='dialog'][aria-label='Setelan akun']",
     "account_panel_close": "[aria-label='Tutup panel akun'], [aria-label='Close account panel']",
     "credits_count": ".credits-count",
@@ -190,6 +191,17 @@ class FlowRunner:
             return False
 
     # ------------------------------------------------------------ akun
+    def looks_logged_out(self):
+        """Halaman Flow yang belum login: ada tautan/tombol masuk Google, tidak ada tombol akun."""
+        try:
+            if self.p.locator(self.ui["logged_out_marker"]).count() > 0:
+                return True
+            btn = self.p.get_by_role("button", name=re.compile(r"^(Login|Masuk|Sign in|Log in)\b", re.I))
+            lnk = self.p.get_by_role("link", name=re.compile(r"^(Login|Masuk|Sign in|Log in)\b", re.I))
+            return btn.count() > 0 or lnk.count() > 0
+        except Exception:
+            return False
+
     def is_logged_in(self):
         try:
             return self.p.locator(self.ui["logged_in_marker"]).count() > 0
@@ -198,13 +210,16 @@ class FlowRunner:
 
     def open_flow(self):
         self.p.goto(self.cfg["flow_url"], wait_until="domcontentloaded", timeout=60000)
-        end = time.time() + 40
+        start = time.time()
+        end = start + 40
         while time.time() < end:
             if "accounts.google.com" in self.p.url:
                 raise NotLoggedIn("Akun ini belum login. Buka menu Akun lalu klik 'Login'.")
             if self.is_logged_in():
                 time.sleep(1.5)
                 return
+            if time.time() - start > 8 and self.looks_logged_out():
+                raise NotLoggedIn("Akun ini belum login. Buka menu Akun lalu klik 'Login'.")
             time.sleep(0.5)
         raise NotLoggedIn("Akun ini belum login (tombol akun Flow tidak muncul). Klik 'Login' di menu Akun Flow.")
 
