@@ -197,14 +197,55 @@ def delete_all():
     return {"ok": True}
 
 
+def _bring_explorer_to_front(title_hint: str, timeout: float = 5.0):
+    """Windows melarang program latar belakang membuka jendela di depan; paksa jendela Explorer ke depan."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        end = time.time() + timeout
+        while time.time() < end:
+            found = []
+
+            def cb(hwnd, _lp):
+                cls = ctypes.create_unicode_buffer(256)
+                user32.GetClassNameW(hwnd, cls, 256)
+                if cls.value == "CabinetWClass" and user32.IsWindowVisible(hwnd):
+                    t = ctypes.create_unicode_buffer(512)
+                    user32.GetWindowTextW(hwnd, t, 512)
+                    if title_hint.lower() in t.value.lower():
+                        found.append(hwnd)
+                return True
+
+            user32.EnumWindows(EnumProc(cb), 0)
+            if found:
+                h = found[0]
+                user32.keybd_event(0x12, 0, 0, 0)  # tekan Alt sebentar → Windows mengizinkan ganti fokus
+                user32.keybd_event(0x12, 0, 2, 0)
+                user32.ShowWindow(h, 9)  # SW_RESTORE
+                user32.BringWindowToTop(h)
+                user32.SetForegroundWindow(h)
+                return True
+            time.sleep(0.25)
+    except Exception as e:
+        store.log(f"Tidak bisa menampilkan jendela folder di depan: {e}", "warn")
+    return False
+
+
 def _open_in_explorer(path: Path):
+    path = path.resolve()
     if sys.platform.startswith("win"):
         if path.is_file():
-            subprocess.Popen(["explorer", "/select,", str(path)])
+            subprocess.Popen(f'explorer.exe /select,"{path}"')
+            hint = path.parent.name
         else:
-            os.startfile(str(path))  # type: ignore[attr-defined]
+            subprocess.Popen(f'explorer.exe "{path}"')
+            hint = path.name
+        threading.Thread(target=_bring_explorer_to_front, args=(hint,), daemon=True).start()
     elif sys.platform == "darwin":
-        subprocess.Popen(["open", "-R" if path.is_file() else "", str(path)])
+        subprocess.Popen(["open", "-R", str(path)] if path.is_file() else ["open", str(path)])
     else:
         subprocess.Popen(["xdg-open", str(path if path.is_dir() else path.parent)])
 
