@@ -131,6 +131,7 @@ function renderSlots() {
   const m = MODES[ui.mode];
   $("#attachBox").classList.toggle("hidden", !m.slots.length);
   $("#attachTitle").textContent = ui.mode === "frames" ? "Frame gambar" : "Bahan / referensi";
+  $("#attachHint").textContent = ui.mode === "frames" ? "Pilih 1–2 gambar sekaligus (awal & akhir)." : "Pilih atau seret hingga 3 gambar sekaligus.";
   $("#attachCount").textContent = `${Object.keys(ui.files).length}/${m.slots.length}`;
   $("#slots").style.gridTemplateColumns = `repeat(${Math.max(m.slots.length, 1)},1fr)`;
   $("#slots").innerHTML = m.slots.map((label, i) => {
@@ -151,9 +152,30 @@ $("#slots").addEventListener("click", (e) => {
   pickSlot = Number(s.dataset.slot);
   $("#fileInput").click();
 });
+// Isi beberapa gambar sekaligus: mulai dari slot yang diklik, lalu slot kosong berikutnya
+function addFiles(files, startSlot = 0) {
+  const n = MODES[ui.mode].slots.length;
+  const imgs = [...files].filter((f) => /image\/(png|jpe?g|webp)/.test(f.type));
+  if (!imgs.length) return;
+  let slot = startSlot;
+  for (const f of imgs) {
+    if (ui.files[slot] && slot !== startSlot) {
+      while (slot < n && ui.files[slot]) slot++;
+    }
+    if (slot >= n) {
+      slot = 0;
+      while (slot < n && ui.files[slot]) slot++;
+    }
+    if (slot >= n) break;
+    ui.files[slot] = f;
+    slot++;
+  }
+  const extra = imgs.length - n;
+  if (extra > 0) toast(`Maksimal ${n} gambar; ${extra} gambar lainnya dilewati.`, "err");
+  renderSlots(); renderSummary();
+}
 $("#fileInput").addEventListener("change", (e) => {
-  const f = e.target.files[0];
-  if (f) { ui.files[pickSlot] = f; renderSlots(); renderSummary(); }
+  addFiles(e.target.files, pickSlot);
   e.target.value = "";
 });
 ["dragover", "dragleave", "drop"].forEach((ev) => $("#slots").addEventListener(ev, (e) => {
@@ -162,7 +184,7 @@ $("#fileInput").addEventListener("change", (e) => {
   $$(".slot").forEach((x) => x.classList.remove("drag"));
   if (!s) return;
   if (ev === "dragover") s.classList.add("drag");
-  if (ev === "drop" && e.dataTransfer.files[0]) { ui.files[s.dataset.slot] = e.dataTransfer.files[0]; renderSlots(); renderSummary(); }
+  if (ev === "drop" && e.dataTransfer.files.length) addFiles(e.dataTransfer.files, Number(s.dataset.slot));
 }));
 
 function promptCount() {

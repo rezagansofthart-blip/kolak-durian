@@ -287,12 +287,26 @@ class FlowRunner:
             raise FlowError("Halaman project tidak terbuka (kolom prompt tidak muncul).")
         time.sleep(1.5)
 
+    def _panel_open(self):
+        """Panel setelan terbuka = toggle (role=radio) 'Video' terlihat. (Slider Durasi hanya ada di mode Video.)"""
+        loc = self.p.locator("[role=radio]").filter(has_text=re.compile(r"\b" + re.escape(self.ui["toggle_video"]) + r"\s*$"))
+        try:
+            return loc.count() > 0 and loc.first.is_visible()
+        except Exception:
+            return False
+
     def _open_settings(self):
-        if self.visible(self.ui["duration"]):
-            return
-        self.click_css(self.ui["settings"], timeout=10000, what="tombol setelan (chip 'Video · 720p · …')")
+        if not self._panel_open():
+            self.click_css(self.ui["settings"], timeout=10000, what="tombol setelan (chip di sebelah tombol kirim)")
+            end = time.time() + 6
+            while not self._panel_open() and time.time() < end:
+                time.sleep(0.3)
+            if not self._panel_open():
+                raise FlowError("Panel setelan Flow tidak terbuka.")
+        # Profil baru sering terbuka di mode 'Gambar' → pindah ke 'Video' dulu, lalu tunggu slider Durasi
+        self.toggle(self.ui["toggle_video"])
         if not self.visible(self.ui["duration"], timeout=6000):
-            raise FlowError("Panel setelan Flow tidak terbuka.")
+            raise FlowError("Mode Video tidak aktif (slider Durasi tidak muncul).")
 
     def _read_duration(self):
         trig = self.p.locator(self.ui["settings"]).first.inner_text()
@@ -337,12 +351,10 @@ class FlowRunner:
 
     def apply_settings(self, mode, orientation, model, duration):
         self._open_settings()
-        self.toggle(self.ui["toggle_video"])
         self.toggle(self.ui["toggle_ingredients"] if mode == "ingredients" else self.ui["toggle_frame"])
         self.toggle(self.ui["toggle_landscape"] if orientation == "landscape" else self.ui["toggle_portrait"])
         self._set_model(model)
-        if not self.visible(self.ui["duration"]):
-            self._open_settings()
+        self._open_settings()
         self.toggle(self.ui["toggle_720"])
         self._set_duration(int(duration))
         self.toggle(self.ui["toggle_x1"])
@@ -362,7 +374,7 @@ class FlowRunner:
         self.log(f"Setelan Flow: {trig} · biaya {self.cost} kredit")
         self.p.keyboard.press("Escape")
         time.sleep(0.6)
-        if self.visible(self.ui["duration"]):
+        if self._panel_open():
             self.click_css(self.ui["settings"], timeout=3000)
             time.sleep(0.5)
 
