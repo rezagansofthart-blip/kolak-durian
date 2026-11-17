@@ -499,6 +499,15 @@ document.addEventListener("click", async (e) => {
       toast("Chrome dibuka. Login akun Google-mu, sisanya otomatis.", "ok");
       go("accounts");
     }
+    if (a === "import-old") {
+      const c = await api("/api/import-old");
+      if (!c.candidates.length) { toast("Kontools lama tidak ditemukan di Downloads, Desktop, atau Documents.", "err"); return; }
+      const src = c.candidates[0];
+      if (!(await confirmBox("Impor dari Kontools lama?", `${src.accounts} akun akan dibawa dari ${src.path}. Data di versi ini akan ditimpa, lalu Kontools dimulai ulang.`, "Impor"))) return;
+      const r = await post("/api/import-old", { path: src.path });
+      toast(`${r.accounts} akun diimpor. Kontools dimulai ulang…`, "ok");
+      return;
+    }
     if (a === "check-all") { await post("/api/profiles/check-all"); toast("Mengecek kredit semua akun…"); }
     if (a === "reset-depleted") { await post("/api/profiles/reset-depleted"); toast("Status 'habis' direset.", "ok"); }
     if (a === "open-folder") await post("/api/open-videos-folder");

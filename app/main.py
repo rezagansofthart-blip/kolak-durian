@@ -18,7 +18,8 @@ from .store import RUNNING_STATES, Store, video_dir
 from .worker import Worker
 
 from .version import APP_VERSION
-from .paths import CONFIG_PATH, DATA_DIR, HOME_DIR, STATIC_DIR, load_config, relaunch_cmd
+from .paths import CONFIG_PATH, DATA_DIR, FROZEN, HOME_DIR, STATIC_DIR, load_config, relaunch_cmd
+from . import migrate
 
 DATA = DATA_DIR
 
@@ -38,7 +39,21 @@ def save_cfg(new):
         CONFIG_PATH.write_text(json.dumps(new, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+# Versi installer: kalau belum ada akun, bawa otomatis akun & riwayat dari Kontools lama (versi folder/.bat)
+_import_note = None
+if FROZEN:
+    try:
+        _import_note = migrate.auto_import_if_fresh(DATA, CONFIG_PATH)
+        if _import_note:
+            _cfg = load_config()
+    except Exception as e:  # jangan sampai gagal start
+        _import_note = ("error", str(e))
+
 store = Store(DATA)
+if _import_note and _import_note[0] == "error":
+    store.log(f"Impor otomatis dari Kontools lama gagal: {_import_note[1]}", "warn")
+elif _import_note:
+    store.log(f"{_import_note[1]} akun dibawa otomatis dari Kontools lama ({_import_note[0]}). Tidak perlu login ulang.", "success")
 
 worker = Worker(store, get_cfg)
 worker.start()
@@ -449,6 +464,27 @@ def put_settings(payload: dict = Body(...)):
     save_cfg(cfg)
     store.log("Pengaturan disimpan.")
     return {k: cfg.get(k) for k in SETTINGS_KEYS}
+
+
+# ------------------------------------------------------------------ impor dari Kontools lama
+@app.get("/api/import-old")
+def import_candidates():
+    c = migrate.find_old_data_dirs(exclude=DATA)
+    return {"candidates": [{"path": str(d), "accounts": len(migrate._accounts(d))} for d in c]}
+
+
+@app.post("/api/import-old")
+def import_old_now(payload: dict = Body(default={})):
+    if worker.busy():
+        raise HTTPException(400, "Masih ada proses berjalan. Coba lagi setelah selesai.")
+    cands = migrate.find_old_data_dirs(exclude=DATA)
+    src = Path(payload["path"]) if payload.get("path") else (cands[0] if cands else None)
+    if not src or not (src / "profiles.json").exists():
+        raise HTTPException(404, "Kontools lama tidak ditemukan di Downloads, Desktop, atau Documents.")
+    n = migrate.import_old(src, DATA, src.parent / "config.json", CONFIG_PATH)
+    store.log(f"{n} akun diimpor dari {src}. Kontools dimulai ulang…", "success")
+    restart_app()
+    return {"ok": True, "accounts": n, "from": str(src)}
 
 
 # ------------------------------------------------------------------ mulai ulang (memuat kode terbaru)
