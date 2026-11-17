@@ -168,7 +168,7 @@ class FlowRunner:
                 txt = " ".join(el.inner_text().split())
             except Exception:
                 continue
-            if txt == label or txt.endswith(" " + label):
+            if txt == label or txt.endswith(" " + label) or (txt.endswith(label) and len(txt) <= len(label) + 20):
                 if el.get_attribute("aria-checked") != "true":
                     el.click()
                     time.sleep(0.4)
@@ -288,10 +288,20 @@ class FlowRunner:
         time.sleep(1.5)
 
     def _panel_open(self):
-        """Panel setelan terbuka = toggle (role=radio) 'Video' terlihat. (Slider Durasi hanya ada di mode Video.)"""
-        loc = self.p.locator("[role=radio]").filter(has_text=re.compile(r"\b" + re.escape(self.ui["toggle_video"]) + r"\s*$"))
+        """Panel setelan terbuka = toggle (role=radio) 'Video' terlihat.
+
+        Dicek lewat innerText yang dirapikan, karena textContent tombol Flow menempelkan nama ikon
+        ('videocamVideo') sehingga pencocokan kata biasa gagal.
+        """
         try:
-            return loc.count() > 0 and loc.first.is_visible()
+            return bool(self.p.evaluate(
+                """(label) => [...document.querySelectorAll('[role=radio]')].some(r => {
+                     const t = r.innerText.replace(/\\s+/g, ' ').trim();
+                     const rect = r.getBoundingClientRect();
+                     return (t === label || t.endsWith(' ' + label) || t.endsWith(label)) && rect.width > 0 && rect.height > 0;
+                   })""",
+                self.ui["toggle_video"],
+            ))
         except Exception:
             return False
 
@@ -303,10 +313,11 @@ class FlowRunner:
                 time.sleep(0.3)
             if not self._panel_open():
                 raise FlowError("Panel setelan Flow tidak terbuka.")
-        # Profil baru sering terbuka di mode 'Gambar' → pindah ke 'Video' dulu, lalu tunggu slider Durasi
+        # Profil baru sering terbuka di mode 'Gambar' → pindah ke 'Video' dulu, lalu tunggu tombol model.
+        # (Slider Durasi baru ada setelah model diganti ke Omni; Veo Lite tidak punya slider durasi.)
         self.toggle(self.ui["toggle_video"])
-        if not self.visible(self.ui["duration"], timeout=6000):
-            raise FlowError("Mode Video tidak aktif (slider Durasi tidak muncul).")
+        if not self.visible(self.ui["model_button"], timeout=6000):
+            raise FlowError("Mode Video tidak aktif (pilihan model tidak muncul).")
 
     def _read_duration(self):
         trig = self.p.locator(self.ui["settings"]).first.inner_text()
@@ -355,6 +366,9 @@ class FlowRunner:
         self.toggle(self.ui["toggle_landscape"] if orientation == "landscape" else self.ui["toggle_portrait"])
         self._set_model(model)
         self._open_settings()
+        if not self.visible(self.ui["duration"], timeout=6000):
+            cur = self.p.locator(self.ui["model_button"]).first.inner_text().split("\n")[0].strip()
+            raise FlowError(f"Slider durasi tidak muncul untuk model '{cur}'. Pastikan model '{model}' tersedia di akun ini.")
         self.toggle(self.ui["toggle_720"])
         self._set_duration(int(duration))
         self.toggle(self.ui["toggle_x1"])
@@ -379,17 +393,35 @@ class FlowRunner:
             time.sleep(0.5)
 
     # ------------------------------------------------------------ gambar
+    def _picker_upload_button(self):
+        """Tombol 'Upload media' DI DALAM jendela pemilih aset (bukan menu 'Upload' di samping kiri)."""
+        rx = re.compile(r"Upload media", re.I)
+        for css in (".cdk-overlay-pane button", "[role=dialog] button", "button"):
+            loc = self.p.locator(css).filter(has_text=rx)
+            for i in range(loc.count() - 1, -1, -1):
+                el = loc.nth(i)
+                try:
+                    if el.is_visible():
+                        return el
+                except Exception:
+                    pass
+        return None
+
     def _upload_via_picker(self, path):
-        time.sleep(1.2)
+        end = time.time() + 10
+        btn = None
+        while time.time() < end and btn is None:
+            btn = self._picker_upload_button()
+            if btn is None:
+                time.sleep(0.4)
+        if btn is None:
+            raise FlowError("Tombol 'Upload media' di jendela pemilih aset tidak ditemukan.")
         try:
-            with self.p.expect_file_chooser(timeout=10000) as fc:
-                if not self.click_text(self.ui["upload_media"], roles=("button",), timeout=8000):
-                    raise FlowError("Tombol 'Upload media' tidak ditemukan.")
+            with self.p.expect_file_chooser(timeout=15000) as fc:
+                btn.click()
             fc.value.set_files(str(path))
-        except FlowError:
-            raise
         except Exception as e:
-            raise FlowError(f"Gagal membuka jendela upload: {e}")
+            raise FlowError(f"Gagal membuka jendela upload: {str(e).splitlines()[0]}")
         # tunggu upload selesai: pemilih aset tertutup sendiri, atau pilih aset terbaru
         end = time.time() + 60
         while time.time() < end:
@@ -427,14 +459,29 @@ class FlowRunner:
 
     # ------------------------------------------------------------ prompt & generate
     def enter_prompt(self, prompt):
+        """Ketik prompt lengkap (multi-baris) ke kolom Flow, lalu pastikan semuanya masuk."""
+        prompt = prompt.replace("\r\n", "\n").replace("\r", "\n").strip()
         box = self.p.locator(self.ui["prompt"]).first
         box.click()
         self.p.keyboard.press("Control+A")
         self.p.keyboard.press("Delete")
         self.p.keyboard.insert_text(prompt)
-        time.sleep(0.6)
-        if not box.inner_text().strip():
+        time.sleep(0.8)
+
+        def norm(t):
+            return re.sub(r"\s+", "", t or "")
+
+        want = norm(prompt)
+        got = norm(box.inner_text())
+        if len(got) < len(want) * 0.98:
+            self.log(f"Prompt baru masuk {len(got)}/{len(want)} karakter; mengisi ulang.", "warn")
             box.fill(prompt)
+            time.sleep(0.8)
+            got = norm(box.inner_text())
+            if len(got) < len(want) * 0.98:
+                raise FlowError(f"Prompt tidak masuk utuh ke Flow ({len(got)}/{len(want)} karakter). "
+                                "Mungkin melebihi batas panjang prompt Flow.")
+        self.log(f"Prompt terisi ({len(prompt)} karakter).")
 
     def _tile_count(self):
         return self.p.evaluate(

@@ -47,10 +47,43 @@ def open_window():
         return None
 
 
+def running_version():
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(URL + "api/version", timeout=2) as r:
+            return json.loads(r.read()).get("version")
+    except Exception:
+        return None
+
+
+def stop_old_server():
+    import urllib.request
+
+    try:
+        urllib.request.urlopen(urllib.request.Request(URL + "api/quit", data=b"{}", method="POST",
+                                                      headers={"Content-Type": "application/json"}), timeout=3)
+    except Exception:
+        pass
+    for _ in range(50):
+        if not port_open():
+            return
+        time.sleep(0.2)
+
+
 def main():
-    if port_open():  # sudah berjalan
-        open_window()
-        return
+    if "--wait-free" in sys.argv:  # dipanggil dari /api/restart: tunggu server lama berhenti dulu
+        for _ in range(100):
+            if not port_open():
+                break
+            time.sleep(0.2)
+    if port_open():
+        from app.version import APP_VERSION
+
+        if running_version() == APP_VERSION:  # versi yang sama sudah berjalan → cukup buka jendelanya
+            open_window()
+            return
+        stop_old_server()  # versi lama masih berjalan di latar belakang → hentikan, lalu jalankan versi baru
     import uvicorn
     from app.main import app, worker
 
@@ -60,7 +93,8 @@ def main():
         if port_open():
             break
         time.sleep(0.1)
-    open_window()
+    if "--no-window" not in sys.argv:
+        open_window()
     if "--stay" in sys.argv:
         while True:
             time.sleep(3600)

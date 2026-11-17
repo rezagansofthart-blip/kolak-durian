@@ -17,6 +17,8 @@ from . import chrome
 from .store import RUNNING_STATES, Store
 from .worker import Worker
 
+from .version import APP_VERSION
+
 BASE = Path(__file__).resolve().parent.parent
 DATA = BASE / "data"
 CONFIG_PATH = BASE / "config.json"
@@ -52,6 +54,11 @@ SETTINGS_KEYS = [
     "app_name", "chrome_path", "flow_url", "demo_mode", "close_chrome_after", "keep_open_on_error",
     "generation_timeout_sec", "max_parallel", "credit_reset_time", "auto_detect_login", "headless", "default_model", "models", "default_duration_sec", "credit_cost", "default_credit_cost",
 ]
+
+
+@app.get("/api/version")
+def version():
+    return {"version": APP_VERSION}
 
 
 @app.get("/")
@@ -339,6 +346,26 @@ def put_settings(payload: dict = Body(...)):
     save_cfg(cfg)
     store.log("Pengaturan disimpan.")
     return {k: cfg.get(k) for k in SETTINGS_KEYS}
+
+
+# ------------------------------------------------------------------ mulai ulang (memuat kode terbaru)
+@app.post("/api/restart")
+def restart_app():
+    if worker.busy():
+        raise HTTPException(400, "Masih ada video yang diproses. Coba lagi setelah selesai.")
+    exe = sys.executable
+    if sys.platform.startswith("win") and exe.lower().endswith("python.exe"):
+        pw = exe[:-10] + "pythonw.exe"
+        exe = pw if Path(pw).exists() else exe
+    flags = 0x00000008 | 0x00000200 if sys.platform.startswith("win") else 0  # DETACHED | NEW_PROCESS_GROUP
+    subprocess.Popen([exe, "-m", "app", "--wait-free", "--no-window"], cwd=str(BASE), creationflags=flags)
+
+    def bye():
+        time.sleep(0.8)
+        os._exit(0)
+
+    threading.Thread(target=bye, daemon=True).start()
+    return {"ok": True}
 
 
 # ------------------------------------------------------------------ keluar
