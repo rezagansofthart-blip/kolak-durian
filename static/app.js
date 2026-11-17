@@ -21,6 +21,7 @@ const ICONS = {
   refresh: '<svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 11-3-6.7L21 8M21 3v5h-5"/></svg>',
   login: '<svg viewBox="0 0 24 24"><path d="M15 3h4a2 2 0 012 2v14a2 2 0 01-2 2h-4M10 17l5-5-5-5M15 12H3"/></svg>',
   power: '<svg viewBox="0 0 24 24"><path d="M12 3v9M6.3 6.3a8 8 0 1011.4 0"/></svg>',
+  expand: '<svg viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>',
 };
 
 const MODES = {
@@ -272,7 +273,8 @@ function cardHTML(j) {
   const ratio = j.orientation === "portrait" ? "9:16" : "16:9";
   let media;
   if (j.status === "done" && j.video_file) {
-    media = `<video src="/videos/${esc(j.video_file)}" controls preload="metadata" playsinline loop></video>`;
+    media = `<video src="/videos/${esc(j.video_file)}" controls preload="metadata" playsinline loop></video>
+      <button class="expand-btn" title="Putar ukuran besar" data-job-act="expand" data-id="${j.id}">${ICONS.expand}</button>`;
   } else if (j.status === "done") {
     media = `<div class="ph"><div class="ph-icon" style="color:var(--green)">${ICONS.check}</div><div class="ph-step">Simulasi selesai</div><div class="ph-msg">Mode demo tidak membuat video sungguhan.</div></div>`;
   } else if (running) {
@@ -314,7 +316,7 @@ function cardHTML(j) {
     ? `<div class="err-box">${esc(j.error)}${j.screenshot ? ` · <a href="/screenshots/${esc(j.screenshot)}" target="_blank">lihat screenshot</a>` : ""}</div>` : "";
 
   return `
-    <div class="media"><span class="badge ${bc}">${bt}</span>${j.slot && running ? `<span class="slot-tag">Chrome #${j.slot}</span>` : ""}${media}</div>
+    <div class="media ${j.status === "done" && j.video_file ? (j.orientation === "portrait" ? "portrait" : "landscape") : ""}"><span class="badge ${bc}">${bt}</span>${j.slot && running ? `<span class="slot-tag">Chrome #${j.slot}</span>` : ""}${media}</div>
     <div class="steps">${bars}</div>
     <div class="card-body">
       <div class="card-prompt" title="${esc(j.prompt)}">${esc(j.prompt)}</div>
@@ -322,6 +324,20 @@ function cardHTML(j) {
       ${err}
       <div class="card-foot"><span class="card-time">${fmtTime(j.created)}${j.finished && j.started ? ` · ${fmtDur(j.finished - j.started)}` : ""}</span><div class="card-actions">${actions}</div></div>
     </div>`;
+}
+
+function openPlayer(j) {
+  $$(".card video").forEach((v) => v.pause());
+  const el = document.createElement("div");
+  el.className = "player";
+  el.innerHTML = `<button class="player-close" title="Tutup">✕</button>
+    <video src="/videos/${esc(j.video_file)}" controls autoplay playsinline loop></video>
+    <div class="player-caption">${esc(j.prompt.split("\n")[0])}</div>`;
+  const close = () => { el.querySelector("video").pause(); el.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+  el.addEventListener("click", (e) => { if (e.target === el || e.target.closest(".player-close")) close(); });
+  document.addEventListener("keydown", onKey);
+  document.body.appendChild(el);
 }
 
 function matchFilter(j) {
@@ -368,6 +384,7 @@ $("#results").addEventListener("click", async (e) => {
   const job = ui.state.jobs.find((j) => j.id === id);
   try {
     if (act === "copy") { await navigator.clipboard.writeText(job.prompt); toast("Prompt disalin."); return; }
+    if (act === "expand") { openPlayer(job); return; }
     if (act === "cancel") { await post(`/api/jobs/${id}/cancel`); toast("Membatalkan…"); }
     if (act === "retry") { await post(`/api/jobs/${id}/retry`); toast("Masuk antrean lagi.", "ok"); }
     if (act === "reveal") { await post(`/api/jobs/${id}/reveal`); }
