@@ -1,0 +1,191 @@
+"""Penyimpanan sederhana berbasis file JSON untuk job, profil, dan log."""
+import json
+import threading
+import time
+import uuid
+from pathlib import Path
+
+RUNNING_STATES = {"opening", "preparing", "generating", "downloading", "checking"}
+
+
+def now():
+    return time.time()
+
+
+class Store:
+    def __init__(self, data_dir: Path):
+        self.dir = data_dir
+        self.dir.mkdir(parents=True, exist_ok=True)
+        (self.dir / "videos").mkdir(exist_ok=True)
+        (self.dir / "uploads").mkdir(exist_ok=True)
+        (self.dir / "profiles").mkdir(exist_ok=True)
+        (self.dir / "screenshots").mkdir(exist_ok=True)
+        self.lock = threading.RLock()
+        self.jobs = self._load("jobs.json", [])
+        self.profiles = self._load("profiles.json", [])
+        self.logs = []
+        self.meta = self._load("meta.json", {})
+        # Job yang terputus saat aplikasi ditutup ditandai gagal (tidak diulang otomatis
+        # supaya kredit tidak terpakai dua kali).
+        for j in self.jobs:
+            if j.get("status") in RUNNING_STATES:
+                j["status"] = "failed"
+                j["error"] = "Terputus karena aplikasi ditutup saat proses berjalan."
+        self.save()
+
+    # ---------- file ----------
+    def _load(self, name, default):
+        p = self.dir / name
+        if p.exists():
+            try:
+                return json.loads(p.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+        return default
+
+    def _write(self, name, data):
+        p = self.dir / name
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(p)
+
+    def save(self):
+        with self.lock:
+            self._write("jobs.json", self.jobs)
+            self._write("profiles.json", self.profiles)
+
+    def save_meta(self):
+        with self.lock:
+            self._write("meta.json", self.meta)
+
+    # ---------- log ----------
+    def log(self, msg, level="info", job_id=None, profile=None):
+        with self.lock:
+            self.logs.append({"t": now(), "level": level, "msg": msg, "job": job_id, "profile": profile})
+            self.logs = self.logs[-500:]
+        print(f"[{level.upper()}] {msg}", flush=True)
+
+    # ---------- jobs ----------
+    def add_job(self, **fields):
+        job = {
+            "id": uuid.uuid4().hex[:10],
+            "created": now(),
+            "status": "queued",
+            "step": "Menunggu antrean",
+            "steps_done": [],
+            "profile_id": None,
+            "profile_name": None,
+            "tried_profiles": [],
+            "video_file": None,
+            "error": None,
+            "started": None,
+            "finished": None,
+            "credits_after": None,
+            "demo": False,
+            **fields,
+        }
+        with self.lock:
+            self.jobs.append(job)
+            self.save()
+        return job
+
+    def get_job(self, jid):
+        with self.lock:
+            return next((j for j in self.jobs if j["id"] == jid), None)
+
+    def update_job(self, jid, **fields):
+        with self.lock:
+            j = self.get_job(jid)
+            if j:
+                j.update(fields)
+                self.save()
+            return j
+
+    def mark_step(self, jid, key, label, status=None):
+        with self.lock:
+            j = self.get_job(jid)
+            if not j:
+                return
+            if key not in j["steps_done"]:
+                j["steps_done"].append(key)
+            j["step"] = label
+            if status:
+                j["status"] = status
+            self.save()
+
+    def next_queued(self):
+        with self.lock:
+            q = [j for j in self.jobs if j["status"] == "queued"]
+            q.sort(key=lambda j: j["created"])
+            return q[0] if q else None
+
+    def delete_job(self, jid):
+        with self.lock:
+            j = self.get_job(jid)
+            if not j:
+                return False
+            if j.get("video_file"):
+                f = self.dir / "videos" / j["video_file"]
+                if f.exists():
+                    try:
+                        f.unlink()
+                    except Exception:
+                        pass
+            self.jobs = [x for x in self.jobs if x["id"] != jid]
+            self.save()
+            return True
+
+    # ---------- profiles ----------
+    def add_profile(self, name):
+        pid = uuid.uuid4().hex[:8]
+        prof = {
+            "id": pid,
+            "name": name,
+            "dir": f"profile_{pid}",
+            "enabled": True,
+            "credits": None,
+            "depleted": False,
+            "last_checked": None,
+            "videos_made": 0,
+            "note": "",
+        }
+        with self.lock:
+            self.profiles.append(prof)
+            self.save()
+        (self.dir / "profiles" / prof["dir"]).mkdir(parents=True, exist_ok=True)
+        return prof
+
+    def get_profile(self, pid):
+        with self.lock:
+            return next((p for p in self.profiles if p["id"] == pid), None)
+
+    def update_profile(self, pid, **fields):
+        with self.lock:
+            p = self.get_profile(pid)
+            if p:
+                p.update(fields)
+                self.save()
+            return p
+
+    def profile_dir(self, prof):
+        return self.dir / "profiles" / prof["dir"]
+
+    def pick_profile(self, cost, exclude=()):
+        """Profil aktif pertama (sesuai urutan) yang kreditnya cukup atau belum diketahui."""
+        with self.lock:
+            for p in self.profiles:
+                if not p["enabled"] or p["depleted"] or p.get("logged_in") is False or p["id"] in exclude:
+                    continue
+                if p["credits"] is None or p["credits"] >= cost:
+                    return p
+            return None
+
+    def move_profile(self, pid, direction):
+        with self.lock:
+            idx = next((i for i, p in enumerate(self.profiles) if p["id"] == pid), None)
+            if idx is None:
+                return
+            new = idx + (-1 if direction == "up" else 1)
+            if 0 <= new < len(self.profiles):
+                self.profiles[idx], self.profiles[new] = self.profiles[new], self.profiles[idx]
+                self.save()

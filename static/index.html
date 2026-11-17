@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kontools</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="/static/icon.png">
+</head>
+<body>
+<div class="bg-glow"></div>
+
+<!-- ============ TOP BAR ============ -->
+<header class="topbar">
+  <div class="brand">
+    <div class="logo"><svg viewBox="0 0 32 32"><path d="M9 6v20M9 16l10-10M13 13l9 13"/></svg></div>
+    <div class="brand-text"><span class="brand-name" id="brandName">Kontools</span><span class="brand-tag">Video Automation</span></div>
+  </div>
+
+  <nav class="nav">
+    <a class="nav-item active" data-page="generator">
+      <svg viewBox="0 0 24 24"><path d="M5 4l14 8-14 8z"/></svg><span>Studio</span><i class="nav-dot" id="navRunDot"></i>
+    </a>
+    <a class="nav-item" data-page="accounts">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4.5-6 8-6s7 2 8 6"/></svg><span>Akun</span><b class="nav-count" id="navAccCount">0</b>
+    </a>
+    <a class="nav-item" data-page="activity">
+      <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h13"/></svg><span>Aktivitas</span>
+    </a>
+    <a class="nav-item" data-page="settings">
+      <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg><span>Pengaturan</span>
+    </a>
+  </nav>
+
+  <div class="top-right">
+    <span class="demo-pill hidden" id="demoPill">DEMO</span>
+    <div class="status-capsule" title="Chrome yang berjalan bersamaan / antrean">
+      <span class="live-dot" id="liveDot"></span>
+      <span><b id="chipRunning">0/3</b> jalan</span>
+      <i class="sep"></i>
+      <span><b id="chipQueue">0</b> antre</span>
+    </div>
+    <div class="credit-capsule" title="Total kredit semua akun aktif">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v9M9.5 9.8c0-1 1.1-1.8 2.5-1.8s2.5.7 2.5 1.7c0 2.3-5 1.4-5 4 0 1 1.1 1.8 2.5 1.8s2.5-.8 2.5-1.8"/></svg>
+      <b id="chipCredits">—</b>
+    </div>
+    <button class="round-btn" data-action="open-folder" title="Buka folder video">
+      <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>
+    </button>
+    <button class="round-btn danger" data-action="quit" title="Keluar aplikasi">
+      <svg viewBox="0 0 24 24"><path d="M12 3v8M6.3 6.3a8 8 0 1011.4 0"/></svg>
+    </button>
+  </div>
+</header>
+
+<main class="main">
+  <h1 class="sr" id="pageTitle">Studio</h1>
+
+  <!-- ---------- STUDIO ---------- -->
+  <section class="page active" id="page-generator">
+    <div class="studio">
+      <!-- Composer (kiri) -->
+      <aside class="composer-col">
+        <form class="composer" id="composer" autocomplete="off">
+          <div class="comp-head">
+            <div>
+              <h2>Buat video</h2>
+              <p id="costLabel">30 kredit / video</p>
+            </div>
+            <div class="mode-picker">
+              <button type="button" class="mode-btn" id="modeBtn">
+                <span class="mode-ico" id="modeIco"></span><span id="modeName">Text to Video</span>
+                <svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="mode-menu" id="modeMenu"></div>
+            </div>
+          </div>
+
+          <div class="prompt-box">
+            <textarea id="prompt" rows="6" placeholder="Ceritakan adegannya… mis. Close-up seorang nelayan tua menatap laut saat matahari terbit, kamera perlahan mundur"></textarea>
+            <div class="prompt-foot">
+              <label class="switch"><input type="checkbox" id="batchChk"><i></i><span>Batch · 1 baris = 1 video</span></label>
+              <span class="mono muted" id="charCount">0</span>
+            </div>
+          </div>
+
+          <div class="attach" id="attachBox">
+            <div class="label-row"><span id="attachTitle">Lampiran</span><span class="muted mono" id="attachCount">0/3</span></div>
+            <div class="slots" id="slots"></div>
+            <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp" hidden>
+          </div>
+
+          <div class="opt-grid">
+            <div class="opt">
+              <span class="opt-label">Rasio</span>
+              <div class="seg" data-name="orientation">
+                <button type="button" data-val="landscape" class="on"><i class="ar ar-l"></i>16:9</button>
+                <button type="button" data-val="portrait"><i class="ar ar-p"></i>9:16</button>
+              </div>
+            </div>
+            <div class="opt">
+              <span class="opt-label">Kualitas unduhan</span>
+              <div class="seg" data-name="resolution">
+                <button type="button" data-val="720p" class="on">720p</button>
+                <button type="button" data-val="1080p">1080p</button>
+                <button type="button" data-val="4k">4K</button>
+              </div>
+            </div>
+            <label class="opt">
+              <span class="opt-label">Model</span>
+              <div class="select"><select id="modelSel"></select><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></div>
+            </label>
+            <div class="opt">
+              <span class="opt-label">Jumlah</span>
+              <div class="stepper"><button type="button" data-step="-1">−</button><b id="countVal">1</b><button type="button" data-step="1">+</button></div>
+            </div>
+          </div>
+
+          <div class="opt">
+            <div class="label-row"><span class="opt-label">Durasi</span><b class="accent mono" id="durVal">10 detik</b></div>
+            <input type="range" id="durRange" min="3" max="10" value="10" step="1">
+            <div class="range-ticks"><span>3s</span><span>6s</span><span>10s maks</span></div>
+          </div>
+
+          <div class="summary" id="summary"></div>
+
+          <button type="submit" class="btn-generate" id="genBtn">
+            <span class="gen-label"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.6L18.5 9l-4.7 1.6L12 15l-1.8-4.4L5.5 9l4.7-1.4zM18 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/></svg>Generate</span>
+            <span class="gen-cost"><b id="genCost">30</b> kredit</span>
+          </button>
+          <p class="comp-note">Tekan Generate kapan saja, bahkan saat video lain masih diproses. Tiap video jalan di akun & Chrome sendiri (maks. <b id="noteParallel">3</b> bersamaan).</p>
+        </form>
+
+        <div class="wallet">
+          <div class="wallet-top">
+            <span class="eyebrow">Saldo kredit</span>
+            <button class="link-btn" data-action="add-account">+ Tambah akun</button>
+          </div>
+          <div class="wallet-value" id="ccValue">—</div>
+          <div class="wallet-sub" id="ccSub">Belum ada akun</div>
+          <div class="wallet-bar"><i id="ccBar"></i></div>
+          <div class="wallet-next"><span class="pulse"></span><span id="ccActive">Akun berikutnya: —</span></div>
+        </div>
+      </aside>
+
+      <!-- Hasil (kanan) -->
+      <div class="results-col">
+        <div class="hello">
+          <div>
+            <span class="eyebrow">Kontools Studio</span>
+            <h2>Satu prompt, <span class="grad-text">video langsung jadi.</span></h2>
+          </div>
+          <div class="stats">
+            <div class="stat"><b id="stRunning">0</b><span>diproses</span><small id="stRunningSub"></small></div>
+            <div class="stat"><b id="stQueue">0</b><span>antrean</span></div>
+            <div class="stat"><b id="stDone">0</b><span>selesai</span><small id="stDoneSub"></small></div>
+            <div class="stat"><b id="stReady">0</b><span>akun siap</span><small id="stReadySub"></small></div>
+          </div>
+        </div>
+
+        <div class="results-head">
+          <div class="tabs" id="filterTabs">
+            <button class="tab active" data-filter="all">Semua <i id="cntAll">0</i></button>
+            <button class="tab" data-filter="active">Proses <i id="cntActive">0</i></button>
+            <button class="tab" data-filter="done">Selesai <i id="cntDone">0</i></button>
+            <button class="tab" data-filter="failed">Gagal <i id="cntFailed">0</i></button>
+          </div>
+          <div class="results-actions">
+            <button class="ghost-btn" data-action="cancel-all"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>Batalkan semua</button>
+            <button class="ghost-btn" data-action="delete-all"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Bersihkan</button>
+          </div>
+        </div>
+
+        <div class="results" id="results"></div>
+        <div class="empty" id="emptyState">
+          <div class="empty-art"><span></span><span></span><span></span></div>
+          <b>Belum ada video</b>
+          <span>Tulis prompt di panel kiri lalu tekan <em>Generate</em>. Hasilnya muncul di sini.</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ---------- AKUN ---------- -->
+  <section class="page" id="page-accounts">
+    <div class="page-head">
+      <div>
+        <span class="eyebrow">Akun Flow</span>
+        <h2 class="page-h">Kelola akun</h2>
+        <p class="muted">Tiap akun punya profil Chrome sendiri. Urutan kartu = urutan pemakaian. Akun yang kreditnya habis dilewati sampai jadwal reset-nya tiba.</p>
+      </div>
+      <div class="head-actions">
+        <button class="ghost-btn" data-action="reset-depleted">Reset status habis</button>
+        <button class="ghost-btn" data-action="check-all"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 11-3-6.7L21 8M21 3v5h-5"/></svg>Cek semua kredit</button>
+        <button class="primary-btn" data-action="add-account"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Tambah akun</button>
+      </div>
+    </div>
+
+    <div class="steps-row">
+      <div class="step-card"><b>01</b><div><strong>Tambah akun</strong><span>Chrome baru terbuka di halaman Flow.</span></div></div>
+      <div class="step-card"><b>02</b><div><strong>Login Google</strong><span>Masuk sampai halaman Flow tampil.</span></div></div>
+      <div class="step-card"><b>03</b><div><strong>Otomatis beres</strong><span>Login terdeteksi, kredit dibaca, Chrome ditutup sendiri.</span></div></div>
+    </div>
+
+    <div class="acc-list" id="accList"></div>
+    <div class="empty small hidden" id="accEmpty"><b>Belum ada akun</b><span>Tambahkan minimal satu akun Flow untuk mulai.</span></div>
+  </section>
+
+  <!-- ---------- AKTIVITAS ---------- -->
+  <section class="page" id="page-activity">
+    <div class="page-head"><div><span class="eyebrow">Log</span><h2 class="page-h">Aktivitas</h2><p class="muted">Jejak setiap langkah otomasi, berguna saat ada yang gagal.</p></div></div>
+    <div class="log" id="logList"></div>
+  </section>
+
+  <!-- ---------- PENGATURAN ---------- -->
+  <section class="page" id="page-settings">
+    <div class="page-head"><div><span class="eyebrow">Konfigurasi</span><h2 class="page-h">Pengaturan</h2><p class="muted">Perubahan langsung dipakai untuk video berikutnya.</p></div></div>
+    <form class="settings" id="settingsForm">
+      <div class="set-card">
+        <h3>Umum</h3>
+        <label class="set-row"><div><b>Generate bersamaan</b><span>Maksimal Chrome/akun yang berjalan sekaligus (1–6).</span></div><input type="number" name="max_parallel" min="1" max="6"></label>
+        <label class="set-row"><div><b>Tutup Chrome setelah selesai</b><span>Ditutup setelah video diunduh & kredit dicek.</span></div><span class="switch"><input type="checkbox" name="close_chrome_after"><i></i></span></label>
+        <label class="set-row"><div><b>Chrome tersembunyi (headless)</b><span>Generate & cek kredit berjalan tanpa jendela Chrome. Matikan untuk melihat prosesnya.</span></div><span class="switch"><input type="checkbox" name="headless"><i></i></span></label>
+        <label class="set-row"><div><b>Biarkan Chrome terbuka saat gagal</b><span>Hanya berlaku kalau mode tersembunyi dimatikan.</span></div><span class="switch"><input type="checkbox" name="keep_open_on_error"><i></i></span></label>
+        <label class="set-row"><div><b>Deteksi login otomatis</b><span>Chrome login ditutup sendiri setelah login & kredit terbaca.</span></div><span class="switch"><input type="checkbox" name="auto_detect_login"><i></i></span></label>
+        <label class="set-row"><div><b>Mode demo</b><span>Simulasi tanpa membuka Chrome.</span></div><span class="switch"><input type="checkbox" name="demo_mode"><i></i></span></label>
+      </div>
+      <div class="set-card">
+        <h3>Flow</h3>
+        <label class="set-row"><div><b>Model default</b><span>Nama persis seperti di Flow, mis. Omni 1.2 Flash.</span></div><input type="text" name="default_model"></label>
+        <label class="set-row"><div><b>Perkiraan biaya / video</b><span>Cadangan saja; biaya asli dibaca dari Flow.</span></div><input type="number" name="default_credit_cost" min="0"></label>
+        <label class="set-row"><div><b>Durasi default (detik)</b><span>3–10 detik.</span></div><input type="number" name="default_duration_sec" min="3" max="10"></label>
+        <label class="set-row"><div><b>Jam reset cadangan</b><span>Dipakai kalau jadwal reset tidak terbaca dari Flow.</span></div><input type="time" name="credit_reset_time"></label>
+        <label class="set-row"><div><b>Batas waktu generate (detik)</b><span>Lebih lama dari ini dianggap gagal.</span></div><input type="number" name="generation_timeout_sec" min="60"></label>
+        <label class="set-row"><div><b>Alamat Flow</b><span></span></div><input type="text" name="flow_url"></label>
+        <label class="set-row"><div><b>Lokasi chrome.exe</b><span>Kosongkan untuk deteksi otomatis.</span></div><input type="text" name="chrome_path" placeholder="Otomatis"></label>
+      </div>
+      <div class="set-actions"><button class="primary-btn" type="submit">Simpan pengaturan</button></div>
+    </form>
+  </section>
+</main>
+
+<!-- Modal tambah akun -->
+<div class="modal hidden" id="addModal">
+  <div class="modal-card">
+    <div class="modal-head"><h3>Tambah akun Flow</h3><button class="round-btn" data-action="close-modal">✕</button></div>
+    <p class="muted">Beri nama supaya mudah dikenali, misalnya alamat email akunnya. Chrome akan terbuka di halaman Flow. Login saja. Kontools <b>otomatis mendeteksi</b> login, membaca kredit, lalu menutup Chrome itu sendiri.</p>
+    <label class="opt"><span class="opt-label">Nama akun</span><input class="input" id="accName" placeholder="mis. akun1@gmail.com"></label>
+    <div class="modal-actions">
+      <button class="ghost-btn" data-action="close-modal">Batal</button>
+      <button class="primary-btn" data-action="confirm-add">Buka Chrome & login</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal hidden" id="confirmModal">
+  <div class="modal-card small">
+    <h3 id="confirmTitle">Yakin?</h3>
+    <p class="muted" id="confirmText"></p>
+    <div class="modal-actions">
+      <button class="ghost-btn" id="confirmNo">Batal</button>
+      <button class="danger-btn" id="confirmYes">Ya, lanjut</button>
+    </div>
+  </div>
+</div>
+
+<div class="toasts" id="toasts"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

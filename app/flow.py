@@ -1,0 +1,488 @@
+"""Otomasi Google Flow (flow.google.com) – dipetakan dari tampilan Flow bahasa Indonesia (Nov 2026).
+
+Elemen penting (lihat config.json -> "flow_ui" untuk mengubahnya tanpa menyentuh kode):
+- Akun      : button[aria-label="Detail akun"]  → dialog berisi "50 kredit Google Flow · Direset pada 25 Nov pukul 22.44"
+- Project   : button.new-project-button ("Project baru")
+- Prompt    : div[role=textbox][aria-label="Apa yang ingin Anda buat?"] (ProseMirror)
+- Setelan   : button[aria-label="Pemicu setelan"] → toggle Gambar/Video, Frame/Bahan, 16:9/9:16, 360p/720p,
+              model (button[aria-label="Pilih rangkaian model"]), slider input[aria-label=Durasi] (nilai = detik - 3), x1..x4,
+              teks "Pembuatan akan menggunakan N kredit"
+- Kirim     : button[aria-label="Mulai pembuatan"]; kalau kredit kurang berubah jadi "Peringatan poin tidak cukup"
+- Frame     : button[aria-label=Awal] / [aria-label=Akhir];  Bahan: [aria-label="Tambahkan bahan ke kotak perintah"]
+              → pemilih aset → tombol "Upload media"
+- Hasil     : flow-video-tile (img.thumbnail) → tombol "Opsi lainnya" → "Download" → "720p Ukuran asli" / "1080p" / "4K"
+"""
+import re
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+
+class OutOfCredits(Exception):
+    pass
+
+
+class Cancelled(Exception):
+    pass
+
+
+class FlowError(Exception):
+    pass
+
+
+class NotLoggedIn(FlowError):
+    pass
+
+
+MONTHS = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "mei": 5, "may": 5, "jun": 6, "jul": 7, "agu": 8, "agt": 8, "aug": 8,
+    "sep": 9, "okt": 10, "oct": 10, "nov": 11, "des": 12, "dec": 12,
+}
+
+DEFAULT_UI = {
+    # "Detail akun" adalah DIV role=button (bukan <button>) — divalidasi di Chrome user, Nov 2026
+    "account_button": ".header-user-button, [role='button'][aria-label='Detail akun'], [role='button'][aria-label='Account details']",
+    "logged_in_marker": ".header-user-button, a[href*='SignOutOptions'], button.new-project-button",
+    "account_panel": ".flow-account-panel-overlay, [role='dialog'][aria-label='Setelan akun']",
+    "account_panel_close": "[aria-label='Tutup panel akun'], [aria-label='Close account panel']",
+    "credits_count": ".credits-count",
+    "reset_label": ".refresh-daily-label",
+    "new_project": "button.new-project-button",
+    "prompt": "div[role='textbox'][contenteditable='true']",
+    "settings": "button[aria-label='Pemicu setelan'], button[aria-label='Settings trigger']",
+    "model_button": "button[aria-label='Pilih rangkaian model'], button[aria-label='Select model family']",
+    "duration": "input[type='range'][aria-label='Durasi'], input[type='range'][aria-label='Duration']",
+    "submit": "button[aria-label='Mulai pembuatan'], button[aria-label='Start generation'], button[aria-label='Start creating']",
+    "insufficient": "button[aria-label='Peringatan poin tidak cukup'], button[aria-label*='not enough' i], button[aria-label*='insufficient' i]",
+    "frame_start": "button[aria-label='Awal'], button[aria-label='Start'], button[aria-label='First']",
+    "frame_end": "button[aria-label='Akhir'], button[aria-label='End'], button[aria-label='Last']",
+    "add_ingredient": "button[aria-label='Tambahkan bahan ke kotak perintah'], button[aria-label*='ingredient' i]",
+    "upload_media": ["Upload media", "Upload"],
+    "tile": "flow-video-tile",
+    "tile_container": "flow-grid-tile-container",
+    "tile_menu": "button[aria-label='Opsi lainnya'], button[aria-label='More options']",
+    "download_item": ["Download", "Unduh"],
+    "download_720": ["720p"],
+    "download_1080": ["1080p"],
+    "download_4k": ["4K"],
+    "toggle_video": "Video",
+    "toggle_frame": "Frame",
+    "toggle_ingredients": "Bahan",
+    "toggle_landscape": "16:9",
+    "toggle_portrait": "9:16",
+    "toggle_720": "720p",
+    "toggle_x1": "x1",
+    "credits_regex": r"([0-9][0-9.,]*)\s*(?:Google\s+Flow\s+|AI\s+)?(?:kredit|credits?)",
+    "cost_regex": r"(?:menggunakan|use[s]?)\s+([0-9][0-9.,]*)\s*(?:kredit|credits?)",
+    "reset_regex": r"(?:Direset pada|Resets? on)\s+(\d{1,2})\s+([A-Za-z]{3})\w*\s+(?:pukul|at)\s+(\d{1,2})[.:](\d{2})",
+    "failed_texts": ["Gagal membuat", "gagal", "Failed", "couldn't generate", "Tidak dapat membuat", "melanggar"],
+    "duration_offset": 3,
+}
+
+
+def _num(s):
+    s = re.sub(r"[.,](?=\d{3}\b)", "", s).replace(",", ".")
+    return int(float(s))
+
+
+def parse_reset(text, now=None):
+    """'Direset pada 25 Nov pukul 22.44' → timestamp (tahun ditebak: tanggal terdekat ke depan)."""
+    m = re.search(DEFAULT_UI["reset_regex"], text or "", re.I)
+    if not m:
+        return None
+    day, mon, hh, mm = int(m.group(1)), MONTHS.get(m.group(2)[:3].lower()), int(m.group(3)), int(m.group(4))
+    if not mon:
+        return None
+    now = now or datetime.now()
+    try:
+        dt = datetime(now.year, mon, day, hh, mm)
+    except ValueError:
+        return None
+    if dt < now - timedelta(days=2):
+        dt = dt.replace(year=now.year + 1)
+    return dt.timestamp()
+
+
+class FlowRunner:
+    def __init__(self, page, cfg, log, is_cancelled):
+        self.p = page
+        self.cfg = cfg
+        self.ui = {**DEFAULT_UI, **(cfg.get("flow_ui") or {})}
+        self.log = log
+        self.is_cancelled = is_cancelled
+        self.cost = None
+        self.tiles_before = 0
+
+    # ------------------------------------------------------------ helpers
+    def check(self):
+        if self.is_cancelled():
+            raise Cancelled()
+
+    def visible(self, css, timeout=0):
+        loc = self.p.locator(css).first
+        try:
+            if timeout:
+                loc.wait_for(state="visible", timeout=timeout)
+            return loc.is_visible()
+        except Exception:
+            return False
+
+    def click_css(self, css, timeout=15000, what=""):
+        loc = self.p.locator(css).first
+        try:
+            loc.wait_for(state="visible", timeout=timeout)
+            loc.click()
+            return True
+        except Exception:
+            if what:
+                raise FlowError(f"Tidak menemukan {what} di Flow.")
+            return False
+
+    def click_text(self, texts, roles=("menuitem", "button"), timeout=8000, scope=None):
+        """Klik item menu/tombol pertama yang teksnya mengandung salah satu kandidat."""
+        texts = [texts] if isinstance(texts, str) else texts
+        rx = re.compile("|".join(re.escape(t) for t in texts), re.I)
+        root = scope or self.p
+        end = time.time() + timeout / 1000
+        while time.time() < end:
+            self.check()
+            for role in roles:
+                loc = root.get_by_role(role).filter(has_text=rx)
+                for i in range(min(loc.count(), 8)):
+                    el = loc.nth(i)
+                    try:
+                        if el.is_visible():
+                            el.click()
+                            return True
+                    except Exception:
+                        pass
+            time.sleep(0.3)
+        return False
+
+    def toggle(self, label):
+        """Klik sungguhan (mouse) toggle di panel setelan yang teksnya berakhiran label (mis. '16:9', 'Bahan')."""
+        loc = self.p.locator("[role=radio]")
+        for i in range(loc.count()):
+            el = loc.nth(i)
+            try:
+                txt = " ".join(el.inner_text().split())
+            except Exception:
+                continue
+            if txt == label or txt.endswith(" " + label):
+                if el.get_attribute("aria-checked") != "true":
+                    el.click()
+                    time.sleep(0.4)
+                return True
+        self.log(f"Pilihan '{label}' tidak ditemukan di setelan Flow.", "warn")
+        return False
+
+    def body_text(self):
+        try:
+            return self.p.inner_text("body", timeout=5000)
+        except Exception:
+            return ""
+
+    def screenshot(self, path):
+        try:
+            self.p.screenshot(path=str(path))
+            return True
+        except Exception:
+            return False
+
+    # ------------------------------------------------------------ akun
+    def is_logged_in(self):
+        try:
+            return self.p.locator(self.ui["logged_in_marker"]).count() > 0
+        except Exception:
+            return False
+
+    def open_flow(self):
+        self.p.goto(self.cfg["flow_url"], wait_until="domcontentloaded", timeout=60000)
+        end = time.time() + 40
+        while time.time() < end:
+            if "accounts.google.com" in self.p.url:
+                raise NotLoggedIn("Akun ini belum login. Buka menu Akun lalu klik 'Login'.")
+            if self.is_logged_in():
+                time.sleep(1.5)
+                return
+            time.sleep(0.5)
+        raise NotLoggedIn("Akun ini belum login (tombol akun Flow tidak muncul). Klik 'Login' di menu Akun Flow.")
+
+    def _open_account_panel(self):
+        if self.p.locator(self.ui["account_panel"]).count():
+            return True
+        # Klik pada DIV 'Detail akun' lewat event langsung ke elemennya (bukan koordinat), supaya
+        # tidak mengenai tautan avatar Google di dalamnya.
+        self.p.evaluate("(css) => { const e = document.querySelector(css); if (e) e.click(); }",
+                        self.ui["account_button"].split(",")[0].strip())
+        try:
+            self.p.locator(self.ui["account_panel"]).first.wait_for(state="visible", timeout=5000)
+            return True
+        except Exception:
+            pass
+        # cadangan: klik label tier (mis. "PLUS") yang aman diklik
+        for css in ("flow-user-tier-chip", ".tier-chip", self.ui["account_button"]):
+            loc = self.p.locator(css).first
+            try:
+                if loc.count() and loc.is_visible():
+                    loc.click()
+                    self.p.locator(self.ui["account_panel"]).first.wait_for(state="visible", timeout=5000)
+                    return True
+            except Exception:
+                continue
+        return False
+
+    def _close_account_panel(self):
+        try:
+            btn = self.p.locator(self.ui["account_panel_close"]).first
+            if btn.count() and btn.is_visible():
+                btn.click()
+            else:
+                self.p.keyboard.press("Escape")
+            time.sleep(0.5)
+        except Exception:
+            pass
+
+    def read_account(self):
+        """Buka panel 'Detail akun' → (sisa kredit, waktu reset). Nilai bisa None kalau tidak terbaca."""
+        credits = reset = None
+        try:
+            if "accounts.google.com" in self.p.url:
+                return None, None
+            if not self._open_account_panel():
+                self.log("Panel akun Flow tidak bisa dibuka.", "warn")
+                return None, None
+            end = time.time() + 6
+            while time.time() < end and credits is None:
+                cc = self.p.locator(self.ui["credits_count"]).first
+                txt = cc.inner_text() if cc.count() else ""
+                if not txt:
+                    txt = self.p.locator(self.ui["account_panel"]).first.inner_text()
+                m = re.search(self.ui["credits_regex"], txt or "", re.I)
+                if m:
+                    credits = _num(m.group(1))
+                else:
+                    time.sleep(0.4)
+            rl = self.p.locator(self.ui["reset_label"]).first
+            rtxt = rl.inner_text() if rl.count() else self.p.locator(self.ui["account_panel"]).first.inner_text()
+            reset = parse_reset(rtxt)
+            if credits is None:
+                self.log("Angka kredit tidak ditemukan di panel akun.", "warn")
+        except Exception as e:
+            self.log(f"Gagal membaca kredit: {e}", "warn")
+        finally:
+            self._close_account_panel()
+        return credits, reset
+
+    # ------------------------------------------------------------ project & setelan
+    def new_project(self):
+        self._close_account_panel() if self.p.locator(self.ui["account_panel"]).count() else None
+        if not self.click_css(self.ui["new_project"], timeout=15000):
+            if not self.click_text(["Project baru", "New project"], roles=("button",), timeout=6000):
+                raise FlowError("Tombol 'Project baru' tidak ditemukan.")
+        end = time.time() + 30
+        while "/project/" not in self.p.url and time.time() < end:
+            time.sleep(0.5)
+        if not self.visible(self.ui["prompt"], timeout=30000):
+            raise FlowError("Halaman project tidak terbuka (kolom prompt tidak muncul).")
+        time.sleep(1.5)
+
+    def _open_settings(self):
+        if self.visible(self.ui["duration"]):
+            return
+        self.click_css(self.ui["settings"], timeout=10000, what="tombol setelan (chip 'Video · 720p · …')")
+        if not self.visible(self.ui["duration"], timeout=6000):
+            raise FlowError("Panel setelan Flow tidak terbuka.")
+
+    def _read_duration(self):
+        trig = self.p.locator(self.ui["settings"]).first.inner_text()
+        m = re.search(r"(\d+)\s*(?:dtk|s|sec)", trig, re.I)
+        return int(m.group(1)) if m else None
+
+    def _set_duration(self, seconds):
+        """Geser slider durasi pakai keyboard (Home lalu panah kanan) — divalidasi di Flow: 7x kanan = 10 dtk."""
+        off = int(self.ui.get("duration_offset", 3))
+        slider = self.p.locator(self.ui["duration"]).first
+        for attempt in range(3):
+            try:
+                slider.click()
+                self.p.keyboard.press("Home")
+                steps = max(0, seconds - off)
+                for _ in range(steps):
+                    self.p.keyboard.press("ArrowRight")
+                time.sleep(0.6)
+            except Exception as e:
+                self.log(f"Slider durasi tidak bisa digeser: {e}", "warn")
+                return
+            got = self._read_duration()
+            if got is None or got == seconds:
+                return
+            off += got - seconds  # skala slider berbeda (model lain): koreksi lalu ulangi
+        self.log(f"Durasi tidak bisa tepat {seconds} dtk (terbaca {got} dtk).", "warn")
+
+    def _set_model(self, model):
+        btn = self.p.locator(self.ui["model_button"]).first
+        try:
+            cur = btn.inner_text().split("\n")[0].strip()
+        except Exception:
+            cur = ""
+        if cur.lower() == model.lower():
+            return
+        btn.click()
+        time.sleep(0.6)
+        if not self.click_text([model], roles=("menuitem",), timeout=5000):
+            self.p.keyboard.press("Escape")
+            self.log(f"Model '{model}' tidak ditemukan; dipakai '{cur}'.", "warn")
+        time.sleep(0.6)
+
+    def apply_settings(self, mode, orientation, model, duration):
+        self._open_settings()
+        self.toggle(self.ui["toggle_video"])
+        self.toggle(self.ui["toggle_ingredients"] if mode == "ingredients" else self.ui["toggle_frame"])
+        self.toggle(self.ui["toggle_landscape"] if orientation == "landscape" else self.ui["toggle_portrait"])
+        self._set_model(model)
+        if not self.visible(self.ui["duration"]):
+            self._open_settings()
+        self.toggle(self.ui["toggle_720"])
+        self._set_duration(int(duration))
+        self.toggle(self.ui["toggle_x1"])
+        time.sleep(0.5)
+        m = re.search(self.ui["cost_regex"], self.body_text(), re.I)
+        self.cost = _num(m.group(1)) if m else None
+        trig = self.p.locator(self.ui["settings"]).first.inner_text().replace("\n", " ")
+        # Pengaman: wajib x1 (1 video per generate). Coba sekali lagi, kalau tetap bukan x1 → batal.
+        if not re.search(r"\bx1\b", trig):
+            self.toggle(self.ui["toggle_x1"])
+            time.sleep(0.5)
+            trig = self.p.locator(self.ui["settings"]).first.inner_text().replace("\n", " ")
+            if not re.search(r"\bx1\b", trig):
+                raise FlowError(f"Gagal memilih x1 (setelan terbaca: {trig}). Generate dibatalkan agar kredit tidak terbuang.")
+        m = re.search(self.ui["cost_regex"], self.body_text(), re.I)
+        self.cost = _num(m.group(1)) if m else self.cost
+        self.log(f"Setelan Flow: {trig} · biaya {self.cost} kredit")
+        self.p.keyboard.press("Escape")
+        time.sleep(0.6)
+        if self.visible(self.ui["duration"]):
+            self.click_css(self.ui["settings"], timeout=3000)
+            time.sleep(0.5)
+
+    # ------------------------------------------------------------ gambar
+    def _upload_via_picker(self, path):
+        time.sleep(1.2)
+        try:
+            with self.p.expect_file_chooser(timeout=10000) as fc:
+                if not self.click_text(self.ui["upload_media"], roles=("button",), timeout=8000):
+                    raise FlowError("Tombol 'Upload media' tidak ditemukan.")
+            fc.value.set_files(str(path))
+        except FlowError:
+            raise
+        except Exception as e:
+            raise FlowError(f"Gagal membuka jendela upload: {e}")
+        # tunggu upload selesai: pemilih aset tertutup sendiri, atau pilih aset terbaru
+        end = time.time() + 60
+        while time.time() < end:
+            self.check()
+            time.sleep(1.5)
+            if self.click_text(["Pangkas dan simpan", "Simpan", "Crop and save", "Selesai", "Done"], roles=("button",), timeout=500):
+                continue
+            open_picker = self.p.get_by_role("button").filter(has_text=re.compile("Upload media", re.I))
+            if open_picker.count() == 0 or not open_picker.first.is_visible():
+                time.sleep(1)
+                return
+            # pemilih masih terbuka → klik aset paling baru (kiri-atas)
+            pane = self.p.locator(".cdk-overlay-pane").last
+            imgs = pane.locator("img")
+            if imgs.count():
+                try:
+                    imgs.first.click()
+                except Exception:
+                    pass
+        raise FlowError("Upload gambar tidak selesai dalam 60 detik.")
+
+    def attach_images(self, mode, images):
+        if mode == "ingredients":
+            for img in images[:3]:
+                self.check()
+                self.click_css(self.ui["add_ingredient"], timeout=10000, what="tombol 'Tambahkan bahan'")
+                self._upload_via_picker(img)
+        elif mode == "frames":
+            if images:
+                self.click_css(self.ui["frame_start"], timeout=10000, what="slot frame 'Awal'")
+                self._upload_via_picker(images[0])
+            if len(images) > 1:
+                self.click_css(self.ui["frame_end"], timeout=10000, what="slot frame 'Akhir'")
+                self._upload_via_picker(images[1])
+
+    # ------------------------------------------------------------ prompt & generate
+    def enter_prompt(self, prompt):
+        box = self.p.locator(self.ui["prompt"]).first
+        box.click()
+        self.p.keyboard.press("Control+A")
+        self.p.keyboard.press("Delete")
+        self.p.keyboard.insert_text(prompt)
+        time.sleep(0.6)
+        if not box.inner_text().strip():
+            box.fill(prompt)
+
+    def _tile_count(self):
+        return self.p.evaluate(
+            "(css) => [...document.querySelectorAll(css)].filter(t => { const i=t.querySelector('img'); return i && i.src; }).length",
+            self.ui["tile"],
+        )
+
+    def submit(self, known_credits=None):
+        if self.p.locator(self.ui["insufficient"]).count():
+            raise OutOfCredits()
+        if self.cost is not None and known_credits is not None and known_credits < self.cost:
+            raise OutOfCredits()
+        self.tiles_before = self._tile_count()
+        self.click_css(self.ui["submit"], timeout=10000, what="tombol 'Mulai pembuatan'")
+        time.sleep(2)
+
+    def wait_for_video(self, timeout_sec):
+        end = time.time() + timeout_sec
+        fails = [t.lower() for t in self.ui["failed_texts"]]
+        while time.time() < end:
+            self.check()
+            if self._tile_count() > self.tiles_before:
+                time.sleep(2)
+                return
+            # kartu gagal (biasanya muncul sebagai kartu dengan teks error)
+            txt = self.p.evaluate(
+                "(css) => [...document.querySelectorAll(css)].map(t=>t.closest('flow-grid-tile-container')||t).map(t=>t.innerText).join('\\n')",
+                self.ui["tile"],
+            ) or ""
+            low = txt.lower()
+            if any(f in low for f in fails):
+                raise FlowError(f"Flow gagal membuat video: {txt.strip()[:160]}")
+            time.sleep(3)
+        raise FlowError(f"Video tidak selesai dalam {timeout_sec} detik.")
+
+    def download(self, dest, resolution):
+        keys = {"720p": ["download_720"], "1080p": ["download_1080", "download_720"], "4k": ["download_4k", "download_720"]}
+        order = keys.get(resolution.lower(), ["download_720"])
+        tile = self.p.locator(self.ui["tile_container"]).filter(has=self.p.locator(self.ui["tile"])).first
+        last_err = None
+        for key in order:
+            try:
+                tile.scroll_into_view_if_needed()
+                tile.hover()
+                time.sleep(0.6)
+                tile.locator(self.ui["tile_menu"]).first.click()
+                time.sleep(0.6)
+                if not self.click_text(self.ui["download_item"], roles=("menuitem",), timeout=5000):
+                    raise FlowError("Menu 'Download' tidak ditemukan.")
+                time.sleep(0.8)
+                tmo = 60 if key == "download_720" else int(self.cfg.get("download_1080_timeout_sec", 300))
+                with self.p.expect_download(timeout=tmo * 1000) as dl:
+                    if not self.click_text(self.ui[key], roles=("menuitem",), timeout=5000):
+                        raise FlowError(f"Pilihan {self.ui[key][0]} tidak ditemukan.")
+                dl.value.save_as(str(dest))
+                return {"download_720": "720p", "download_1080": "1080p", "download_4k": "4K"}[key]
+            except Exception as e:
+                last_err = e
+                self.log(f"Download {key.split('_')[1]} gagal ({str(e).splitlines()[0][:120]}); mencoba pilihan berikutnya.", "warn")
+                for _ in range(2):
+                    self.p.keyboard.press("Escape")
+                time.sleep(0.8)
+        raise FlowError(f"Gagal mengunduh video: {last_err}")

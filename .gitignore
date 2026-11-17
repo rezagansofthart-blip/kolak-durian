@@ -1,0 +1,6 @@
+# Data pribadi: profil Chrome (sesi login), video, unggahan, log
+data/*
+!data/.keep
+.venv/
+__pycache__/
+*.pyc

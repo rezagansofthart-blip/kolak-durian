@@ -1,0 +1,589 @@
+/* Kontools – front-end */
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+const ICONS = {
+  text: '<svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/></svg>',
+  frames: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="8" height="14" rx="2"/><rect x="13" y="5" width="8" height="14" rx="2"/></svg>',
+  ingredients: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><path d="M17 14v6M14 17h6"/></svg>',
+  dl: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>',
+  folder: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>',
+  retry: '<svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 103-6.7L3 8M3 3v5h5"/></svg>',
+  copy: '<svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 011-1h10"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>',
+  stop: '<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>',
+  clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  x: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/></svg>',
+  check: '<svg viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></svg>',
+  up: '<svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg>',
+  down: '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>',
+  refresh: '<svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 11-3-6.7L21 8M21 3v5h-5"/></svg>',
+  login: '<svg viewBox="0 0 24 24"><path d="M15 3h4a2 2 0 012 2v14a2 2 0 01-2 2h-4M10 17l5-5-5-5M15 12H3"/></svg>',
+  power: '<svg viewBox="0 0 24 24"><path d="M12 3v9M6.3 6.3a8 8 0 1011.4 0"/></svg>',
+};
+
+const MODES = {
+  text: { name: "Text to Video", desc: "Video dari teks prompt saja.", slots: [] },
+  frames: { name: "Frames to Video", desc: "Mulai (dan opsional akhiri) dari gambar yang kamu pilih.", slots: ["Frame awal", "Frame akhir"] },
+  ingredients: { name: "Ingredients to Video", desc: "Gabungkan hingga 3 gambar referensi (karakter, objek, gaya).", slots: ["Bahan 1", "Bahan 2", "Bahan 3"] },
+};
+const STEP_KEYS = ["open", "credits_before", "project", "mode", "prompt", "generate", "download", "credits_after"];
+const RUN = ["opening", "preparing", "generating", "downloading", "checking"];
+
+const ui = {
+  mode: "text", orientation: "landscape", resolution: "720p", count: 1,
+  files: {}, // slot index -> File
+  filter: "all", page: "generator", state: null, cardSig: {}, settingsLoaded: false,
+};
+
+/* ---------------- api ---------------- */
+async function api(path, opts = {}) {
+  const r = await fetch(path, opts);
+  let data = null;
+  try { data = await r.json(); } catch {}
+  if (!r.ok) throw new Error((data && data.detail) || `HTTP ${r.status}`);
+  return data;
+}
+const post = (p, body) => api(p, { method: "POST", headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : "{}" });
+
+function toast(msg, kind = "") {
+  const t = document.createElement("div");
+  t.className = `toast ${kind}`;
+  t.textContent = msg;
+  $("#toasts").appendChild(t);
+  setTimeout(() => { t.style.opacity = "0"; t.style.transition = ".3s"; setTimeout(() => t.remove(), 300); }, 3800);
+}
+
+function confirmBox(title, text, yes = "Ya, lanjut") {
+  return new Promise((res) => {
+    $("#confirmTitle").textContent = title;
+    $("#confirmText").textContent = text;
+    $("#confirmYes").textContent = yes;
+    $("#confirmModal").classList.remove("hidden");
+    const done = (v) => { $("#confirmModal").classList.add("hidden"); $("#confirmYes").onclick = $("#confirmNo").onclick = null; res(v); };
+    $("#confirmYes").onclick = () => done(true);
+    $("#confirmNo").onclick = () => done(false);
+  });
+}
+
+/* ---------------- navigation ---------------- */
+const TITLES = { generator: "Studio", accounts: "Akun", activity: "Aktivitas", settings: "Pengaturan" };
+function go(page) {
+  ui.page = page;
+  $$(".nav-item").forEach((n) => n.classList.toggle("active", n.dataset.page === page));
+  $$(".page").forEach((p) => p.classList.toggle("active", p.id === `page-${page}`));
+  $("#pageTitle").textContent = TITLES[page];
+  if (page === "settings") loadSettings();
+  if (ui.state) render(ui.state);
+}
+$$(".nav-item").forEach((n) => n.addEventListener("click", () => go(n.dataset.page)));
+
+/* ---------------- composer ---------------- */
+function renderModeMenu() {
+  $("#modeMenu").innerHTML = Object.entries(MODES).map(([k, m]) => `
+    <button type="button" class="mode-opt ${k === ui.mode ? "on" : ""}" data-mode="${k}">
+      <span class="mode-ico">${ICONS[k]}</span><span><b>${m.name}</b><small>${m.desc}</small></span>
+    </button>`).join("");
+  $("#modeIco").innerHTML = ICONS[ui.mode];
+  $("#modeName").textContent = MODES[ui.mode].name;
+}
+$("#modeBtn").addEventListener("click", (e) => { e.stopPropagation(); $("#modeMenu").classList.toggle("open"); });
+document.addEventListener("click", () => $("#modeMenu").classList.remove("open"));
+$("#modeMenu").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-mode]");
+  if (!b) return;
+  ui.mode = b.dataset.mode;
+  ui.files = {};
+  renderModeMenu(); renderSlots(); renderSummary();
+});
+
+$$(".seg").forEach((seg) => seg.addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  $$("button", seg).forEach((x) => x.classList.toggle("on", x === b));
+  ui[seg.dataset.name] = b.dataset.val;
+  renderSummary();
+}));
+
+$$("[data-step]").forEach((b) => b.addEventListener("click", () => {
+  ui.count = Math.max(1, Math.min(10, ui.count + Number(b.dataset.step)));
+  $("#countVal").textContent = ui.count;
+  renderSummary();
+}));
+
+const dur = $("#durRange");
+function updDur() {
+  const p = ((dur.value - dur.min) / (dur.max - dur.min)) * 100;
+  dur.style.setProperty("--p", p + "%");
+  $("#durVal").textContent = `${dur.value} detik`;
+  renderSummary();
+}
+dur.addEventListener("input", updDur);
+
+$("#prompt").addEventListener("input", () => { $("#charCount").textContent = $("#prompt").value.length; renderSummary(); });
+$("#batchChk").addEventListener("change", renderSummary);
+$("#modelSel").addEventListener("change", renderSummary);
+
+/* slots */
+let pickSlot = 0;
+function renderSlots() {
+  const m = MODES[ui.mode];
+  $("#attachBox").classList.toggle("hidden", !m.slots.length);
+  $("#attachTitle").textContent = ui.mode === "frames" ? "Frame gambar" : "Bahan / referensi";
+  $("#attachCount").textContent = `${Object.keys(ui.files).length}/${m.slots.length}`;
+  $("#slots").style.gridTemplateColumns = `repeat(${Math.max(m.slots.length, 1)},1fr)`;
+  $("#slots").innerHTML = m.slots.map((label, i) => {
+    const f = ui.files[i];
+    if (f) {
+      return `<div class="slot" data-slot="${i}"><img src="${URL.createObjectURL(f)}"><span class="tag">${label}</span><button type="button" class="rm" data-rm="${i}">✕</button></div>`;
+    }
+    return `<div class="slot" data-slot="${i}">
+      <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>
+      <span>${label}${ui.mode === "frames" && i === 1 ? " (opsional)" : ""}</span></div>`;
+  }).join("");
+}
+$("#slots").addEventListener("click", (e) => {
+  const rm = e.target.closest("[data-rm]");
+  if (rm) { e.stopPropagation(); delete ui.files[rm.dataset.rm]; renderSlots(); renderSummary(); return; }
+  const s = e.target.closest("[data-slot]");
+  if (!s) return;
+  pickSlot = Number(s.dataset.slot);
+  $("#fileInput").click();
+});
+$("#fileInput").addEventListener("change", (e) => {
+  const f = e.target.files[0];
+  if (f) { ui.files[pickSlot] = f; renderSlots(); renderSummary(); }
+  e.target.value = "";
+});
+["dragover", "dragleave", "drop"].forEach((ev) => $("#slots").addEventListener(ev, (e) => {
+  const s = e.target.closest("[data-slot]");
+  e.preventDefault();
+  $$(".slot").forEach((x) => x.classList.remove("drag"));
+  if (!s) return;
+  if (ev === "dragover") s.classList.add("drag");
+  if (ev === "drop" && e.dataTransfer.files[0]) { ui.files[s.dataset.slot] = e.dataTransfer.files[0]; renderSlots(); renderSummary(); }
+}));
+
+function promptCount() {
+  const v = $("#prompt").value.trim();
+  if (!v) return 0;
+  return $("#batchChk").checked ? v.split("\n").filter((l) => l.trim()).length : 1;
+}
+function costPer() {
+  const st = ui.state;
+  if (!st) return 30;
+  const c = st.config.credit_cost || {};
+  return c[$("#modelSel").value] ?? st.config.default_credit_cost ?? 20;
+}
+function renderSummary() {
+  const n = promptCount() * ui.count;
+  const cost = costPer();
+  $("#genCost").textContent = n > 1 ? `${cost} × ${n}` : cost;
+  $("#costLabel").textContent = `${cost} kredit / video`;
+  $("#summary").innerHTML = [
+    MODES[ui.mode].name, ui.orientation === "landscape" ? "16:9" : "9:16", ui.resolution, `${dur.value}s`,
+    $("#modelSel").value || "Model", n > 1 ? `${n} video` : "1 video",
+  ].map((x) => `<span>${esc(x)}</span>`).join("");
+}
+
+$("#composer").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const prompt = $("#prompt").value.trim();
+  if (!prompt) { toast("Tulis prompt dulu ya.", "err"); $("#prompt").focus(); return; }
+  if (ui.mode === "ingredients" && !Object.keys(ui.files).length) { toast("Mode Ingredients butuh minimal 1 gambar.", "err"); return; }
+  if (ui.mode === "frames" && !ui.files[0]) { toast("Pilih gambar frame awal dulu.", "err"); return; }
+  if (ui.state && !ui.state.profiles.length && !ui.state.config.demo_mode) {
+    toast("Belum ada akun Flow. Tambahkan akun dulu.", "err"); openAdd(); return;
+  }
+  const fd = new FormData();
+  fd.append("prompt", prompt);
+  fd.append("mode", ui.mode);
+  fd.append("orientation", ui.orientation);
+  fd.append("resolution", ui.resolution);
+  fd.append("duration", dur.value);
+  fd.append("model", $("#modelSel").value);
+  fd.append("batch", $("#batchChk").checked);
+  fd.append("count", ui.count);
+  Object.keys(ui.files).sort().forEach((k) => fd.append("images", ui.files[k]));
+  const btn = $("#genBtn");
+  btn.disabled = true;
+  try {
+    const r = await api("/api/jobs", { method: "POST", body: fd });
+    toast(`${r.created.length} video masuk antrean.`, "ok");
+    $("#prompt").value = ""; $("#charCount").textContent = "0";
+    renderSummary();
+    ui.filter = "all"; $$(".tab").forEach((t) => t.classList.toggle("active", t.dataset.filter === "all"));
+    refresh();
+  } catch (err) { toast(err.message, "err"); }
+  finally { setTimeout(() => (btn.disabled = false), 400); }
+});
+
+/* ---------------- results ---------------- */
+$("#filterTabs").addEventListener("click", (e) => {
+  const t = e.target.closest(".tab");
+  if (!t) return;
+  ui.filter = t.dataset.filter;
+  $$(".tab").forEach((x) => x.classList.toggle("active", x === t));
+  ui.cardSig = {};
+  renderResults(ui.state);
+});
+
+function fmtDur(sec) {
+  sec = Math.max(0, Math.floor(sec));
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+function fmtTime(t) { return new Date(t * 1000).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }); }
+
+function statusInfo(j) {
+  if (j.status === "queued") return ["b-queued", j.tried_profiles?.length ? "Menunggu akun" : "Antre"];
+  if (RUN.includes(j.status)) return ["b-run", { opening: "Membuka", preparing: "Menyiapkan", generating: "Generating", downloading: "Mengunduh", checking: "Cek kredit" }[j.status]];
+  if (j.status === "done") return ["b-done", j.demo ? "Selesai · demo" : "Selesai"];
+  if (j.status === "cancelled") return ["b-cancelled", "Dibatalkan"];
+  return ["b-failed", "Gagal"];
+}
+
+function cardHTML(j) {
+  const [bc, bt] = statusInfo(j);
+  const running = RUN.includes(j.status);
+  const ratio = j.orientation === "portrait" ? "9:16" : "16:9";
+  let media;
+  if (j.status === "done" && j.video_file) {
+    media = `<video src="/videos/${esc(j.video_file)}" controls preload="metadata" playsinline loop></video>`;
+  } else if (j.status === "done") {
+    media = `<div class="ph"><div class="ph-icon" style="color:var(--green)">${ICONS.check}</div><div class="ph-step">Simulasi selesai</div><div class="ph-msg">Mode demo tidak membuat video sungguhan.</div></div>`;
+  } else if (running) {
+    media = `<div class="shimmer"></div><div class="ph"><div class="spinner"></div><div class="ph-step">${esc(j.step)}</div><div class="ph-time" data-elapsed="${j.started || j.created}">0:00</div></div>`;
+  } else if (j.status === "queued") {
+    media = `<div class="ph"><div class="ph-icon" style="color:var(--muted)">${ICONS.clock}</div><div class="ph-step">${esc(j.step || "Menunggu antrean")}</div><div class="ph-msg">Akan jalan otomatis saat ada akun yang bebas.</div></div>`;
+  } else if (j.status === "cancelled") {
+    media = `<div class="ph"><div class="ph-icon" style="color:var(--muted)">${ICONS.stop}</div><div class="ph-step">Dibatalkan</div></div>`;
+  } else {
+    media = `<div class="ph"><div class="ph-icon" style="color:var(--red)">${ICONS.x}</div><div class="ph-step">Gagal di: ${esc(j.step)}</div></div>`;
+  }
+
+  const done = new Set(j.steps_done || []);
+  const curIdx = STEP_KEYS.findIndex((k) => !done.has(k));
+  const bars = STEP_KEYS.map((k, i) => {
+    let c = done.has(k) || j.status === "done" ? "ok" : "";
+    if (running && i === curIdx) c = "now";
+    if (j.status === "failed" && i === curIdx) c = "err";
+    return `<i class="${c}"></i>`;
+  }).join("");
+
+  const meta = [
+    MODES[j.mode]?.name.replace(" to Video", ""), ratio, `${j.duration}s`, (j.resolution_got || j.resolution).toUpperCase().replace("P", "p"), j.model, j.cost ? `${j.cost} kredit` : null,
+  ].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join("")
+    + (j.profile_name ? `<span class="acc-chip">● ${esc(j.profile_name)}</span>` : "")
+    + (j.credits_after != null ? `<span>sisa ${j.credits_after}</span>` : "");
+
+  let actions = "";
+  if (j.status === "done" && j.video_file) {
+    actions += `<a class="dl-btn" href="/videos/${esc(j.video_file)}" download>${ICONS.dl}Unduh</a>`;
+    actions += `<button class="icon-btn" title="Buka di folder" data-job-act="reveal" data-id="${j.id}">${ICONS.folder}</button>`;
+  }
+  if (["failed", "cancelled", "done"].includes(j.status)) actions += `<button class="icon-btn" title="Generate ulang" data-job-act="retry" data-id="${j.id}">${ICONS.retry}</button>`;
+  actions += `<button class="icon-btn" title="Salin prompt" data-job-act="copy" data-id="${j.id}">${ICONS.copy}</button>`;
+  if (running || j.status === "queued") actions += `<button class="icon-btn danger" title="Batalkan" data-job-act="cancel" data-id="${j.id}">${ICONS.stop}</button>`;
+  else actions += `<button class="icon-btn danger" title="Hapus" data-job-act="delete" data-id="${j.id}">${ICONS.trash}</button>`;
+
+  const err = j.status === "failed" && j.error
+    ? `<div class="err-box">${esc(j.error)}${j.screenshot ? ` · <a href="/screenshots/${esc(j.screenshot)}" target="_blank">lihat screenshot</a>` : ""}</div>` : "";
+
+  return `
+    <div class="media"><span class="badge ${bc}">${bt}</span>${j.slot && running ? `<span class="slot-tag">Chrome #${j.slot}</span>` : ""}${media}</div>
+    <div class="steps">${bars}</div>
+    <div class="card-body">
+      <div class="card-prompt" title="${esc(j.prompt)}">${esc(j.prompt)}</div>
+      <div class="meta">${meta}</div>
+      ${err}
+      <div class="card-foot"><span class="card-time">${fmtTime(j.created)}${j.finished && j.started ? ` · ${fmtDur(j.finished - j.started)}` : ""}</span><div class="card-actions">${actions}</div></div>
+    </div>`;
+}
+
+function matchFilter(j) {
+  if (ui.filter === "active") return j.status === "queued" || RUN.includes(j.status);
+  if (ui.filter === "done") return j.status === "done";
+  if (ui.filter === "failed") return j.status === "failed" || j.status === "cancelled";
+  return true;
+}
+
+function renderResults(st) {
+  const box = $("#results");
+  const rank = (j) => (RUN.includes(j.status) ? 0 : j.status === "queued" ? 1 : 2);
+  const jobs = st.jobs.filter(matchFilter).sort((a, b) => rank(a) - rank(b) || (rank(a) === 1 ? a.created - b.created : b.created - a.created));
+  $("#emptyState").classList.toggle("hidden", jobs.length > 0);
+  const ids = new Set(jobs.map((j) => j.id));
+  $$(".card", box).forEach((c) => { if (!ids.has(c.dataset.id)) { c.remove(); delete ui.cardSig[c.dataset.id]; } });
+  jobs.forEach((j, i) => {
+    const sig = [j.status, j.step, (j.steps_done || []).length, j.video_file, j.profile_name, j.error, j.credits_after, j.slot].join("|");
+    let el = box.querySelector(`.card[data-id="${j.id}"]`);
+    if (!el) {
+      el = document.createElement("div");
+      el.className = "card";
+      el.dataset.id = j.id;
+    }
+    if (ui.cardSig[j.id] !== sig) {
+      el.innerHTML = cardHTML(j);
+      el.classList.toggle("running", RUN.includes(j.status));
+      ui.cardSig[j.id] = sig;
+    }
+    if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
+  });
+  tickElapsed();
+}
+function tickElapsed() {
+  const now = Date.now() / 1000;
+  $$("[data-elapsed]").forEach((e) => (e.textContent = fmtDur(now - Number(e.dataset.elapsed))));
+}
+setInterval(tickElapsed, 1000);
+
+$("#results").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-job-act]");
+  if (!b) return;
+  const id = b.dataset.id, act = b.dataset.jobAct;
+  const job = ui.state.jobs.find((j) => j.id === id);
+  try {
+    if (act === "copy") { await navigator.clipboard.writeText(job.prompt); toast("Prompt disalin."); return; }
+    if (act === "cancel") { await post(`/api/jobs/${id}/cancel`); toast("Membatalkan…"); }
+    if (act === "retry") { await post(`/api/jobs/${id}/retry`); toast("Masuk antrean lagi.", "ok"); }
+    if (act === "reveal") { await post(`/api/jobs/${id}/reveal`); }
+    if (act === "delete") { await api(`/api/jobs/${id}`, { method: "DELETE" }); }
+    refresh();
+  } catch (err) { toast(err.message, "err"); }
+});
+
+/* ---------------- accounts ---------------- */
+function accStatus(p, cost) {
+  const out = [];
+  if (p.in_use) out.push(["p-gold", "Sedang dipakai"]);
+  if (p.login_open) out.push(["p-blue", "Menunggu login… (terdeteksi otomatis)"]);
+  if (p.status === "checking") out.push(["p-blue", "Mengecek…"]);
+  if (!p.enabled) out.push(["p-mute", "Nonaktif"]);
+  else if (p.logged_in === false) out.push(["p-bad", "Belum login"]);
+  else if (p.depleted || (p.credits != null && p.credits < cost)) out.push(["p-bad", `Kredit habis · terisi ${resetLabel(p.reset_at)}`]);
+  else if (p.credits == null) out.push(["p-warn", "Kredit belum dicek"]);
+  else out.push(["p-ok", "Siap"]);
+  return out.map(([c, t]) => `<span class="pill ${c}">${t}</span>`).join("");
+}
+function resetLabel(at) {
+  if (at) {
+    const d = new Date(at * 1000);
+    return d.toLocaleString("id-ID", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  }
+  const t = ui.state?.totals?.next_reset;
+  if (!t) return "jam 01:00";
+  const d = new Date(t * 1000);
+  return `jam ${d.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}`;
+}
+function ago(t) {
+  if (!t) return "belum pernah";
+  const s = Date.now() / 1000 - t;
+  if (s < 60) return "baru saja";
+  if (s < 3600) return `${Math.floor(s / 60)} mnt lalu`;
+  if (s < 86400) return `${Math.floor(s / 3600)} jam lalu`;
+  return `${Math.floor(s / 86400)} hari lalu`;
+}
+function renderAccounts(st) {
+  const cost = st.totals.cost;
+  const list = $("#accList");
+  if (document.activeElement && document.activeElement.closest("#accList input")) return; // jangan ganggu saat mengetik
+  $("#accEmpty").classList.toggle("hidden", st.profiles.length > 0);
+  list.innerHTML = st.profiles.map((p, i) => `
+    <div class="acc ${p.enabled ? "" : "off"} ${p.in_use ? "inuse" : ""}" data-pid="${p.id}">
+      <div class="acc-num">${i + 1}</div>
+      <div class="acc-name"><input value="${esc(p.name)}" data-rename="${p.id}"><div class="acc-status">${accStatus(p, cost)}</div></div>
+      <div class="acc-credit"><b>${p.credits ?? "—"}</b><small>kredit · ≈ ${p.credits != null ? Math.floor(p.credits / cost) : "?"} video</small></div>
+      <div class="acc-meta"><b>${p.videos_made || 0} video</b><small>dicek ${ago(p.last_checked)}${p.reset_at ? ` · reset ${resetLabel(p.reset_at)}` : ""}</small></div>
+      <div class="acc-actions">
+        ${p.login_open
+          ? `<button class="btn btn-primary" data-acc="login-done" data-id="${p.id}">${ICONS.check}Selesai login</button>`
+          : `<button class="btn btn-ghost" data-acc="login" data-id="${p.id}" ${p.in_use ? "disabled" : ""}>${ICONS.login}Login</button>`}
+        <button class="icon-btn" title="Cek kredit" data-acc="check" data-id="${p.id}">${ICONS.refresh}</button>
+        <button class="icon-btn" title="${p.enabled ? "Nonaktifkan" : "Aktifkan"}" data-acc="toggle" data-id="${p.id}" style="${p.enabled ? "color:var(--green)" : ""}">${ICONS.power}</button>
+        <button class="icon-btn" title="Naikkan urutan" data-acc="up" data-id="${p.id}">${ICONS.up}</button>
+        <button class="icon-btn" title="Turunkan urutan" data-acc="down" data-id="${p.id}">${ICONS.down}</button>
+        <button class="icon-btn danger" title="Hapus akun" data-acc="delete" data-id="${p.id}">${ICONS.trash}</button>
+      </div>
+    </div>`).join("");
+}
+$("#accList").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-acc]");
+  if (!b) return;
+  const id = b.dataset.id, act = b.dataset.acc;
+  const p = ui.state.profiles.find((x) => x.id === id);
+  try {
+    if (act === "login") { await post(`/api/profiles/${id}/login`); toast("Chrome dibuka. Setelah login, klik 'Selesai login'.", "ok"); }
+    if (act === "login-done") { await post(`/api/profiles/${id}/login-done`); toast(`Menutup Chrome & mengecek ${p.name}…`, "ok"); }
+    if (act === "check") { await post(`/api/profiles/${id}/check`); toast(`Mengecek kredit ${p.name}…`); }
+    if (act === "toggle") { await api(`/api/profiles/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: !p.enabled }) }); }
+    if (act === "up" || act === "down") { await post(`/api/profiles/${id}/move/${act}`); }
+    if (act === "delete") {
+      if (!(await confirmBox("Hapus akun?", `Akun "${p.name}" dihapus dari daftar. Folder profil Chrome-nya tetap disimpan.`, "Hapus"))) return;
+      await api(`/api/profiles/${id}`, { method: "DELETE" });
+    }
+    refresh();
+  } catch (err) { toast(err.message, "err"); }
+});
+$("#accList").addEventListener("change", async (e) => {
+  const inp = e.target.closest("[data-rename]");
+  if (!inp) return;
+  await api(`/api/profiles/${inp.dataset.rename}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: inp.value.trim() || "Akun" }) });
+  inp.blur();
+  toast("Nama akun disimpan.", "ok");
+  refresh();
+});
+$("#accList").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.matches("[data-rename]")) e.target.blur(); });
+
+function openAdd() {
+  $("#accName").value = "";
+  $("#addModal").classList.remove("hidden");
+  setTimeout(() => $("#accName").focus(), 50);
+}
+
+/* ---------------- global actions ---------------- */
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-action]");
+  if (!b) return;
+  const a = b.dataset.action;
+  try {
+    if (a === "add-account") openAdd();
+    if (a === "close-modal") $("#addModal").classList.add("hidden");
+    if (a === "confirm-add") {
+      const name = $("#accName").value.trim();
+      $("#addModal").classList.add("hidden");
+      await post("/api/profiles", { name, login: true });
+      toast("Chrome dibuka. Login akun Google-mu, sisanya otomatis.", "ok");
+      go("accounts");
+    }
+    if (a === "check-all") { await post("/api/profiles/check-all"); toast("Mengecek kredit semua akun…"); }
+    if (a === "reset-depleted") { await post("/api/profiles/reset-depleted"); toast("Status 'habis' direset.", "ok"); }
+    if (a === "open-folder") await post("/api/open-videos-folder");
+    if (a === "cancel-all") {
+      if (!(await confirmBox("Batalkan semua?", "Semua video yang antre dan sedang berjalan akan dibatalkan.", "Batalkan semua"))) return;
+      await post("/api/jobs/cancel-all"); toast("Semua dibatalkan.");
+    }
+    if (a === "delete-all") {
+      if (!(await confirmBox("Hapus semua hasil?", "Semua kartu hasil (selesai/gagal/dibatalkan) dan file videonya akan dihapus.", "Hapus semua"))) return;
+      await post("/api/jobs/delete-all"); toast("Hasil dihapus.");
+    }
+    if (a === "quit") {
+      const busy = ui.state && (ui.state.worker.busy || ui.state.worker.queued);
+      if (!(await confirmBox("Keluar aplikasi?", busy ? "Masih ada video yang diproses/antre. Keluar sekarang akan menghentikannya." : "Aplikasi akan ditutup.", "Keluar"))) return;
+      await post("/api/quit");
+      document.body.innerHTML = '<div style="display:grid;place-items:center;height:100vh;color:#888;font-family:sans-serif">Aplikasi ditutup. Jendela ini boleh ditutup.</div>';
+      setTimeout(() => window.close(), 600);
+    }
+    refresh();
+  } catch (err) { toast(err.message, "err"); }
+});
+$("#accName").addEventListener("keydown", (e) => { if (e.key === "Enter") $('[data-action="confirm-add"]').click(); });
+
+/* ---------------- activity ---------------- */
+function renderLogs(st) {
+  const logs = [...st.logs].reverse();
+  $("#logList").innerHTML = logs.length ? logs.map((l) => `
+    <div class="log-row"><time>${new Date(l.t * 1000).toLocaleTimeString("id-ID")}</time>
+    <span class="lv lv-${l.level}">${l.level}</span><span class="log-prof">${esc(l.profile || "")}</span><span>${esc(l.msg)}</span></div>`).join("")
+    : '<div class="log-empty">Belum ada aktivitas.</div>';
+}
+
+/* ---------------- settings ---------------- */
+async function loadSettings() {
+  const s = await api("/api/settings");
+  const f = $("#settingsForm");
+  for (const [k, v] of Object.entries(s)) {
+    const el = f.elements[k];
+    if (!el) continue;
+    if (el.type === "checkbox") el.checked = !!v; else el.value = v ?? "";
+  }
+}
+$("#settingsForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target, body = {};
+  [...f.elements].forEach((el) => {
+    if (!el.name) return;
+    body[el.name] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
+  });
+  body.default_duration_sec = Math.min(10, Math.max(3, body.default_duration_sec || 10));
+  body.max_parallel = Math.min(6, Math.max(1, body.max_parallel || 1));
+  // pastikan model default ada di daftar & punya biaya
+  const cur = ui.state.config;
+  const models = [...new Set([body.default_model, ...(cur.models || [])])].filter(Boolean);
+  body.models = models;
+  body.credit_cost = { ...(cur.credit_cost || {}), [body.default_model]: body.default_credit_cost };
+  try { await api("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); toast("Pengaturan disimpan.", "ok"); ui.modelsKey = null; refresh(); }
+  catch (err) { toast(err.message, "err"); }
+});
+
+/* ---------------- render all ---------------- */
+function render(st) {
+  ui.state = st;
+  const c = st.config, w = st.worker, t = st.totals;
+  $("#brandName").textContent = c.app_name || "Kontools";
+  $("#demoPill").classList.toggle("hidden", !c.demo_mode);
+
+  // model list
+  const key = (c.models || []).join("|") + c.default_model;
+  if (ui.modelsKey !== key) {
+    const models = [...new Set([c.default_model, ...(c.models || [])])];
+    $("#modelSel").innerHTML = models.map((m) => `<option ${m === c.default_model ? "selected" : ""}>${esc(m)}</option>`).join("");
+    if (!ui.modelsKey) { dur.max = c.max_duration_sec || 10; dur.value = Math.min(c.default_duration_sec || 10, dur.max); updDur(); }
+    ui.modelsKey = key;
+  }
+
+  const running = w.running.length;
+  const jobs = st.jobs;
+  const done = jobs.filter((j) => j.status === "done").length;
+  const failed = jobs.filter((j) => j.status === "failed" || j.status === "cancelled").length;
+  const active = jobs.filter((j) => j.status === "queued" || RUN.includes(j.status)).length;
+  const ready = st.profiles.filter((p) => p.enabled && !p.depleted && p.logged_in !== false && (p.credits == null || p.credits >= t.cost)).length;
+
+  $("#chipRunning").textContent = `${running}/${w.max_parallel}`;
+  $("#liveDot").classList.toggle("on", running > 0);
+  $("#navRunDot").classList.toggle("on", running > 0);
+  $("#chipQueue").textContent = w.queued;
+  $("#chipCredits").textContent = t.credits ?? "—";
+  $("#noteParallel").textContent = w.max_parallel;
+  $("#navAccCount").textContent = st.profiles.length;
+
+  $("#stRunning").textContent = running;
+  $("#stRunningSub").textContent = `dari maks. ${w.max_parallel} Chrome`;
+  $("#stQueue").textContent = w.queued;
+  $("#stDone").textContent = done;
+  $("#stReady").textContent = ready;
+  $("#stReadySub").textContent = `dari ${st.profiles.length} akun`;
+  $("#cntAll").textContent = jobs.length;
+  $("#cntActive").textContent = active;
+  $("#cntDone").textContent = done;
+  $("#cntFailed").textContent = failed;
+
+  $("#ccValue").textContent = t.credits ?? "—";
+  $("#ccSub").textContent = st.profiles.length ? (t.videos_left != null ? `≈ ${t.videos_left} video lagi dari ${st.profiles.length} akun` : `${st.profiles.length} akun · kredit belum dicek`) : "Belum ada akun Flow";
+  const maxC = Math.max(1, ...st.profiles.map((p) => p.credits || 0)) * Math.max(1, st.profiles.length);
+  $("#ccBar").style.width = t.credits ? Math.min(100, (t.credits / maxC) * 100) + "%" : "0%";
+  $("#ccActive").textContent = t.active_profile ? `Akun berikutnya: ${t.active_profile}` : `Tidak ada akun siap · reset ${resetLabel()}`;
+
+  renderSummary();
+  if (ui.page === "generator") renderResults(st);
+  if (ui.page === "accounts") renderAccounts(st);
+  if (ui.page === "activity") renderLogs(st);
+}
+
+let failCount = 0;
+async function refresh() {
+  try {
+    const st = await api("/api/state");
+    failCount = 0;
+    render(st);
+  } catch {
+    if (++failCount === 3) toast("Tidak tersambung ke aplikasi. Jalankan ulang dari ikon di Desktop.", "err");
+  }
+}
+
+renderModeMenu();
+renderSlots();
+updDur();
+refresh();
+setInterval(refresh, 1500);

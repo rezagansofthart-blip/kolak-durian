@@ -1,0 +1,352 @@
+"""Server lokal (FastAPI) untuk dashboard Video Generator."""
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import List, Optional
+
+from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import chrome
+from .store import RUNNING_STATES, Store
+from .worker import Worker
+
+BASE = Path(__file__).resolve().parent.parent
+DATA = BASE / "data"
+CONFIG_PATH = BASE / "config.json"
+
+_cfg_lock = threading.Lock()
+_cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+
+
+def get_cfg():
+    with _cfg_lock:
+        return json.loads(json.dumps(_cfg))
+
+
+def save_cfg(new):
+    global _cfg
+    with _cfg_lock:
+        _cfg = new
+        CONFIG_PATH.write_text(json.dumps(new, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+store = Store(DATA)
+worker = Worker(store, get_cfg)
+worker.start()
+
+app = FastAPI(title="Kontools")
+app.mount("/videos", StaticFiles(directory=DATA / "videos"), name="videos")
+app.mount("/uploads", StaticFiles(directory=DATA / "uploads"), name="uploads")
+app.mount("/screenshots", StaticFiles(directory=DATA / "screenshots"), name="screenshots")
+app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
+
+ALLOWED_IMG = {".png", ".jpg", ".jpeg", ".webp"}
+SETTINGS_KEYS = [
+    "app_name", "chrome_path", "flow_url", "demo_mode", "close_chrome_after", "keep_open_on_error",
+    "generation_timeout_sec", "max_parallel", "credit_reset_time", "auto_detect_login", "headless", "default_model", "models", "default_duration_sec", "credit_cost", "default_credit_cost",
+]
+
+
+@app.get("/")
+def index():
+    return FileResponse(BASE / "static" / "index.html")
+
+
+# ------------------------------------------------------------------ state
+LAST_SEEN = {"t": time.time()}
+
+
+@app.get("/api/state")
+def state():
+    LAST_SEEN["t"] = time.time()
+    cfg = get_cfg()
+    with store.lock:
+        jobs = sorted(store.jobs, key=lambda j: j["created"], reverse=True)
+        profiles = [dict(p, login_open=chrome.login_running(p["id"]), watching=p["id"] in worker.watch_logins,
+                         in_use=p["id"] in worker.busy_profiles) for p in store.profiles]
+        logs = store.logs[-200:]
+    known = [p["credits"] for p in profiles if p["enabled"] and p["credits"] is not None]
+    cost = worker.cost_for(cfg["default_model"])
+    active = store.pick_profile(cost)
+    return {
+        "jobs": jobs,
+        "profiles": profiles,
+        "logs": logs,
+        "worker": {
+            "busy": worker.busy(),
+            "running": worker.running_jobs(),
+            "max_parallel": worker.max_parallel(),
+            "queued": sum(1 for j in jobs if j["status"] == "queued"),
+        },
+        "totals": {
+            "credits": sum(known) if known else None,
+            "videos_left": sum(c // cost for c in known) if known else None,
+            "active_profile": active["name"] if active else None,
+            "cost": cost,
+            "next_reset": worker.next_reset().timestamp(),
+        },
+        "config": {k: cfg.get(k) for k in SETTINGS_KEYS + ["max_duration_sec"]},
+    }
+
+
+# ------------------------------------------------------------------ jobs
+@app.post("/api/jobs")
+async def create_job(
+    prompt: str = Form(...),
+    mode: str = Form("text"),
+    orientation: str = Form("landscape"),
+    resolution: str = Form("720p"),
+    duration: int = Form(10),
+    model: str = Form(""),
+    batch: bool = Form(False),
+    count: int = Form(1),
+    images: List[UploadFile] = File(default=[]),
+):
+    cfg = get_cfg()
+    if mode not in ("text", "frames", "ingredients"):
+        raise HTTPException(400, "Mode tidak dikenal")
+    duration = max(3, min(int(duration), int(cfg.get("max_duration_sec", 10))))
+    if resolution not in ("720p", "1080p", "4k"):
+        resolution = "720p"
+    model = model or cfg["default_model"]
+    limit = {"text": 0, "frames": 2, "ingredients": 3}[mode]
+    saved = []
+    for f in images[:limit]:
+        ext = Path(f.filename or "").suffix.lower()
+        if ext not in ALLOWED_IMG:
+            raise HTTPException(400, f"Format gambar tidak didukung: {f.filename}")
+        name = f"{uuid.uuid4().hex[:10]}{ext}"
+        (DATA / "uploads" / name).write_bytes(await f.read())
+        saved.append(name)
+    if mode == "ingredients" and not saved:
+        raise HTTPException(400, "Mode Ingredients butuh minimal 1 gambar.")
+    if mode == "frames" and not saved:
+        raise HTTPException(400, "Mode Frames butuh gambar awal.")
+    prompts = [p.strip() for p in prompt.splitlines() if p.strip()] if batch else [prompt.strip()]
+    prompts = [p for p in prompts if p]
+    if not prompts:
+        raise HTTPException(400, "Prompt kosong")
+    count = max(1, min(int(count), 10))
+    created = []
+    for p in prompts:
+        for _ in range(count):
+            created.append(store.add_job(prompt=p, mode=mode, orientation=orientation, resolution=resolution,
+                                         duration=duration, model=model, images=saved))
+    store.log(f"{len(created)} video masuk antrean.")
+    return {"created": [j["id"] for j in created]}
+
+
+@app.post("/api/jobs/{jid}/cancel")
+def cancel_job(jid: str):
+    j = store.get_job(jid)
+    if not j:
+        raise HTTPException(404)
+    if j["status"] == "queued":
+        store.update_job(jid, status="cancelled", step="Dibatalkan", finished=time.time())
+    elif j["status"] in RUNNING_STATES:
+        worker.cancel(jid)
+    return {"ok": True}
+
+
+@app.post("/api/jobs/{jid}/retry")
+def retry_job(jid: str):
+    j = store.get_job(jid)
+    if not j:
+        raise HTTPException(404)
+    store.update_job(jid, status="queued", step="Menunggu antrean", error=None, steps_done=[], tried_profiles=[],
+                     created=time.time(), finished=None, screenshot=None)
+    return {"ok": True}
+
+
+@app.delete("/api/jobs/{jid}")
+def delete_job(jid: str):
+    j = store.get_job(jid)
+    if j and j["status"] in RUNNING_STATES:
+        raise HTTPException(400, "Batalkan dulu job yang sedang berjalan.")
+    store.delete_job(jid)
+    return {"ok": True}
+
+
+@app.post("/api/jobs/cancel-all")
+def cancel_all():
+    for j in list(store.jobs):
+        if j["status"] in ("queued",) or j["status"] in RUNNING_STATES:
+            cancel_job(j["id"])
+    return {"ok": True}
+
+
+@app.post("/api/jobs/delete-all")
+def delete_all():
+    for j in list(store.jobs):
+        if j["status"] not in RUNNING_STATES and j["status"] != "queued":
+            store.delete_job(j["id"])
+    return {"ok": True}
+
+
+def _open_in_explorer(path: Path):
+    if sys.platform.startswith("win"):
+        if path.is_file():
+            subprocess.Popen(["explorer", "/select,", str(path)])
+        else:
+            os.startfile(str(path))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", "-R" if path.is_file() else "", str(path)])
+    else:
+        subprocess.Popen(["xdg-open", str(path if path.is_dir() else path.parent)])
+
+
+@app.post("/api/jobs/{jid}/reveal")
+def reveal(jid: str):
+    j = store.get_job(jid)
+    if not j or not j.get("video_file"):
+        raise HTTPException(404)
+    _open_in_explorer(DATA / "videos" / j["video_file"])
+    return {"ok": True}
+
+
+@app.post("/api/open-videos-folder")
+def open_videos():
+    _open_in_explorer(DATA / "videos")
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ profiles
+@app.post("/api/profiles")
+def add_profile(payload: dict = Body(default={})):
+    name = (payload.get("name") or "").strip() or f"Akun {len(store.profiles) + 1}"
+    prof = store.add_profile(name)
+    store.log(f"Akun '{name}' ditambahkan.")
+    if payload.get("login", True):
+        login_profile(prof["id"])
+    return prof
+
+
+@app.post("/api/profiles/{pid}/login")
+def login_profile(pid: str):
+    prof = store.get_profile(pid)
+    if not prof:
+        raise HTTPException(404)
+    cfg = get_cfg()
+    if cfg.get("demo_mode"):
+        store.log(f"[Demo] Login '{prof['name']}' disimulasikan.")
+        worker.queue_credit_check(pid)
+        return {"ok": True}
+    if pid in worker.busy_profiles:
+        raise HTTPException(400, "Akun ini sedang dipakai untuk generate. Tunggu sampai selesai.")
+    try:
+        chrome.open_for_login(cfg, pid, store.profile_dir(prof), cfg["flow_url"])
+    except Exception as e:
+        raise HTTPException(500, str(e))
+    worker.watch_logins[pid] = True
+    store.log(f"Chrome untuk '{prof['name']}' dibuka. Silakan login; aplikasi akan mendeteksi otomatis lalu menutup Chrome.")
+    return {"ok": True}
+
+
+@app.post("/api/profiles/{pid}/login-done")
+def login_done(pid: str):
+    """Tombol 'Selesai login': tutup jendela login lalu langsung cek login & kredit."""
+    prof = store.get_profile(pid)
+    if not prof:
+        raise HTTPException(404)
+    worker.watch_logins.pop(pid, None)
+
+    def job():
+        chrome.close_login(pid)
+        time.sleep(1.5)
+        worker.queue_credit_check(pid)
+
+    threading.Thread(target=job, daemon=True).start()
+    store.log(f"Menutup jendela login '{prof['name']}' lalu mengecek akun & kredit…", profile=prof["name"])
+    return {"ok": True}
+
+
+@app.post("/api/profiles/{pid}/check")
+def check_profile(pid: str):
+    if not store.get_profile(pid):
+        raise HTTPException(404)
+    worker.queue_credit_check(pid)
+    return {"ok": True}
+
+
+@app.post("/api/profiles/check-all")
+def check_all():
+    for p in store.profiles:
+        if p["enabled"]:
+            worker.queue_credit_check(p["id"])
+    return {"ok": True}
+
+
+@app.patch("/api/profiles/{pid}")
+def patch_profile(pid: str, payload: dict = Body(...)):
+    allowed = {k: v for k, v in payload.items() if k in ("name", "enabled", "credits", "depleted", "note")}
+    if "credits" in allowed and allowed["credits"] is not None:
+        allowed["credits"] = int(allowed["credits"])
+        allowed["depleted"] = allowed["credits"] < worker.cost_for(get_cfg()["default_model"])
+    p = store.update_profile(pid, **allowed)
+    if not p:
+        raise HTTPException(404)
+    return p
+
+
+@app.post("/api/profiles/{pid}/move/{direction}")
+def move_profile(pid: str, direction: str):
+    store.move_profile(pid, direction)
+    return {"ok": True}
+
+
+@app.delete("/api/profiles/{pid}")
+def delete_profile(pid: str):
+    prof = store.get_profile(pid)
+    if not prof:
+        raise HTTPException(404)
+    if pid in worker.busy_profiles:
+        raise HTTPException(400, "Akun sedang dipakai. Tunggu sampai selesai.")
+    chrome.close_login(pid)
+    with store.lock:
+        store.profiles = [p for p in store.profiles if p["id"] != pid]
+        store.save()
+    store.log(f"Akun '{prof['name']}' dihapus dari aplikasi (folder profil tetap disimpan).")
+    return {"ok": True}
+
+
+@app.post("/api/profiles/reset-depleted")
+def reset_depleted():
+    for p in store.profiles:
+        store.update_profile(p["id"], depleted=False)
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ settings
+@app.get("/api/settings")
+def get_settings():
+    cfg = get_cfg()
+    return {k: cfg.get(k) for k in SETTINGS_KEYS}
+
+
+@app.put("/api/settings")
+def put_settings(payload: dict = Body(...)):
+    cfg = get_cfg()
+    for k, v in payload.items():
+        if k in SETTINGS_KEYS:
+            cfg[k] = v
+    save_cfg(cfg)
+    store.log("Pengaturan disimpan.")
+    return {k: cfg.get(k) for k in SETTINGS_KEYS}
+
+
+# ------------------------------------------------------------------ keluar
+@app.post("/api/quit")
+def quit_app():
+    def bye():
+        time.sleep(0.5)
+        os._exit(0)
+
+    threading.Thread(target=bye, daemon=True).start()
+    return {"ok": True}

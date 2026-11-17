@@ -1,0 +1,32 @@
+{
+  "app_name": "Kontools",
+  "port": 8787,
+  "cdp_port": 9333,
+  "chrome_path": "",
+  "flow_url": "https://flow.google.com/",
+  "demo_mode": false,
+  "max_parallel": 3,
+  "credit_reset_time": "01:00",
+  "close_chrome_after": true,
+  "keep_open_on_error": true,
+  "generation_timeout_sec": 900,
+  "download_1080_timeout_sec": 420,
+  "slow_mo_ms": 120,
+  "models": [
+    "Omni 1.2 Flash",
+    "Omni 1.1 Flash",
+    "Veo 3.1 - Lite",
+    "Veo 3.1 - Fast",
+    "Veo 3.1 - Quality"
+  ],
+  "default_model": "Omni 1.2 Flash",
+  "max_duration_sec": 10,
+  "default_duration_sec": 10,
+  "credit_cost": {
+    "Omni 1.2 Flash": 30
+  },
+  "default_credit_cost": 30,
+  "auto_detect_login": true,
+  "flow_ui": {},
+  "headless": true
+}

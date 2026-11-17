@@ -1,0 +1,64 @@
+Kontools FLOW STUDIO - CARA PAKAI
+================================
+
+PEMASANGAN (SEKALI SAJA)
+1. Ekstrak (extract) zip ini ke folder tetap, misalnya  C:\Kontools
+   (jangan dijalankan langsung dari dalam zip).
+2. Klik 2x file  "PASANG (klik 2x).bat"
+   - Python & Google Chrome dipasang otomatis kalau belum ada.
+   - Butuh internet, sekitar 1-3 menit.
+   - Kalau muncul peringatan Windows "Windows protected your PC",
+     klik "More info" lalu "Run anyway".
+3. Selesai. Muncul ikon "Kontools" di Desktop.
+
+SETELAH ITU: CUKUP KLIK 2x IKON DI DESKTOP.
+(Cadangan kalau ikonnya terhapus: klik 2x "Buka Kontools.vbs")
+
+MENAMBAH AKUN FLOW
+1. Buka menu "Akun Flow", lalu klik "Tambah Akun Flow".
+2. Chrome terbuka. Login akun Google-mu sampai halaman Flow tampil.
+3. Selesai. Aplikasi otomatis mendeteksi login, membaca kredit,
+   lalu menutup Chrome itu sendiri.
+Ulangi untuk setiap akun. Urutan daftar = urutan akun yang dipakai.
+
+MEMBUAT VIDEO
+- Pilih mode: Text / Frames / Ingredients to Video.
+- Atur Landscape/Portrait, 720p/1080p/4K, model, durasi (maks 10 detik).
+- Tulis prompt, lalu tekan Generate. Boleh tekan berkali-kali.
+- Nyalakan "Batch" untuk membuat banyak video sekaligus (1 baris = 1 video).
+- Video yang sudah jadi muncul di kartu hasil dan tersimpan di folder data\videos.
+
+CHROME TERSEMBUNYI
+- Saat generate & cek kredit, Chrome berjalan tanpa jendela (headless).
+- Hanya jendela LOGIN akun yang tampil. Untuk melihat proses generate,
+  matikan "Chrome tersembunyi" di Pengaturan.
+
+BEBERAPA VIDEO SEKALIGUS
+- Setiap video berjalan di akun & jendela Chrome sendiri.
+- Default maksimal 3 bersamaan (ubah di Pengaturan, 1-6).
+- Kalau semua akun sedang dipakai, video berikutnya antre otomatis.
+
+KREDIT HABIS
+- Sebelum Chrome ditutup, aplikasi mengecek sisa kredit.
+- Akun yang kreditnya tidak cukup ditandai "habis" dan TIDAK dibuka lagi.
+- Jadwal reset tiap akun dibaca langsung dari Flow ("Direset pada ...").
+  Begitu lewat, akun otomatis aktif lagi. Kalau tidak terbaca,
+  dipakai jam cadangan 01:00 (bisa diubah di Pengaturan).
+
+PENTING SAAT PERTAMA KALI DIPAKAI
+Otomasi ini membaca tombol-tombol di halaman Google Flow. Kalau Google
+mengubah tampilan Flow, ada langkah yang bisa meleset. Kalau video gagal:
+- Matikan "Chrome tersembunyi" lalu coba lagi untuk melihat di mana macetnya.
+- Di kartu yang gagal ada link "lihat screenshot".
+- Posisi tombol Flow bisa disesuaikan di config.json bagian "flow_ui"
+  (daftarnya ada di bagian atas file app\flow.py).
+- Untuk mencoba tampilan tanpa membuka Chrome: Pengaturan > Mode demo.
+
+Catatan: Google tidak mengizinkan akses otomatis ke layanannya.
+Pemakaian ini berisiko akun dibatasi. Gunakan dengan bijak.
+
+FILE PENTING
+- data\videos      : semua video hasil
+- data\profiles    : profil Chrome tiap akun (berisi sesi login, jangan dibagikan)
+- data\app.log     : catatan teknis kalau ada error
+- config.json      : pengaturan & teks tombol Flow
