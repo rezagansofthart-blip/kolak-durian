@@ -41,29 +41,6 @@ def save_cfg(new):
 
 store = Store(DATA)
 
-
-def _migrate_old_videos():
-    """Pindahkan video lama dari data/videos ke folder Downloads (sekali, saat aplikasi dibuka)."""
-    import shutil
-
-    try:
-        dest = video_dir(get_cfg())
-        with store.lock:
-            for j in store.jobs:
-                name = j.get("video_file")
-                if not name:
-                    continue
-                old = DATA / "videos" / name
-                if old.is_file() and not (dest / name).exists():
-                    new_name = name if name.startswith("Kontools_") else f"Kontools_{name}"
-                    shutil.move(str(old), str(dest / new_name))
-                    j["video_file"] = new_name
-            store.save()
-    except Exception as e:
-        print("Migrasi video gagal:", e)
-
-
-_migrate_old_videos()
 worker = Worker(store, get_cfg)
 worker.start()
 
@@ -90,9 +67,9 @@ SETTINGS_KEYS = [
 
 
 def find_video(name: str):
-    """Cari file video: folder video (Downloads) dulu, lalu folder lama data/videos."""
+    """Cari file video: folder internal data/videos dulu, lalu folder Downloads."""
     name = Path(name).name
-    for d in (video_dir(get_cfg()), DATA / "videos"):
+    for d in (DATA / "videos", video_dir(get_cfg())):
         f = d / name
         if f.is_file():
             return f
@@ -302,12 +279,43 @@ def _open_in_explorer(path: Path):
         subprocess.Popen(["xdg-open", str(path if path.is_dir() else path.parent)])
 
 
+@app.post("/api/jobs/{jid}/download")
+def download_job(jid: str):
+    """Tombol 'Unduh': salin video ke folder Downloads (tanpa jendela 'Simpan sebagai')."""
+    import shutil
+
+    j = store.get_job(jid)
+    if not j or not j.get("video_file"):
+        raise HTTPException(404)
+    src = find_video(j["video_file"])
+    if not src:
+        raise HTTPException(404, "File video tidak ditemukan.")
+    dest_dir = video_dir(get_cfg())
+    if src.parent.resolve() == dest_dir.resolve():
+        dest = src  # sudah ada di Downloads
+    else:
+        prev = j.get("downloaded_path")
+        if prev and Path(prev).is_file():
+            dest = Path(prev)
+        else:
+            dest = dest_dir / src.name
+            n = 2
+            while dest.exists():
+                dest = dest_dir / f"{src.stem} ({n}){src.suffix}"
+                n += 1
+            shutil.copy2(src, dest)
+            store.update_job(jid, downloaded_path=str(dest))
+    store.log(f"Video diunduh ke {dest}", job_id=jid)
+    return {"ok": True, "name": dest.name, "path": str(dest)}
+
+
 @app.post("/api/jobs/{jid}/reveal")
 def reveal(jid: str):
     j = store.get_job(jid)
     if not j or not j.get("video_file"):
         raise HTTPException(404)
-    f = find_video(j["video_file"])
+    prev = j.get("downloaded_path")
+    f = Path(prev) if prev and Path(prev).is_file() else find_video(j["video_file"])
     if not f:
         raise HTTPException(404, "File video tidak ditemukan.")
     _open_in_explorer(f)

@@ -141,7 +141,14 @@ class Store:
             j = self.get_job(jid)
             if not j:
                 return False
-            # File video TIDAK dihapus: sudah tersimpan di folder Downloads milik user.
+            # Hapus salinan internal saja; video yang sudah diunduh ke Downloads tetap aman.
+            if j.get("video_file"):
+                f = self.dir / "videos" / Path(j["video_file"]).name
+                if f.is_file():
+                    try:
+                        f.unlink()
+                    except Exception:
+                        pass
             self.jobs = [x for x in self.jobs if x["id"] != jid]
             self.save()
             return True

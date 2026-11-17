@@ -306,7 +306,8 @@ function cardHTML(j) {
 
   let actions = "";
   if (j.status === "done" && j.video_file) {
-    actions += `<button class="dl-btn" title="Video sudah tersimpan di folder Downloads" data-job-act="reveal" data-id="${j.id}">${ICONS.folder}Lihat di Downloads</button>`;
+    actions += `<button class="dl-btn" title="Simpan ke folder Downloads" data-job-act="download" data-id="${j.id}">${ICONS.dl}Unduh</button>`;
+    actions += `<button class="icon-btn" title="Buka di folder" data-job-act="reveal" data-id="${j.id}">${ICONS.folder}</button>`;
   }
   if (["failed", "cancelled", "done"].includes(j.status)) actions += `<button class="icon-btn" title="Generate ulang" data-job-act="retry" data-id="${j.id}">${ICONS.retry}</button>`;
   actions += `<button class="icon-btn" title="Salin prompt" data-job-act="copy" data-id="${j.id}">${ICONS.copy}</button>`;
@@ -389,6 +390,7 @@ $("#results").addEventListener("click", async (e) => {
     if (act === "cancel") { await post(`/api/jobs/${id}/cancel`); toast("Membatalkan…"); }
     if (act === "retry") { await post(`/api/jobs/${id}/retry`); toast("Masuk antrean lagi.", "ok"); }
     if (act === "reveal") { await post(`/api/jobs/${id}/reveal`); }
+    if (act === "download") { const r = await post(`/api/jobs/${id}/download`); toast(`Tersimpan di Downloads: ${r.name}`, "ok"); return; }
     if (act === "delete") { await api(`/api/jobs/${id}`, { method: "DELETE" }); }
     refresh();
   } catch (err) { toast(err.message, "err"); }
@@ -505,7 +507,7 @@ document.addEventListener("click", async (e) => {
       await post("/api/jobs/cancel-all"); toast("Semua dibatalkan.");
     }
     if (a === "delete-all") {
-      if (!(await confirmBox("Bersihkan daftar?", "Kartu hasil (selesai/gagal/dibatalkan) dihapus dari daftar. File video di folder Downloads tetap aman.", "Bersihkan"))) return;
+      if (!(await confirmBox("Bersihkan daftar?", "Kartu hasil (selesai/gagal/dibatalkan) dihapus dari daftar. Video yang sudah diunduh ke Downloads tetap aman.", "Bersihkan"))) return;
       await post("/api/jobs/delete-all"); toast("Hasil dihapus.");
     }
     if (a === "quit") {
