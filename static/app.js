@@ -1,6 +1,7 @@
 /* Kontools – front-end */
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const setT = (sel, v) => { const e = document.querySelector(sel); if (e) e.textContent = v; };
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 const ICONS = {
@@ -203,7 +204,8 @@ function renderSummary() {
   const n = promptCount() * ui.count;
   const cost = costPer();
   $("#genCost").textContent = n > 1 ? `${cost} × ${n}` : cost;
-  $("#costLabel").textContent = `${cost} kredit / video`;
+  setT("#costLabel", `${cost} kredit / video`);
+  if (!$("#summary")) return;
   $("#summary").innerHTML = [
     MODES[ui.mode].name, ui.orientation === "landscape" ? "16:9" : "9:16", ui.resolution, `${dur.value}s`,
     $("#modelSel").value || "Model", n > 1 ? `${n} video` : "1 video",
@@ -589,25 +591,27 @@ function render(st) {
   $("#navRunDot").classList.toggle("on", running > 0);
   $("#chipQueue").textContent = w.queued;
   $("#chipCredits").textContent = t.credits ?? "—";
+  setT("#chipDone", done);
+  setT("#chipReady", ready);
   $("#noteParallel").textContent = w.max_parallel;
   $("#navAccCount").textContent = st.profiles.length;
 
-  $("#stRunning").textContent = running;
-  $("#stRunningSub").textContent = `dari maks. ${w.max_parallel} Chrome`;
-  $("#stQueue").textContent = w.queued;
-  $("#stDone").textContent = done;
-  $("#stReady").textContent = ready;
-  $("#stReadySub").textContent = `dari ${st.profiles.length} akun`;
+  setT("#stRunning", running);
+  setT("#stRunningSub", `dari maks. ${w.max_parallel} Chrome`);
+  setT("#stQueue", w.queued);
+  setT("#stDone", done);
+  setT("#stReady", ready);
+  setT("#stReadySub", `dari ${st.profiles.length} akun`);
   $("#cntAll").textContent = jobs.length;
   $("#cntActive").textContent = active;
   $("#cntDone").textContent = done;
   $("#cntFailed").textContent = failed;
 
-  $("#ccValue").textContent = t.credits ?? "—";
-  $("#ccSub").textContent = st.profiles.length ? (t.videos_left != null ? `≈ ${t.videos_left} video lagi dari ${st.profiles.length} akun` : `${st.profiles.length} akun · kredit belum dicek`) : "Belum ada akun Flow";
+  setT("#ccValue", t.credits ?? "—");
+  setT("#ccSub", st.profiles.length ? (t.videos_left != null ? `≈ ${t.videos_left} video lagi dari ${st.profiles.length} akun` : `${st.profiles.length} akun · kredit belum dicek`) : "Belum ada akun Flow");
   const maxC = Math.max(1, ...st.profiles.map((p) => p.credits || 0)) * Math.max(1, st.profiles.length);
-  $("#ccBar").style.width = t.credits ? Math.min(100, (t.credits / maxC) * 100) + "%" : "0%";
-  $("#ccActive").textContent = t.active_profile ? `Akun berikutnya: ${t.active_profile}` : `Tidak ada akun siap · reset ${resetLabel()}`;
+  if ($("#ccBar")) $("#ccBar").style.width = t.credits ? Math.min(100, (t.credits / maxC) * 100) + "%" : "0%";
+  setT("#ccActive", t.active_profile ? `Akun berikutnya: ${t.active_profile}` : `Tidak ada akun siap · reset ${resetLabel()}`);
 
   renderSummary();
   if (ui.page === "generator") renderResults(st);
