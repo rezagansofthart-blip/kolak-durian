@@ -51,6 +51,8 @@ DEFAULT_UI = {
     "new_project": "button.new-project-button",
     "prompt": "div[role='textbox'][contenteditable='true']",
     "settings": "button[aria-label='Pemicu setelan'], button[aria-label='Settings trigger']",
+    # Mode "Agen" (asisten obrolan) menyembunyikan chip setelan → harus dimatikan dulu
+    "agent_chip_on": "button.agent-mode-chip[aria-pressed='true'], button.agent-mode-chip-checked",
     "model_button": "button[aria-label='Pilih rangkaian model'], button[aria-label='Select model family']",
     "duration": "input[type='range'][aria-label='Durasi'], input[type='range'][aria-label='Duration']",
     "submit": "button[aria-label='Mulai pembuatan'], button[aria-label='Start generation'], button[aria-label='Start creating']",
@@ -320,7 +322,55 @@ class FlowRunner:
         except Exception:
             return False
 
+    def ensure_classic_mode(self):
+        """Matikan mode 'Agen' Flow (panel obrolan) supaya bilah prompt biasa + chip setelan muncul.
+
+        Divalidasi di Flow asli: tombol 'Agen' = button.agent-mode-chip (aria-pressed=true saat aktif);
+        diklik → chip 'Pemicu setelan' kembali. Akun baru kadang membuka Agen sebagai panel samping.
+        """
+        for _ in range(4):
+            if self.visible(self.ui["settings"]):
+                return True
+            self.check()
+            acted = False
+            chip = self.p.locator(self.ui["agent_chip_on"])
+            for i in range(chip.count()):
+                el = chip.nth(i)
+                try:
+                    if el.is_visible():
+                        el.click()
+                        acted = True
+                        self.log("Mode Agen Flow dimatikan.")
+                        break
+                except Exception:
+                    pass
+            if not acted:
+                # Tutup panel samping Agen (tombol 'close' di pojok kanan atas panel; bukan banner/pengumuman)
+                closed = self.p.evaluate(
+                    """() => {
+                      const W = innerWidth, H = innerHeight;
+                      const btns = [...document.querySelectorAll('button')].filter(b => {
+                        const r = b.getBoundingClientRect();
+                        const lab = (b.getAttribute('aria-label') || '').toLowerCase();
+                        return r.width > 0 && r.height > 0 && b.innerText.trim() === 'close'
+                          && r.left > W * 0.6 && r.top < H * 0.25
+                          && !/banner|pengumuman|announcement|akun|account/.test(lab);
+                      });
+                      if (btns.length) { btns[0].click(); return true; }
+                      return false;
+                    }"""
+                )
+                if closed:
+                    acted = True
+                    self.log("Panel Agen Flow ditutup.")
+            time.sleep(1.2)
+            if not acted:
+                break
+        return self.visible(self.ui["settings"], timeout=3000)
+
     def _open_settings(self):
+        if not self.visible(self.ui["settings"]) and not self._panel_open():
+            self.ensure_classic_mode()
         if not self._panel_open():
             self.click_css(self.ui["settings"], timeout=10000, what="tombol setelan (chip di sebelah tombol kirim)")
             end = time.time() + 6
