@@ -61,6 +61,8 @@ DEFAULT_UI = {
     "frame_end": "button[aria-label='Akhir'], button[aria-label='End'], button[aria-label='Last']",
     "add_ingredient": "button[aria-label='Tambahkan bahan ke kotak perintah'], button[aria-label*='ingredient' i]",
     "upload_media": ["Upload media", "Upload"],
+    # Dialog sekali per akun saat upload pertama: "Hak untuk menggunakan gambar ini" → disetujui atas izin user
+    "consent_buttons": ["Saya setuju", "I agree", "Agree"],
     "tile": "flow-video-tile",
     "tile_container": "flow-grid-tile-container",
     "tile_menu": "button[aria-label='Opsi lainnya'], button[aria-label='More options']",
@@ -472,6 +474,22 @@ class FlowRunner:
                     pass
         return None
 
+    def accept_upload_consent(self):
+        """Klik 'Saya setuju' pada dialog hak penggunaan gambar Flow (user sudah mengizinkan)."""
+        rx = re.compile(r"^\s*(" + "|".join(re.escape(t) for t in self.ui["consent_buttons"]) + r")\s*$", re.I)
+        loc = self.p.get_by_role("button", name=rx)
+        for i in range(loc.count()):
+            el = loc.nth(i)
+            try:
+                if el.is_visible():
+                    el.click()
+                    self.log("Dialog 'Hak untuk menggunakan gambar ini' disetujui (Saya setuju).")
+                    time.sleep(1)
+                    return True
+            except Exception:
+                pass
+        return False
+
     def _upload_via_picker(self, path):
         end = time.time() + 10
         btn = None
@@ -481,18 +499,31 @@ class FlowRunner:
                 time.sleep(0.4)
         if btn is None:
             raise FlowError("Tombol 'Upload media' di jendela pemilih aset tidak ditemukan.")
-        try:
-            with self.p.expect_file_chooser(timeout=15000) as fc:
-                btn.click()
-            fc.value.set_files(str(path))
-        except Exception as e:
-            raise FlowError(f"Gagal membuka jendela upload: {str(e).splitlines()[0]}")
+        chosen = False
+        for attempt in range(2):
+            try:
+                with self.p.expect_file_chooser(timeout=15000) as fc:
+                    btn.click()
+                    time.sleep(0.8)
+                    self.accept_upload_consent()  # kalau dialog muncul sebelum jendela pilih file
+                fc.value.set_files(str(path))
+                chosen = True
+                break
+            except Exception as e:
+                if attempt == 0 and self.accept_upload_consent():
+                    btn = self._picker_upload_button() or btn
+                    continue
+                raise FlowError(f"Gagal membuka jendela upload: {str(e).splitlines()[0]}")
+        if not chosen:
+            raise FlowError("Gagal memilih file untuk diunggah.")
         # tunggu upload selesai: pemilih aset tertutup sendiri, atau pilih aset terbaru
         end = time.time() + 60
         while time.time() < end:
             self.check()
             time.sleep(1.5)
-            if self.click_text(["Pangkas dan simpan", "Simpan", "Crop and save", "Selesai", "Done"], roles=("button",), timeout=500):
+            if self.accept_upload_consent():
+                continue
+            if self.click_text(["Pangkas dan simpan", "Crop and save"], roles=("button",), timeout=500):
                 continue
             open_picker = self.p.get_by_role("button").filter(has_text=re.compile("Upload media", re.I))
             if open_picker.count() == 0 or not open_picker.first.is_visible():
