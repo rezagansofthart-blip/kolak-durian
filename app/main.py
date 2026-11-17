@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import chrome
-from .store import RUNNING_STATES, Store
+from .store import RUNNING_STATES, Store, video_dir
 from .worker import Worker
 
 from .version import APP_VERSION
@@ -40,6 +40,30 @@ def save_cfg(new):
 
 
 store = Store(DATA)
+
+
+def _migrate_old_videos():
+    """Pindahkan video lama dari data/videos ke folder Downloads (sekali, saat aplikasi dibuka)."""
+    import shutil
+
+    try:
+        dest = video_dir(get_cfg())
+        with store.lock:
+            for j in store.jobs:
+                name = j.get("video_file")
+                if not name:
+                    continue
+                old = DATA / "videos" / name
+                if old.is_file() and not (dest / name).exists():
+                    new_name = name if name.startswith("Kontools_") else f"Kontools_{name}"
+                    shutil.move(str(old), str(dest / new_name))
+                    j["video_file"] = new_name
+            store.save()
+    except Exception as e:
+        print("Migrasi video gagal:", e)
+
+
+_migrate_old_videos()
 worker = Worker(store, get_cfg)
 worker.start()
 
@@ -54,7 +78,6 @@ async def no_cache(request, call_next):
     if path == "/" or path.startswith("/static/") or path.startswith("/api/"):
         resp.headers["Cache-Control"] = "no-store, must-revalidate"
     return resp
-app.mount("/videos", StaticFiles(directory=DATA / "videos"), name="videos")
 app.mount("/uploads", StaticFiles(directory=DATA / "uploads"), name="uploads")
 app.mount("/screenshots", StaticFiles(directory=DATA / "screenshots"), name="screenshots")
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
@@ -62,8 +85,26 @@ app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 ALLOWED_IMG = {".png", ".jpg", ".jpeg", ".webp"}
 SETTINGS_KEYS = [
     "app_name", "chrome_path", "flow_url", "demo_mode", "close_chrome_after", "keep_open_on_error",
-    "generation_timeout_sec", "max_parallel", "credit_reset_time", "auto_detect_login", "headless", "default_model", "models", "default_duration_sec", "credit_cost", "default_credit_cost",
+    "generation_timeout_sec", "max_parallel", "credit_reset_time", "auto_detect_login", "headless", "video_dir", "default_model", "models", "default_duration_sec", "credit_cost", "default_credit_cost",
 ]
+
+
+def find_video(name: str):
+    """Cari file video: folder video (Downloads) dulu, lalu folder lama data/videos."""
+    name = Path(name).name
+    for d in (video_dir(get_cfg()), DATA / "videos"):
+        f = d / name
+        if f.is_file():
+            return f
+    return None
+
+
+@app.get("/videos/{name}")
+def serve_video(name: str):
+    f = find_video(name)
+    if not f:
+        raise HTTPException(404, "Video tidak ditemukan (mungkin sudah dipindah atau dihapus dari Downloads).")
+    return FileResponse(f, media_type="video/mp4")
 
 
 @app.get("/api/version")
@@ -266,13 +307,16 @@ def reveal(jid: str):
     j = store.get_job(jid)
     if not j or not j.get("video_file"):
         raise HTTPException(404)
-    _open_in_explorer(DATA / "videos" / j["video_file"])
+    f = find_video(j["video_file"])
+    if not f:
+        raise HTTPException(404, "File video tidak ditemukan.")
+    _open_in_explorer(f)
     return {"ok": True}
 
 
 @app.post("/api/open-videos-folder")
 def open_videos():
-    _open_in_explorer(DATA / "videos")
+    _open_in_explorer(video_dir(get_cfg()))
     return {"ok": True}
 
 

@@ -1,5 +1,6 @@
 """Penyimpanan sederhana berbasis file JSON untuk job, profil, dan log."""
 import json
+import re
 import threading
 import time
 import uuid
@@ -10,6 +11,22 @@ RUNNING_STATES = {"opening", "preparing", "generating", "downloading", "checking
 
 def now():
     return time.time()
+
+
+def video_dir(cfg) -> Path:
+    """Folder tempat video hasil disimpan. Default: folder Downloads milik user."""
+    raw = (cfg.get("video_dir") or "~/Downloads").strip()
+    d = Path(raw).expanduser()
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def safe_name(text, limit=40):
+    first = (text or "").strip().splitlines()[0] if (text or "").strip() else "video"
+    first = re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", first)
+    first = re.sub(r"[^\w .,()-]+", "", first)
+    first = re.sub(r"\s+", " ", first).strip(" .")
+    return (first[:limit].rstrip(" .") or "video")
 
 
 class Store:
@@ -124,13 +141,7 @@ class Store:
             j = self.get_job(jid)
             if not j:
                 return False
-            if j.get("video_file"):
-                f = self.dir / "videos" / j["video_file"]
-                if f.exists():
-                    try:
-                        f.unlink()
-                    except Exception:
-                        pass
+            # File video TIDAK dihapus: sudah tersimpan di folder Downloads milik user.
             self.jobs = [x for x in self.jobs if x["id"] != jid]
             self.save()
             return True

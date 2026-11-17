@@ -6,7 +6,7 @@
 <title>Kontools</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/style.css?v=1.3.6">
+<link rel="stylesheet" href="/static/style.css?v=1.3.7">
 <link rel="icon" href="/static/icon.png">
 </head>
 <body>
@@ -48,7 +48,7 @@
       <i class="sep"></i>
       <span class="cap-credit"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v9M9.5 9.8c0-1 1.1-1.8 2.5-1.8s2.5.7 2.5 1.7c0 2.3-5 1.4-5 4 0 1 1.1 1.8 2.5 1.8s2.5-.8 2.5-1.8"/></svg><b id="chipCredits">—</b> kredit</span>
     </div>
-    <button class="round-btn" data-action="open-folder" title="Buka folder video">
+    <button class="round-btn" data-action="open-folder" title="Buka folder Downloads">
       <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>
     </button>
     <button class="round-btn danger" data-action="quit" title="Keluar aplikasi">
@@ -219,6 +219,7 @@
         <label class="set-row"><div><b>Jam reset cadangan</b><span>Dipakai kalau jadwal reset tidak terbaca dari Flow.</span></div><input type="time" name="credit_reset_time"></label>
         <label class="set-row"><div><b>Batas waktu generate (detik)</b><span>Lebih lama dari ini dianggap gagal.</span></div><input type="number" name="generation_timeout_sec" min="60"></label>
         <label class="set-row"><div><b>Alamat Flow</b><span></span></div><input type="text" name="flow_url"></label>
+        <label class="set-row"><div><b>Folder penyimpanan video</b><span>Default: folder Downloads (~/Downloads).</span></div><input type="text" name="video_dir" placeholder="~/Downloads"></label>
         <label class="set-row"><div><b>Lokasi chrome.exe</b><span>Kosongkan untuk deteksi otomatis.</span></div><input type="text" name="chrome_path" placeholder="Otomatis"></label>
       </div>
       <div class="set-actions"><button class="primary-btn" type="submit">Simpan pengaturan</button></div>
@@ -251,6 +252,6 @@
 </div>
 
 <div class="toasts" id="toasts"></div>
-<script src="/static/app.js?v=1.3.6"></script>
+<script src="/static/app.js?v=1.3.7"></script>
 </body>
 </html>

@@ -244,7 +244,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:20px;heigh
 .card-foot{display:flex;justify-content:space-between;align-items:center;margin-top:auto;gap:8px}
 .card-time{font-size:11px;color:var(--dim);font-family:var(--mono)}
 .card-actions{display:flex;gap:6px}
-.dl-btn{display:inline-flex;align-items:center;gap:6px;background:var(--grad);color:#fff;font-weight:700;font-size:12px;padding:0 12px;height:34px;border-radius:10px;text-decoration:none}
+.dl-btn{border:0;cursor:pointer;display:inline-flex;align-items:center;gap:6px;background:var(--grad);color:#fff;font-weight:700;font-size:12px;padding:0 12px;height:34px;border-radius:10px;text-decoration:none}
 .dl-btn svg{width:14px;height:14px}
 .err-box{font-size:12px;color:#fecaca;background:rgba(248,113,113,.08);border:1px solid rgba(248,113,113,.25);padding:9px 11px;border-radius:12px;line-height:1.5}
 .err-box a{color:#fff}

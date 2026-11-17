@@ -306,8 +306,7 @@ function cardHTML(j) {
 
   let actions = "";
   if (j.status === "done" && j.video_file) {
-    actions += `<a class="dl-btn" href="/videos/${esc(j.video_file)}" download>${ICONS.dl}Unduh</a>`;
-    actions += `<button class="icon-btn" title="Buka di folder" data-job-act="reveal" data-id="${j.id}">${ICONS.folder}</button>`;
+    actions += `<button class="dl-btn" title="Video sudah tersimpan di folder Downloads" data-job-act="reveal" data-id="${j.id}">${ICONS.folder}Lihat di Downloads</button>`;
   }
   if (["failed", "cancelled", "done"].includes(j.status)) actions += `<button class="icon-btn" title="Generate ulang" data-job-act="retry" data-id="${j.id}">${ICONS.retry}</button>`;
   actions += `<button class="icon-btn" title="Salin prompt" data-job-act="copy" data-id="${j.id}">${ICONS.copy}</button>`;
@@ -506,7 +505,7 @@ document.addEventListener("click", async (e) => {
       await post("/api/jobs/cancel-all"); toast("Semua dibatalkan.");
     }
     if (a === "delete-all") {
-      if (!(await confirmBox("Hapus semua hasil?", "Semua kartu hasil (selesai/gagal/dibatalkan) dan file videonya akan dihapus.", "Hapus semua"))) return;
+      if (!(await confirmBox("Bersihkan daftar?", "Kartu hasil (selesai/gagal/dibatalkan) dihapus dari daftar. File video di folder Downloads tetap aman.", "Bersihkan"))) return;
       await post("/api/jobs/delete-all"); toast("Hasil dihapus.");
     }
     if (a === "quit") {

@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import chrome
+from .store import safe_name, video_dir
 from .flow import Cancelled, FlowError, FlowRunner, NotLoggedIn, OutOfCredits
 
 
@@ -408,8 +409,10 @@ class Worker:
             r.wait_for_video(cfg.get("generation_timeout_sec", 900))
 
             S.mark_step(jid, "download", f"Mengunduh video ({job['resolution']})", "downloading")
-            fname = f"{time.strftime('%Y%m%d_%H%M%S')}_{jid}.mp4"
-            got = r.download(S.dir / "videos" / fname, job["resolution"])
+            vdir = video_dir(cfg)
+            fname = f"Kontools_{time.strftime('%Y%m%d_%H%M%S')}_{safe_name(job['prompt'])}.mp4"
+            got = r.download(vdir / fname, job["resolution"])
+            S.log(f"Video disimpan di {vdir / fname}", job_id=jid)
 
             S.mark_step(jid, "credits_after", "Cek sisa kredit", "checking")
             after, reset = r.read_account()

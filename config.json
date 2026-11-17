@@ -28,5 +28,6 @@
   "default_credit_cost": 30,
   "auto_detect_login": true,
   "flow_ui": {},
-  "headless": true
+  "headless": true,
+  "video_dir": "~/Downloads"
 }
