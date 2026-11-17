@@ -558,6 +558,11 @@ $("#settingsForm").addEventListener("submit", async (e) => {
 
 /* ---------------- render all ---------------- */
 function render(st) {
+  // Muat ulang otomatis kalau Kontools diperbarui (versi server berubah)
+  if (st.version) {
+    if (ui.version && ui.version !== st.version) { location.reload(); return; }
+    ui.version = st.version;
+  }
   ui.state = st;
   const c = st.config, w = st.worker, t = st.totals;
   $("#brandName").textContent = c.app_name || "Kontools";

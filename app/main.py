@@ -44,6 +44,16 @@ worker = Worker(store, get_cfg)
 worker.start()
 
 app = FastAPI(title="Kontools")
+
+
+@app.middleware("http")
+async def no_cache(request, call_next):
+    """Tampilan (HTML/JS/CSS) jangan disimpan di cache supaya pembaruan langsung terlihat."""
+    resp = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.startswith("/static/") or path.startswith("/api/"):
+        resp.headers["Cache-Control"] = "no-store, must-revalidate"
+    return resp
 app.mount("/videos", StaticFiles(directory=DATA / "videos"), name="videos")
 app.mount("/uploads", StaticFiles(directory=DATA / "uploads"), name="uploads")
 app.mount("/screenshots", StaticFiles(directory=DATA / "screenshots"), name="screenshots")
@@ -100,6 +110,7 @@ def state():
             "next_reset": worker.next_reset().timestamp(),
         },
         "config": {k: cfg.get(k) for k in SETTINGS_KEYS + ["max_duration_sec"]},
+        "version": APP_VERSION,
     }
 
 
