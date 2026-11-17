@@ -7,7 +7,17 @@ Aplikasi lokal (Windows) untuk generate video di Google Flow secara otomatis den
 - Cek kredit otomatis; akun yang kreditnya habis dilewati sampai jadwal reset
 - Login akun terdeteksi otomatis
 
-## Pasang
+## Pasang (paling mudah)
+1. Buka tab **Releases** di repo ini, unduh **Kontools-Setup-x.y.z.exe** terbaru.
+2. Jalankan installer-nya. Kalau muncul "Windows protected your PC": klik *More info* → *Run anyway*.
+3. Buka dari ikon **Kontools** di Desktop.
+
+Instalasi baru selalu mulai bersih. Data (akun, video, log, pengaturan) disimpan di `%LOCALAPPDATA%\Kontools`.
+
+Installer dibuat otomatis oleh GitHub Actions setiap ada perubahan di branch `main`
+(`.github/workflows/build-windows.yml`), dan build gagal kalau ada data bekas yang ikut (`tools/check_fresh.py`).
+
+## Pasang dari source (alternatif)
 1. Unduh / clone repo ini ke folder tetap.
 2. Klik 2x `PASANG (klik 2x).bat` (sekali saja).
 3. Buka dari ikon **Kontools** di Desktop.

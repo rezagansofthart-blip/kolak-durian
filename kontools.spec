@@ -1,0 +1,35 @@
+# PyInstaller spec – membangun Kontools jadi folder program berisi Kontools.exe
+# Jalankan:  pyinstaller kontools.spec --noconfirm
+from PyInstaller.utils.hooks import collect_all, collect_submodules
+
+datas = [("static", "static"), ("config.json", ".")]
+binaries = []
+hiddenimports = collect_submodules("app") + collect_submodules("uvicorn") + ["multipart", "python_multipart"]
+
+# Playwright membawa "driver" (node) sendiri; Chrome yang dipakai tetap Chrome milik user.
+for pkg in ("playwright",):
+    d, b, h = collect_all(pkg)
+    datas += d
+    binaries += b
+    hiddenimports += h
+
+a = Analysis(
+    ["kontools.py"],
+    pathex=["."],
+    datas=datas,
+    binaries=binaries,
+    hiddenimports=hiddenimports,
+    excludes=["tkinter", "matplotlib", "numpy", "PIL"],
+    noarchive=False,
+)
+pyz = PYZ(a.pure)
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name="Kontools",
+    console=False,
+    icon="static/icon.ico",
+)
+coll = COLLECT(exe, a.binaries, a.datas, name="Kontools")

@@ -4,3 +4,9 @@ data/*
 .venv/
 __pycache__/
 *.pyc
+
+# Hasil build
+build/
+dist/
+installer/Output/
+*.spec.bak

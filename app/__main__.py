@@ -12,14 +12,14 @@ import time
 import webbrowser
 from pathlib import Path
 
-BASE = Path(__file__).resolve().parent.parent
+from app.paths import DATA_DIR, load_config
 
-# Saat dijalankan lewat pythonw (tanpa jendela hitam), tulis output ke data/app.log
+# Saat dijalankan tanpa jendela hitam (pythonw / .exe), tulis output ke data/app.log
 if sys.stdout is None or sys.stderr is None:
-    (BASE / "data").mkdir(exist_ok=True)
-    _log = open(BASE / "data" / "app.log", "a", encoding="utf-8", buffering=1)
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    _log = open(DATA_DIR / "app.log", "a", encoding="utf-8", buffering=1)
     sys.stdout = sys.stderr = _log
-CFG = json.loads((BASE / "config.json").read_text(encoding="utf-8"))
+CFG = load_config()
 PORT = int(CFG.get("port", 8787))
 URL = f"http://127.0.0.1:{PORT}/"
 WINDOW = {"proc": None}
@@ -37,7 +37,7 @@ def open_window():
         from app.chrome import find_chrome
 
         chrome = find_chrome(CFG)
-        win_dir = BASE / "data" / "app_window"
+        win_dir = DATA_DIR / "app_window"
         win_dir.mkdir(parents=True, exist_ok=True)
         return subprocess.Popen([
             chrome, f"--app={URL}", f"--user-data-dir={win_dir}", "--no-first-run",

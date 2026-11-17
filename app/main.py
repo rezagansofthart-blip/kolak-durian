@@ -18,13 +18,12 @@ from .store import RUNNING_STATES, Store, video_dir
 from .worker import Worker
 
 from .version import APP_VERSION
+from .paths import CONFIG_PATH, DATA_DIR, HOME_DIR, STATIC_DIR, load_config, relaunch_cmd
 
-BASE = Path(__file__).resolve().parent.parent
-DATA = BASE / "data"
-CONFIG_PATH = BASE / "config.json"
+DATA = DATA_DIR
 
 _cfg_lock = threading.Lock()
-_cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+_cfg = load_config()
 
 
 def get_cfg():
@@ -57,7 +56,7 @@ async def no_cache(request, call_next):
     return resp
 app.mount("/uploads", StaticFiles(directory=DATA / "uploads"), name="uploads")
 app.mount("/screenshots", StaticFiles(directory=DATA / "screenshots"), name="screenshots")
-app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 ALLOWED_IMG = {".png", ".jpg", ".jpeg", ".webp"}
 SETTINGS_KEYS = [
@@ -91,7 +90,7 @@ def version():
 
 @app.get("/")
 def index():
-    return FileResponse(BASE / "static" / "index.html")
+    return FileResponse(STATIC_DIR / "index.html")
 
 
 # ------------------------------------------------------------------ state
@@ -457,12 +456,9 @@ def put_settings(payload: dict = Body(...)):
 def restart_app():
     if worker.busy():
         raise HTTPException(400, "Masih ada video yang diproses. Coba lagi setelah selesai.")
-    exe = sys.executable
-    if sys.platform.startswith("win") and exe.lower().endswith("python.exe"):
-        pw = exe[:-10] + "pythonw.exe"
-        exe = pw if Path(pw).exists() else exe
     flags = 0x00000008 | 0x00000200 if sys.platform.startswith("win") else 0  # DETACHED | NEW_PROCESS_GROUP
-    subprocess.Popen([exe, "-m", "app", "--wait-free", "--no-window"], cwd=str(BASE), creationflags=flags)
+    cwd = HOME_DIR if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent
+    subprocess.Popen(relaunch_cmd("--wait-free", "--no-window"), cwd=str(cwd), creationflags=flags)
 
     def bye():
         time.sleep(0.8)
