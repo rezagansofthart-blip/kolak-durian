@@ -63,6 +63,11 @@ DEFAULT_UI = {
     "upload_media": ["Upload media", "Upload"],
     # Dialog sekali per akun saat upload pertama: "Hak untuk menggunakan gambar ini" → disetujui atas izin user
     "consent_buttons": ["Saya setuju", "I agree", "Agree"],
+    # Pop-up perkenalan/pengumuman (mis. "Introducing Omni 1.2!" → tombol "Mulai") yang aman ditutup
+    "dismiss_buttons": ["Mulai", "Mengerti", "Oke", "OK", "Tutup", "Lewati", "Nanti", "Nanti saja", "Selesai",
+                        "Got it", "Get started", "Start", "Dismiss", "Close", "Skip", "Not now", "No thanks",
+                        "Tidak, terima kasih"],
+    "model_fallbacks": ["Omni 1.1 Flash"],
     "tile": "flow-video-tile",
     "tile_container": "flow-grid-tile-container",
     "tile_menu": "button[aria-label='Opsi lainnya'], button[aria-label='More options']",
@@ -117,6 +122,7 @@ class FlowRunner:
         self.is_cancelled = is_cancelled
         self.cost = None
         self.tiles_before = 0
+        self.model_used = None
 
     # ------------------------------------------------------------ helpers
     def check(self):
@@ -221,6 +227,7 @@ class FlowRunner:
                 raise NotLoggedIn("Akun ini belum login. Buka menu Akun lalu klik 'Login'.")
             if self.is_logged_in():
                 time.sleep(1.5)
+                self.dismiss_popups()
                 return
             if time.time() - start > 8 and self.looks_logged_out():
                 raise NotLoggedIn("Akun ini belum login. Buka menu Akun lalu klik 'Login'.")
@@ -303,8 +310,11 @@ class FlowRunner:
         while "/project/" not in self.p.url and time.time() < end:
             time.sleep(0.5)
         if not self.visible(self.ui["prompt"], timeout=30000):
-            raise FlowError("Halaman project tidak terbuka (kolom prompt tidak muncul).")
+            self.dismiss_popups()
+            if not self.visible(self.ui["prompt"], timeout=10000):
+                raise FlowError("Halaman project tidak terbuka (kolom prompt tidak muncul)." + self._blocker_note())
         time.sleep(1.5)
+        self.dismiss_popups()
 
     def _panel_open(self):
         """Panel setelan terbuka = toggle (role=radio) 'Video' terlihat.
@@ -324,19 +334,67 @@ class FlowRunner:
         except Exception:
             return False
 
+    def dismiss_popups(self, rounds=3):
+        """Tutup pop-up perkenalan/pengumuman Flow yang menutupi halaman. Mengembalikan judul yang ditutup."""
+        closed = []
+        for _ in range(rounds):
+            res = self.p.evaluate(
+                """(labels) => {
+                  const want = new Set(labels.map(t => t.toLowerCase()));
+                  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+                  const boxes = [...document.querySelectorAll(
+                    '[role=dialog], [role=alertdialog], mat-dialog-container, .mat-mdc-dialog-container, .cdk-overlay-pane')].filter(vis);
+                  for (const box of boxes) {
+                    const txt = (box.innerText || '');
+                    if (/Hak untuk menggunakan gambar|Saya setuju|I agree/i.test(txt)) continue;   // ditangani terpisah
+                    if (/kredit Google Flow|Logout|Ganti akun/i.test(txt)) continue;                // panel akun
+                    const title = (box.querySelector('h1,h2,h3,[mat-dialog-title]') || {}).innerText || txt.split('\\n')[0];
+                    const btns = [...box.querySelectorAll('button, [role=button], a[role=button]')].filter(vis);
+                    let target = btns.find(b => want.has(b.innerText.trim().toLowerCase()));
+                    if (!target) target = btns.find(b => /^(tutup|close)/i.test(b.getAttribute('aria-label') || '') ||
+                                                       b.innerText.trim() === 'close');
+                    if (target) { target.click(); return (title || '').trim().slice(0, 80) || 'pop-up'; }
+                  }
+                  return null;
+                }""",
+                self.ui["dismiss_buttons"],
+            )
+            if not res:
+                break
+            closed.append(res)
+            self.log(f"Pop-up Flow ditutup: \"{res}\"")
+            time.sleep(1.2)
+        return closed
+
+    def _blocker_note(self):
+        b = self.describe_blockers()
+        return f" Halaman tertutup pop-up: {', '.join(b)}." if b else ""
+
+    def describe_blockers(self):
+        """Judul pop-up/dialog yang masih terlihat (untuk pesan gagal yang jelas)."""
+        try:
+            return self.p.evaluate(
+                """() => [...document.querySelectorAll('[role=dialog], [role=alertdialog], mat-dialog-container, .cdk-overlay-pane')]
+                     .filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
+                     .map(e => ((e.querySelector('h1,h2,h3') || {}).innerText || e.innerText.split('\\n')[0] || '').trim().slice(0, 80))
+                     .filter(Boolean)"""
+            ) or []
+        except Exception:
+            return []
+
     def ensure_classic_mode(self):
         """Matikan mode 'Agen' Flow (panel obrolan) supaya bilah prompt biasa + chip setelan muncul.
 
         Divalidasi di Flow asli: tombol 'Agen' = button.agent-mode-chip (aria-pressed=true saat aktif);
         diklik → chip 'Pemicu setelan' kembali. Akun baru kadang membuka Agen sebagai panel samping.
         """
-        for _ in range(4):
+        for _ in range(5):
             if self.visible(self.ui["settings"]):
                 return True
             self.check()
-            acted = False
+            acted = bool(self.dismiss_popups(rounds=2))
             chip = self.p.locator(self.ui["agent_chip_on"])
-            for i in range(chip.count()):
+            for i in range(chip.count() if not acted else 0):
                 el = chip.nth(i)
                 try:
                     if el.is_visible():
@@ -374,12 +432,17 @@ class FlowRunner:
         if not self.visible(self.ui["settings"]) and not self._panel_open():
             self.ensure_classic_mode()
         if not self._panel_open():
-            self.click_css(self.ui["settings"], timeout=10000, what="tombol setelan (chip di sebelah tombol kirim)")
+            if not self.click_css(self.ui["settings"], timeout=10000):
+                self.dismiss_popups()
+                if not self.click_css(self.ui["settings"], timeout=5000):
+                    raise FlowError("Tidak menemukan tombol setelan (chip di sebelah tombol kirim) di Flow."
+                                    + self._blocker_note())
             end = time.time() + 6
             while not self._panel_open() and time.time() < end:
                 time.sleep(0.3)
             if not self._panel_open():
-                raise FlowError("Panel setelan Flow tidak terbuka.")
+                self.dismiss_popups()
+                raise FlowError("Panel setelan Flow tidak terbuka." + self._blocker_note())
         # Profil baru sering terbuka di mode 'Gambar' → pindah ke 'Video' dulu, lalu tunggu tombol model.
         # (Slider Durasi baru ada setelah model diganti ke Omni; Veo Lite tidak punya slider durasi.)
         self.toggle(self.ui["toggle_video"])
@@ -419,11 +482,19 @@ class FlowRunner:
         except Exception:
             cur = ""
         if cur.lower() == model.lower():
+            self.model_used = cur
             return
         btn.click()
         time.sleep(0.6)
-        if not self.click_text([model], roles=("menuitem",), timeout=5000):
+        for i, name in enumerate([model] + [m for m in self.ui.get("model_fallbacks", []) if m.lower() != model.lower()]):
+            if self.click_text([name], roles=("menuitem",), timeout=5000 if i == 0 else 2000):
+                self.model_used = name
+                if i > 0:
+                    self.log(f"Model '{model}' belum tersedia di akun ini; dipakai '{name}'.", "warn")
+                break
+        else:
             self.p.keyboard.press("Escape")
+            self.model_used = cur
             self.log(f"Model '{model}' tidak ditemukan; dipakai '{cur}'.", "warn")
         time.sleep(0.6)
 

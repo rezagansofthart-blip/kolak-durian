@@ -299,7 +299,7 @@ function cardHTML(j) {
   }).join("");
 
   const meta = [
-    MODES[j.mode]?.name.replace(" to Video", ""), ratio, `${j.duration}s`, (j.resolution_got || j.resolution).toUpperCase().replace("P", "p"), j.model, j.cost ? `${j.cost} kredit` : null,
+    MODES[j.mode]?.name.replace(" to Video", ""), ratio, `${j.duration}s`, (j.resolution_got || j.resolution).toUpperCase().replace("P", "p"), j.model_used || j.model, j.cost ? `${j.cost} kredit` : null,
   ].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join("")
     + (j.profile_name ? `<span class="acc-chip">● ${esc(j.profile_name)}</span>` : "")
     + (j.credits_after != null ? `<span>sisa ${j.credits_after}</span>` : "");

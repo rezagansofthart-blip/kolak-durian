@@ -410,6 +410,8 @@ class Worker:
             r.apply_settings(job["mode"], job["orientation"], job["model"], job["duration"])
             if r.cost:
                 self.learn_cost(job["model"], job["duration"], r.cost)
+            if r.model_used and r.model_used != job["model"]:
+                S.update_job(jid, model_used=r.model_used)
             if job.get("images"):
                 S.mark_step(jid, "upload", f"Mengunggah {len(job['images'])} gambar")
                 r.attach_images(job["mode"], [S.dir / "uploads" / i for i in job["images"]])
