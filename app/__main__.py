@@ -22,6 +22,7 @@ if sys.stdout is None or sys.stderr is None:
 CFG = json.loads((BASE / "config.json").read_text(encoding="utf-8"))
 PORT = int(CFG.get("port", 8787))
 URL = f"http://127.0.0.1:{PORT}/"
+WINDOW = {"proc": None}
 
 
 def port_open():
@@ -41,6 +42,9 @@ def open_window():
         return subprocess.Popen([
             chrome, f"--app={URL}", f"--user-data-dir={win_dir}", "--no-first-run",
             "--no-default-browser-check", "--window-size=1500,920",
+            # Jangan perlambat jendela Kontools saat tertutup jendela lain (mis. jendela login Chrome)
+            "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+            "--disable-backgrounding-occluded-windows",
         ])
     except Exception:
         webbrowser.open(URL)
@@ -94,19 +98,25 @@ def main():
             break
         time.sleep(0.1)
     if "--no-window" not in sys.argv:
-        open_window()
+        WINDOW["proc"] = open_window()
     if "--stay" in sys.argv:
         while True:
             time.sleep(3600)
-    # Berhenti otomatis kalau tidak ada jendela aplikasi yang terbuka (tidak ada ping ~20 detik)
-    # dan tidak ada video yang sedang diproses / mengantre.
+    # Berhenti otomatis hanya kalau BENAR-BENAR tidak dipakai:
+    # - jendela Kontools yang dibuka dari sini sudah ditutup (atau tidak ada ping selama 10 menit),
+    # - tidak ada jendela login akun yang masih terbuka,
+    # - tidak ada video yang diproses / mengantre.
+    from app import chrome as chrome_mod
     from app.main import LAST_SEEN, store
 
+    win = WINDOW.get("proc")
     while True:
         time.sleep(3)
-        idle = time.time() - LAST_SEEN["t"] > 20
+        window_open = bool(win and win.poll() is None)
+        no_ping = time.time() - LAST_SEEN["t"] > (600 if win is None else 45)
+        logins_open = any(chrome_mod.login_running(pid) for pid in list(chrome_mod.LOGIN_PROCS))
         pending = any(j["status"] == "queued" for j in store.jobs)
-        if idle and not worker.busy() and not pending:
+        if not window_open and no_ping and not logins_open and not worker.busy() and not pending:
             break
     server.should_exit = True
     time.sleep(1)
