@@ -45,6 +45,8 @@ def open_window():
             # Jangan perlambat jendela Kontools saat tertutup jendela lain (mis. jendela login Chrome)
             "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
             "--disable-backgrounding-occluded-windows",
+            # bingkai/judul jendela ikut gelap supaya menyatu dengan tema Kontools
+            "--force-dark-mode",
         ])
     except Exception:
         webbrowser.open(URL)

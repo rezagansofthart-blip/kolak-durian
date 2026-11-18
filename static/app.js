@@ -684,6 +684,7 @@ function render(st) {
   if (st.version) {
     if (ui.version && ui.version !== st.version) { location.reload(); return; }
     ui.version = st.version;
+    setT("#appVer", `v${st.version}`);
   }
   ui.state = st;
   const c = st.config, w = st.worker, t = st.totals;
