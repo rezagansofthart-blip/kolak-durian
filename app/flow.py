@@ -889,7 +889,7 @@ class FlowRunner:
             "720p": ["download_720", "download_360"],
             "1080p": ["download_1080", "download_720", "download_360"],
             "4k": ["download_4k", "download_720", "download_360"],
-            "360p": ["download_360"],
+            "360p": ["download_360", "download_720"],
         }
         order = keys.get(resolution.lower(), ["download_720", "download_360"])
         if str(quality).lower() == "360p":

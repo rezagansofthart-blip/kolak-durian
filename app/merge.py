@@ -234,3 +234,19 @@ def trim_video(path, seconds, cfg=None):
     if not tmp.is_file() or tmp.stat().st_size == 0:
         raise MergeError("ffmpeg tidak menghasilkan file.")
     tmp.replace(path)
+
+
+def downscale_video(path, height, cfg=None):
+    """Perkecil video ke tinggi `height` px (mis. 360) agar file lebih ringan. Lebar dihitung otomatis (genap)."""
+    ffmpeg = ffmpeg_bin(cfg)
+    if not ffmpeg:
+        raise MergeError("ffmpeg tidak ditemukan.")
+    path = Path(path)
+    tmp = path.with_name(path.stem + ".small" + path.suffix)
+    _run_ffmpeg([ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", str(path),
+                 "-vf", f"scale=-2:{int(height)}", "-c:v", "libx264", "-preset", "veryfast",
+                 "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
+                 "-movflags", "+faststart", str(tmp)], timeout=300)
+    if not tmp.is_file() or tmp.stat().st_size == 0:
+        raise MergeError("ffmpeg tidak menghasilkan file.")
+    tmp.replace(path)

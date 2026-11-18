@@ -285,7 +285,7 @@ async def create_job(
     if mode not in ("text", "frames", "ingredients"):
         raise HTTPException(400, "Mode tidak dikenal")
     duration = max(1, min(int(duration), int(cfg.get("max_duration_sec", 15))))
-    if resolution not in ("720p", "1080p", "4k"):
+    if resolution not in ("360p", "720p", "1080p", "4k"):
         resolution = "720p"
     quality = quality.lower()
     if quality not in ("360p", "720p"):

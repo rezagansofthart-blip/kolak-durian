@@ -389,7 +389,7 @@ function cardHTML(j) {
 
   const meta = [
     j.project_title ? `${j.project_title}${j.scene_id ? ` · ${j.scene_id}` : ""}` : null,
-    MODES[j.mode]?.name.replace(" to Video", ""), ratio, `${j.duration}s`, j.quality && j.quality !== "720p" ? `${j.quality} gen` : null, (j.resolution_got || j.resolution).toUpperCase().replace("P", "p"), j.model_used || j.model, j.cost ? `${j.cost} kredit` : null,
+    MODES[j.mode]?.name.replace(" to Video", ""), ratio, `${j.duration}s`, j.quality && j.quality !== "720p" ? `${j.quality} gen` : null, (j.resolution_got || (j.quality === "360p" ? "360p" : j.resolution)).toUpperCase().replace("P", "p"), j.model_used || j.model, j.cost ? `${j.cost} kredit` : null,
   ].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join("")
     + (j.profile_name ? `<span class="acc-chip">● ${esc(j.profile_name)}</span>` : "")
     + (j.credits_after != null ? `<span>sisa ${j.credits_after}</span>` : "");

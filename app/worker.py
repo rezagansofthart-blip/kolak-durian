@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import chrome
-from .merge import trim_video
+from .merge import downscale_video, trim_video
 from .store import safe_name
 from .flow import Cancelled, FlowError, FlowRunner, NotLoggedIn, OutOfCredits
 
@@ -455,9 +455,17 @@ class Worker:
             r.submit(known_credits=before)
             r.wait_for_video(cfg.get("generation_timeout_sec", 900))
 
-            S.mark_step(jid, "download", f"Mengunduh video ({'360p' if job.get('quality') == '360p' and job['resolution'] == '720p' else job['resolution']})", "downloading")
+            S.mark_step(jid, "download", f"Mengunduh video ({'360p' if job.get('quality') == '360p' else job['resolution']})", "downloading")
             fname = f"Kontools_{time.strftime('%Y%m%d_%H%M%S')}_{safe_name(job['prompt'])}.mp4"
             got = r.download(S.dir / "videos" / fname, job["resolution"], job.get("quality", "720p"))
+            if job["resolution"].lower() == "360p" and got != "360p":
+                # user pilih unduhan 360p untuk video 720p → kecilkan agar file ringan
+                try:
+                    downscale_video(S.dir / "videos" / fname, 360, cfg)
+                    got = "360p"
+                    S.log("Video dikecilkan ke 360p sesuai pilihan unduhan.", job_id=jid)
+                except Exception as e:
+                    S.log(f"Gagal mengecilkan ke 360p: {e}", "warn", jid)
             if r.duration_used and want < r.duration_used:
                 # Flow membuat video lebih panjang (min. 3 dtk / pilihan model) → potong sesuai permintaan
                 try:
@@ -547,6 +555,14 @@ class Worker:
             r.open_project(url)
             fname = f"Kontools_{time.strftime('%Y%m%d_%H%M%S')}_{safe_name(job['prompt'])}.mp4"
             got = r.download(S.dir / "videos" / fname, job["resolution"], job.get("quality", "720p"))
+            if job["resolution"].lower() == "360p" and got != "360p":
+                # user pilih unduhan 360p untuk video 720p → kecilkan agar file ringan
+                try:
+                    downscale_video(S.dir / "videos" / fname, 360, cfg)
+                    got = "360p"
+                    S.log("Video dikecilkan ke 360p sesuai pilihan unduhan.", job_id=jid)
+                except Exception as e:
+                    S.log(f"Gagal mengecilkan ke 360p: {e}", "warn", jid)
             want = int(job["duration"])
             if want < 3:
                 try:
