@@ -94,6 +94,8 @@ DEFAULT_UI = {
     "toggle_x1": ["x1"],
     "credits_regex": r"([0-9][0-9.,]*)\s*(?:Google\s+Flow\s+|AI\s+)?(?:kredit|credits?)",
     "cost_regex": r"(?:menggunakan|use[s]?)\s+([0-9][0-9.,]*)\s*(?:kredit|credits?)",
+    # akun gratis: "Kredit diperbarui setiap hari pukul 14.04" (divalidasi di Flow)
+    "reset_daily_regex": r"(?:diperbarui setiap hari|refresh(?:es|ed)? (?:every day|daily)|resets? (?:every day|daily))\s+(?:pukul|at)\s+(\d{1,2})[.:](\d{2})",
     "reset_regex": r"(?:Direset pada|Resets? on)\s+(\d{1,2})\s+([A-Za-z]{3})\w*\s+(?:pukul|at)\s+(\d{1,2})[.:](\d{2})",
     "failed_texts": ["Gagal membuat", "gagal", "Failed", "couldn't generate", "Tidak dapat membuat", "melanggar"],
     "duration_offset": 3,
@@ -121,15 +123,30 @@ def parse_project_title(text, now=None):
     return dt.timestamp()
 
 
+def parse_daily_reset(text):
+    """'Kredit diperbarui setiap hari pukul 14.04' → '14.04' (jam isi ulang harian akun gratis)."""
+    m = re.search(DEFAULT_UI["reset_daily_regex"], text or "", re.I)
+    return f"{int(m.group(1)):02d}.{m.group(2)}" if m else None
+
+
 def parse_reset(text, now=None):
-    """'Direset pada 25 Nov pukul 22.44' → timestamp (tahun ditebak: tanggal terdekat ke depan)."""
+    """Waktu isi ulang kredit berikutnya → timestamp.
+    - 'Direset pada 25 Nov pukul 22.44' (akun berbayar): tanggal terdekat ke depan
+    - 'Kredit diperbarui setiap hari pukul 14.04' (akun gratis): jam itu hari ini, atau besok kalau sudah lewat"""
+    now = now or datetime.now()
+    daily = parse_daily_reset(text)
+    if daily:
+        hh, mm = map(int, daily.split("."))
+        dt = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if dt <= now:
+            dt += timedelta(days=1)
+        return dt.timestamp()
     m = re.search(DEFAULT_UI["reset_regex"], text or "", re.I)
     if not m:
         return None
     day, mon, hh, mm = int(m.group(1)), MONTHS.get(m.group(2)[:3].lower()), int(m.group(3)), int(m.group(4))
     if not mon:
         return None
-    now = now or datetime.now()
     try:
         dt = datetime(now.year, mon, day, hh, mm)
     except ValueError:
@@ -341,6 +358,8 @@ class FlowRunner:
             rl = self.p.locator(self.ui["reset_label"]).first
             rtxt = rl.inner_text() if rl.count() else self.p.locator(self.ui["account_panel"]).first.inner_text()
             reset = parse_reset(rtxt)
+            daily = parse_daily_reset(rtxt)
+            self.account["reset_daily"] = daily  # None untuk akun berbayar (tanggal reset tertentu)
             if credits is None:
                 self.log("Angka kredit tidak ditemukan di panel akun.", "warn")
         except Exception as e:

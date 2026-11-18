@@ -5,6 +5,7 @@ const setT = (sel, v) => { const e = document.querySelector(sel); if (e) e.textC
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 const ICONS = {
+  clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
   mail: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>',
   text: '<svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/></svg>',
   frames: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="8" height="14" rx="2"/><rect x="13" y="5" width="8" height="14" rx="2"/></svg>',
@@ -530,7 +531,7 @@ function renderAccounts(st) {
         ? `<div class="acc-email" title="${esc(p.google_name ? `${p.google_name} · ${p.email}` : p.email)}">${ICONS.mail}<span>${esc(p.email)}</span></div>`
         : `<div class="acc-email muted">${ICONS.mail}<span>Email terbaca setelah cek kredit</span></div>`}<div class="acc-status">${accStatus(p, cost)}</div></div>
       <div class="acc-credit"><b>${p.credits ?? "—"}</b><small>kredit · ≈ ${p.credits != null ? Math.floor(p.credits / cost) : "?"} video</small></div>
-      <div class="acc-meta"><b>${p.videos_made || 0} video</b><small>dicek ${ago(p.last_checked)}${p.reset_at ? ` · reset ${resetLabel(p.reset_at)}` : ""}</small></div>
+      <div class="acc-meta"><b>${p.videos_made || 0} video</b><small>dicek ${ago(p.last_checked)}</small>${p.reset_daily || p.reset_at ? `<span class="acc-reset">${ICONS.clock}${p.reset_daily ? `Kredit diperbarui setiap hari pukul ${esc(p.reset_daily)}` : `Kredit direset ${resetLabel(p.reset_at)}`}</span>` : ""}</div>
       <div class="acc-actions">
         ${p.login_open
           ? `<button class="btn btn-primary" data-acc="login-done" data-id="${p.id}">${ICONS.check}Selesai login</button>`
@@ -619,6 +620,7 @@ document.addEventListener("click", async (e) => {
     if (a === "check-all") { await post("/api/profiles/check-all"); toast("Mengecek kredit semua akun…"); }
     if (a === "reset-depleted") { await post("/api/profiles/reset-depleted"); toast("Status 'habis' direset.", "ok"); }
     if (a === "open-folder") await post("/api/open-videos-folder");
+    if (a === "fullscreen") toggleFullscreen();
     if (a === "cancel-all") {
       if (!(await confirmBox("Batalkan semua?", "Semua video yang antre dan sedang berjalan akan dibatalkan.", "Batalkan semua"))) return;
       await post("/api/jobs/cancel-all"); toast("Semua dibatalkan.");
@@ -754,3 +756,16 @@ renderSlots();
 updDur();
 refresh();
 setInterval(refresh, 1500);
+
+/* layar penuh: tombol di bar atas atau F11 */
+function toggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  else document.documentElement.requestFullscreen().catch(() => toast("Layar penuh tidak bisa dibuka di jendela ini.", "err"));
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key === "F11") { e.preventDefault(); toggleFullscreen(); }
+});
+document.addEventListener("fullscreenchange", () => {
+  const b = $("#fsBtn");
+  if (b) b.title = document.fullscreenElement ? "Keluar layar penuh (F11 / Esc)" : "Layar penuh (F11)";
+});
