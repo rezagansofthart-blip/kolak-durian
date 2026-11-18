@@ -7,7 +7,8 @@ binaries = []
 hiddenimports = collect_submodules("app") + collect_submodules("uvicorn") + ["multipart", "python_multipart"]
 
 # Playwright membawa "driver" (node) sendiri; Chrome yang dipakai tetap Chrome milik user.
-for pkg in ("playwright",):
+# imageio_ffmpeg membawa ffmpeg.exe untuk fitur "Gabung video".
+for pkg in ("playwright", "imageio_ffmpeg"):
     d, b, h = collect_all(pkg)
     datas += d
     binaries += b

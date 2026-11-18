@@ -50,6 +50,7 @@ jobs:
           Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
           Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Kontools" -ErrorAction SilentlyContinue
           if (-not $ok) { Write-Error "Kontools.exe tidak merespons"; exit 1 }
+          if (($r.Content | ConvertFrom-Json).ffmpeg -ne $true) { Write-Error "ffmpeg bawaan tidak ditemukan di build"; exit 1 }
           Write-Host "Kontools.exe berjalan normal"
 
       - name: Pasang Inno Setup

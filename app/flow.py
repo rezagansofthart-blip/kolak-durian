@@ -54,12 +54,13 @@ DEFAULT_UI = {
     # Mode "Agen" (asisten obrolan) menyembunyikan chip setelan → harus dimatikan dulu
     "agent_chip_on": "button.agent-mode-chip[aria-pressed='true'], button.agent-mode-chip-checked",
     "model_button": "button[aria-label='Pilih rangkaian model'], button[aria-label='Select model family']",
-    "duration": "input[type='range'][aria-label='Durasi'], input[type='range'][aria-label='Duration']",
+    "duration": "input[type='range'][aria-label='Durasi'], input[type='range'][aria-label='Duration'], input[type='range'][aria-label='Length']",
     "submit": "button[aria-label='Mulai pembuatan'], button[aria-label='Start generation'], button[aria-label='Start creating']",
     "insufficient": "button[aria-label='Peringatan poin tidak cukup'], button[aria-label*='not enough' i], button[aria-label*='insufficient' i]",
     "frame_start": "button[aria-label='Awal'], button[aria-label='Start'], button[aria-label='First']",
     "frame_end": "button[aria-label='Akhir'], button[aria-label='End'], button[aria-label='Last']",
-    "add_ingredient": "button[aria-label='Tambahkan bahan ke kotak perintah'], button[aria-label*='ingredient' i]",
+    "add_ingredient": "button[aria-label='Tambahkan bahan ke kotak perintah'], button[aria-label='Add ingredients to the prompt box'], button[aria-label*='Add ingredient' i], button[aria-label*='Tambahkan bahan' i]",
+    "add_to_prompt": ["Add to prompt", "Tambahkan ke perintah", "Tambahkan ke kotak perintah", "Add to prompt box"],
     "upload_media": ["Upload media", "Upload"],
     # Dialog sekali per akun saat upload pertama: "Hak untuk menggunakan gambar ini" → disetujui atas izin user
     "consent_buttons": ["Saya setuju", "I agree", "Agree"],
@@ -75,13 +76,15 @@ DEFAULT_UI = {
     "download_720": ["720p"],
     "download_1080": ["1080p"],
     "download_4k": ["4K"],
-    "toggle_video": "Video",
-    "toggle_frame": "Frame",
-    "toggle_ingredients": "Bahan",
-    "toggle_landscape": "16:9",
-    "toggle_portrait": "9:16",
-    "toggle_720": "720p",
-    "toggle_x1": "x1",
+    "download_360": ["360p"],
+    "toggle_video": ["Video"],
+    "toggle_frame": ["Frame", "Frames"],
+    "toggle_ingredients": ["Bahan", "Ingredients", "Ingredient"],
+    "toggle_landscape": ["16:9", "Landscape"],
+    "toggle_portrait": ["9:16", "Portrait"],
+    "toggle_360": ["360p", "360P"],
+    "toggle_720": ["720p", "720P"],
+    "toggle_x1": ["x1"],
     "credits_regex": r"([0-9][0-9.,]*)\s*(?:Google\s+Flow\s+|AI\s+)?(?:kredit|credits?)",
     "cost_regex": r"(?:menggunakan|use[s]?)\s+([0-9][0-9.,]*)\s*(?:kredit|credits?)",
     "reset_regex": r"(?:Direset pada|Resets? on)\s+(\d{1,2})\s+([A-Za-z]{3})\w*\s+(?:pukul|at)\s+(\d{1,2})[.:](\d{2})",
@@ -111,6 +114,12 @@ def parse_reset(text, now=None):
     if dt < now - timedelta(days=2):
         dt = dt.replace(year=now.year + 1)
     return dt.timestamp()
+
+
+def _labels(value):
+    """Label teks Flow boleh string atau daftar alternatif (ID/EN) → selalu daftar string."""
+    items = [value] if isinstance(value, str) else list(value or [])
+    return [str(x).strip() for x in items if str(x).strip()]
 
 
 class FlowRunner:
@@ -159,10 +168,10 @@ class FlowRunner:
             self.check()
             for role in roles:
                 loc = root.get_by_role(role).filter(has_text=rx)
-                for i in range(min(loc.count(), 8)):
+                for i in range(min(loc.count(), 40)):
                     el = loc.nth(i)
                     try:
-                        if el.is_visible():
+                        if el.is_visible() and el.is_enabled():
                             el.click()
                             return True
                     except Exception:
@@ -171,7 +180,12 @@ class FlowRunner:
         return False
 
     def toggle(self, label):
-        """Klik sungguhan (mouse) toggle di panel setelan yang teksnya berakhiran label (mis. '16:9', 'Bahan')."""
+        """Klik toggle di panel setelan berdasarkan teks label (Indonesia/Inggris).
+
+        Label bisa berupa string atau daftar alternatif. Teks radio Flow sering membawa
+        ikon/nilai tambahan ("crop_free Frames", "360p info"), jadi dicocokkan per kata.
+        """
+        needles = [" ".join(x.lower().split()) for x in _labels(label)]
         loc = self.p.locator("[role=radio]")
         for i in range(loc.count()):
             el = loc.nth(i)
@@ -179,12 +193,21 @@ class FlowRunner:
                 txt = " ".join(el.inner_text().split())
             except Exception:
                 continue
-            if txt == label or txt.endswith(" " + label) or (txt.endswith(label) and len(txt) <= len(label) + 20):
+            low = txt.lower()
+            matched = False
+            for n in needles:
+                if low == n or low.endswith(" " + n):
+                    matched = True
+                    break
+                if re.search(r"(?:^|[\s\-_/])" + re.escape(n) + r"(?:$|[\s\-_/])", low):
+                    matched = True
+                    break
+            if matched:
                 if el.get_attribute("aria-checked") != "true":
                     el.click()
                     time.sleep(0.4)
                 return True
-        self.log(f"Pilihan '{label}' tidak ditemukan di setelan Flow.", "warn")
+        self.log(f"Pilihan '{needles[0] if needles else label}' tidak ditemukan di setelan Flow.", "warn")
         return False
 
     def body_text(self):
@@ -324,12 +347,13 @@ class FlowRunner:
         """
         try:
             return bool(self.p.evaluate(
-                """(label) => [...document.querySelectorAll('[role=radio]')].some(r => {
+                """(labels) => [...document.querySelectorAll('[role=radio]')].some(r => {
                      const t = r.innerText.replace(/\\s+/g, ' ').trim();
                      const rect = r.getBoundingClientRect();
-                     return (t === label || t.endsWith(' ' + label) || t.endsWith(label)) && rect.width > 0 && rect.height > 0;
+                     return rect.width > 0 && rect.height > 0 &&
+                            labels.some(l => t === l || t.endsWith(' ' + l) || t.endsWith(l));
                    })""",
-                self.ui["toggle_video"],
+                _labels(self.ui["toggle_video"]),
             ))
         except Exception:
             return False
@@ -498,7 +522,7 @@ class FlowRunner:
             self.log(f"Model '{model}' tidak ditemukan; dipakai '{cur}'.", "warn")
         time.sleep(0.6)
 
-    def apply_settings(self, mode, orientation, model, duration):
+    def apply_settings(self, mode, orientation, model, duration, quality="720p"):
         self._open_settings()
         self.toggle(self.ui["toggle_ingredients"] if mode == "ingredients" else self.ui["toggle_frame"])
         self.toggle(self.ui["toggle_landscape"] if orientation == "landscape" else self.ui["toggle_portrait"])
@@ -507,7 +531,8 @@ class FlowRunner:
         if not self.visible(self.ui["duration"], timeout=6000):
             cur = self.p.locator(self.ui["model_button"]).first.inner_text().split("\n")[0].strip()
             raise FlowError(f"Slider durasi tidak muncul untuk model '{cur}'. Pastikan model '{model}' tersedia di akun ini.")
-        self.toggle(self.ui["toggle_720"])
+        # 360p = kredit lebih ringan; 720p = kualitas penuh. Pilihan ini yang dibaca Flow saat menghitung biaya.
+        self.toggle(self.ui["toggle_360"] if str(quality).lower() == "360p" else self.ui["toggle_720"])
         self._set_duration(int(duration))
         self.toggle(self.ui["toggle_x1"])
         time.sleep(0.5)
@@ -561,13 +586,30 @@ class FlowRunner:
                 pass
         return False
 
+    def _picker_confirm(self):
+        """Tombol konfirmasi picker (mis. 'Add to prompt') yang aktif."""
+        labels = _labels(self.ui.get("add_to_prompt"))
+        if not labels:
+            return None
+        rx = re.compile("|".join(re.escape(t) for t in labels), re.I)
+        loc = self.p.get_by_role("button").filter(has_text=rx)
+        for i in range(loc.count() - 1, -1, -1):
+            el = loc.nth(i)
+            try:
+                if el.is_visible() and el.is_enabled():
+                    return el
+            except Exception:
+                pass
+        return None
+
     def _upload_via_picker(self, path):
-        end = time.time() + 10
+        end = time.time() + 25
         btn = None
         while time.time() < end and btn is None:
+            self.accept_upload_consent()
             btn = self._picker_upload_button()
             if btn is None:
-                time.sleep(0.4)
+                time.sleep(0.5)
         if btn is None:
             raise FlowError("Tombol 'Upload media' di jendela pemilih aset tidak ditemukan.")
         chosen = False
@@ -589,25 +631,47 @@ class FlowRunner:
             raise FlowError("Gagal memilih file untuk diunggah.")
         # tunggu upload selesai: pemilih aset tertutup sendiri, atau pilih aset terbaru
         end = time.time() + 60
+        selected = False
         while time.time() < end:
             self.check()
             time.sleep(1.5)
             if self.accept_upload_consent():
                 continue
             if self.click_text(["Pangkas dan simpan", "Crop and save"], roles=("button",), timeout=500):
+                time.sleep(1.5)
                 continue
             open_picker = self.p.get_by_role("button").filter(has_text=re.compile("Upload media", re.I))
             if open_picker.count() == 0 or not open_picker.first.is_visible():
                 time.sleep(1)
                 return
-            # pemilih masih terbuka → klik aset paling baru (kiri-atas)
+            # Pilih aset yang baru diunggah, lalu konfirmasi bila picker tidak menutup sendiri.
             pane = self.p.locator(".cdk-overlay-pane").last
             imgs = pane.locator("img")
-            if imgs.count():
+            if imgs.count() and not selected:
                 try:
                     imgs.first.click()
+                    time.sleep(0.8)
+                    selected = True
                 except Exception:
                     pass
+            if not selected:
+                continue
+            confirm = self._picker_confirm()
+            if confirm is not None:
+                try:
+                    confirm.click()
+                except Exception:
+                    pass
+                time.sleep(1.5)
+                # tunggu picker tertutup (maks 8 detik)
+                for _ in range(16):
+                    op = self.p.get_by_role("button").filter(has_text=re.compile("Upload media", re.I))
+                    if op.count() == 0 or not op.first.is_visible():
+                        return
+                    time.sleep(0.5)
+                return
+            if selected:
+                time.sleep(1)
         raise FlowError("Upload gambar tidak selesai dalam 60 detik.")
 
     def attach_images(self, mode, images):
@@ -685,8 +749,13 @@ class FlowRunner:
         raise FlowError(f"Video tidak selesai dalam {timeout_sec} detik.")
 
     def download(self, dest, resolution):
-        keys = {"720p": ["download_720"], "1080p": ["download_1080", "download_720"], "4k": ["download_4k", "download_720"]}
-        order = keys.get(resolution.lower(), ["download_720"])
+        keys = {
+            "720p": ["download_720", "download_360"],
+            "1080p": ["download_1080", "download_720", "download_360"],
+            "4k": ["download_4k", "download_720", "download_360"],
+            "360p": ["download_360"],
+        }
+        order = keys.get(resolution.lower(), ["download_720", "download_360"])
         tile = self.p.locator(self.ui["tile_container"]).filter(has=self.p.locator(self.ui["tile"])).first
         last_err = None
         for key in order:
@@ -699,12 +768,15 @@ class FlowRunner:
                 if not self.click_text(self.ui["download_item"], roles=("menuitem",), timeout=5000):
                     raise FlowError("Menu 'Download' tidak ditemukan.")
                 time.sleep(0.8)
-                tmo = 60 if key == "download_720" else int(self.cfg.get("download_1080_timeout_sec", 300))
+                tmo = (int(self.cfg.get("download_720_timeout_sec", 120)) if key == "download_720"
+                       else 60 if key == "download_360"
+                       else int(self.cfg.get("download_1080_timeout_sec", 300)))
                 with self.p.expect_download(timeout=tmo * 1000) as dl:
                     if not self.click_text(self.ui[key], roles=("menuitem",), timeout=5000):
                         raise FlowError(f"Pilihan {self.ui[key][0]} tidak ditemukan.")
                 dl.value.save_as(str(dest))
-                return {"download_720": "720p", "download_1080": "1080p", "download_4k": "4K"}[key]
+                return {"download_720": "720p", "download_1080": "1080p", "download_4k": "4K",
+                        "download_360": "360p"}[key]
             except Exception as e:
                 last_err = e
                 self.log(f"Download {key.split('_')[1]} gagal ({str(e).splitlines()[0][:120]}); mencoba pilihan berikutnya.", "warn")

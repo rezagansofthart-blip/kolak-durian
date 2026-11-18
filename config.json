@@ -11,6 +11,7 @@
   "keep_open_on_error": true,
   "generation_timeout_sec": 900,
   "download_1080_timeout_sec": 420,
+  "download_720_timeout_sec": 120,
   "slow_mo_ms": 120,
   "models": [
     "Omni 1.2 Flash",
@@ -22,6 +23,7 @@
   "default_model": "Omni 1.2 Flash",
   "max_duration_sec": 10,
   "default_duration_sec": 10,
+  "default_quality": "720p",
   "credit_cost": {
     "Omni 1.2 Flash": 30
   },

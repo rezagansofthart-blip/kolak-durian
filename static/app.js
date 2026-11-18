@@ -34,7 +34,7 @@ const STEP_KEYS = ["open", "credits_before", "project", "mode", "prompt", "gener
 const RUN = ["opening", "preparing", "generating", "downloading", "checking"];
 
 const ui = {
-  mode: "text", orientation: "landscape", resolution: "720p", count: 1,
+  mode: "text", orientation: "landscape", resolution: "720p", quality: "720p", count: 1,
   files: {}, // slot index -> File
   filter: "all", page: "generator", state: null, cardSig: {}, settingsLoaded: false,
 };
@@ -180,6 +180,27 @@ $("#fileInput").addEventListener("change", (e) => {
   addFiles(e.target.files, pickSlot);
   e.target.value = "";
 });
+
+/* impor project ZIP Story Creator */
+$("#zipInput").addEventListener("change", async (e) => {
+  const f = e.target.files[0];
+  e.target.value = "";
+  if (!f) return;
+  const btn = $('[data-action="upload-zip"]');
+  const fd = new FormData();
+  fd.append("file", f);
+  btn.disabled = true;
+  toast(`Mengimpor ${f.name}…`);
+  try {
+    const r = await api("/api/imports", { method: "POST", body: fd });
+    toast(`${r.videos} video dari “${r.title}” masuk antrean.`, "ok");
+    refresh();
+  } catch (err) {
+    toast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
 ["dragover", "dragleave", "drop"].forEach((ev) => $("#slots").addEventListener(ev, (e) => {
   const s = e.target.closest("[data-slot]");
   e.preventDefault();
@@ -197,8 +218,13 @@ function promptCount() {
 function costPer() {
   const st = ui.state;
   if (!st) return 30;
+  const model = $("#modelSel").value || st.config.default_model;
+  const learnedAll = st.costs || {};
+  const learned = learnedAll[`${model}|${dur.value}|${ui.quality}`]
+    ?? (ui.quality === "720p" ? learnedAll[`${model}|${dur.value}`] : undefined);
+  if (learned != null) return learned;
   const c = st.config.credit_cost || {};
-  return c[$("#modelSel").value] ?? st.config.default_credit_cost ?? 20;
+  return c[model] ?? st.config.default_credit_cost ?? 20;
 }
 function renderSummary() {
   const n = promptCount() * ui.count;
@@ -207,7 +233,7 @@ function renderSummary() {
   setT("#costLabel", `${cost} kredit / video`);
   if (!$("#summary")) return;
   $("#summary").innerHTML = [
-    MODES[ui.mode].name, ui.orientation === "landscape" ? "16:9" : "9:16", ui.resolution, `${dur.value}s`,
+    MODES[ui.mode].name, ui.orientation === "landscape" ? "16:9" : "9:16", `${ui.quality} generate`, `${ui.resolution} unduh`, `${dur.value}s`,
     $("#modelSel").value || "Model", n > 1 ? `${n} video` : "1 video",
   ].map((x) => `<span>${esc(x)}</span>`).join("");
 }
@@ -226,6 +252,7 @@ $("#composer").addEventListener("submit", async (e) => {
   fd.append("mode", ui.mode);
   fd.append("orientation", ui.orientation);
   fd.append("resolution", ui.resolution);
+  fd.append("quality", ui.quality);
   fd.append("duration", dur.value);
   fd.append("model", $("#modelSel").value);
   fd.append("batch", $("#batchChk").checked);
@@ -299,7 +326,8 @@ function cardHTML(j) {
   }).join("");
 
   const meta = [
-    MODES[j.mode]?.name.replace(" to Video", ""), ratio, `${j.duration}s`, (j.resolution_got || j.resolution).toUpperCase().replace("P", "p"), j.model_used || j.model, j.cost ? `${j.cost} kredit` : null,
+    j.project_title ? `${j.project_title}${j.scene_id ? ` · ${j.scene_id}` : ""}` : null,
+    MODES[j.mode]?.name.replace(" to Video", ""), ratio, `${j.duration}s`, j.quality && j.quality !== "720p" ? `${j.quality} gen` : null, (j.resolution_got || j.resolution).toUpperCase().replace("P", "p"), j.model_used || j.model, j.cost ? `${j.cost} kredit` : null,
   ].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join("")
     + (j.profile_name ? `<span class="acc-chip">● ${esc(j.profile_name)}</span>` : "")
     + (j.credits_after != null ? `<span>sisa ${j.credits_after}</span>` : "");
@@ -328,18 +356,22 @@ function cardHTML(j) {
     </div>`;
 }
 
-function openPlayer(j) {
+function openVideo(file, caption) {
   $$(".card video").forEach((v) => v.pause());
   const el = document.createElement("div");
   el.className = "player";
   el.innerHTML = `<button class="player-close" title="Tutup">✕</button>
-    <video src="/videos/${esc(j.video_file)}" controls autoplay playsinline loop></video>
-    <div class="player-caption">${esc(j.prompt.split("\n")[0])}</div>`;
+    <video src="/videos/${esc(file)}" controls autoplay playsinline loop></video>
+    <div class="player-caption">${esc(caption || "")}</div>`;
   const close = () => { el.querySelector("video").pause(); el.remove(); document.removeEventListener("keydown", onKey); };
   const onKey = (e) => { if (e.key === "Escape") close(); };
   el.addEventListener("click", (e) => { if (e.target === el || e.target.closest(".player-close")) close(); });
   document.addEventListener("keydown", onKey);
   document.body.appendChild(el);
+}
+
+function openPlayer(j) {
+  openVideo(j.video_file, j.prompt.split("\n")[0]);
 }
 
 function matchFilter(j) {
@@ -349,11 +381,54 @@ function matchFilter(j) {
   return true;
 }
 
+function renderMerges(st) {
+  const box = $("#mergeList");
+  if (!box) return;
+  const merges = st.merges || [];
+  box.classList.toggle("hidden", merges.length === 0);
+  box.innerHTML = merges.map((m) => {
+    let actions = "";
+    if (m.status === "running") {
+      actions = `<div class="spinner"></div><span class="merge-status">Menggabungkan…</span>`;
+    } else if (m.status === "failed") {
+      actions = `<span class="merge-status" title="${esc(m.error || "")}">Gagal menggabungkan</span>`;
+    } else {
+      actions = `<button class="icon-btn" title="Putar gabungan" data-merge-act="play" data-id="${m.id}">${ICONS.expand}</button>
+        <button class="dl-btn" title="Simpan ke folder Downloads" data-merge-act="download" data-id="${m.id}">${ICONS.dl}Unduh</button>
+        <button class="icon-btn danger" title="Hapus gabungan" data-merge-act="delete" data-id="${m.id}">${ICONS.trash}</button>`;
+    }
+    const info = m.status === "running" ? "Menyiapkan file…"
+      : `${m.scenes || 0} scene${m.duration ? ` · ${fmtDur(m.duration)}` : ""}${m.size ? ` · ${(m.size / 1024 / 1024).toFixed(0)} MB` : ""}`;
+    return `<div class="merge-card ${m.status}">
+      <div class="merge-info"><span class="eyebrow">VIDEO GABUNGAN</span><b>${esc(m.title || m.project_id)}</b><span class="muted">${esc(info)}</span></div>
+      <div class="merge-actions">${actions}</div>
+    </div>`;
+  }).join("");
+}
+
+$("#mergeList").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-merge-act]");
+  if (!b) return;
+  const m = (ui.state?.merges || []).find((x) => x.id === b.dataset.id);
+  if (!m) return;
+  if (b.dataset.mergeAct === "play") { if (m.file) openVideo(m.file, m.title || "Video gabungan"); return; }
+  if (b.dataset.mergeAct === "download") {
+    try { const r = await post(`/api/merges/${m.id}/download`); toast(`Tersimpan di Downloads: ${r.name}`, "ok"); }
+    catch (err) { toast(err.message, "err"); }
+    return;
+  }
+  if (b.dataset.mergeAct === "delete") {
+    if (!(await confirmBox("Hapus video gabungan?", "File gabungan dihapus dari folder video. Video scene tetap aman.", "Hapus"))) return;
+    try { await api(`/api/merges/${m.id}`, { method: "DELETE" }); toast("Gabungan dihapus."); refresh(); }
+    catch (err) { toast(err.message, "err"); }
+  }
+});
+
 function renderResults(st) {
   const box = $("#results");
   const rank = (j) => (RUN.includes(j.status) ? 0 : j.status === "queued" ? 1 : 2);
   const jobs = st.jobs.filter(matchFilter).sort((a, b) => rank(a) - rank(b) || (rank(a) === 1 ? a.created - b.created : b.created - a.created));
-  $("#emptyState").classList.toggle("hidden", jobs.length > 0);
+  $("#emptyState").classList.toggle("hidden", jobs.length > 0 || (st.merges || []).length > 0);
   const ids = new Set(jobs.map((j) => j.id));
   $$(".card", box).forEach((c) => { if (!ids.has(c.dataset.id)) { c.remove(); delete ui.cardSig[c.dataset.id]; } });
   jobs.forEach((j, i) => {
@@ -490,7 +565,22 @@ document.addEventListener("click", async (e) => {
   if (!b) return;
   const a = b.dataset.action;
   try {
+    if (a === "merge-videos") {
+      const done = (ui.state?.jobs || []).filter((j) => j.status === "done" && j.project_id);
+      if (!done.length) { toast("Belum ada video selesai untuk digabung.", "err"); return; }
+      const groups = {};
+      done.forEach((j) => {
+        const g = groups[j.project_id] || (groups[j.project_id] = { id: j.project_id, title: j.project_title || j.project_id, finished: 0 });
+        g.finished = Math.max(g.finished, j.finished || j.created || 0);
+      });
+      const project = Object.values(groups).sort((x, y) => y.finished - x.finished)[0];
+      const r = await post("/api/merge", { project_id: project.id });
+      toast(r.reused ? `Gabungan “${r.title}” sudah siap.` : `Menggabungkan ${r.scenes} scene “${r.title}”…`, "ok");
+      refresh();
+      return;
+    }
     if (a === "add-account") openAdd();
+    if (a === "upload-zip") $("#zipInput").click();
     if (a === "close-modal") $("#addModal").classList.add("hidden");
     if (a === "confirm-add") {
       const name = $("#accName").value.trim();
@@ -624,6 +714,7 @@ function render(st) {
   setT("#ccActive", t.active_profile ? `Akun berikutnya: ${t.active_profile}` : `Tidak ada akun siap · reset ${resetLabel()}`);
 
   renderSummary();
+  renderMerges(st);
   if (ui.page === "generator") renderResults(st);
   if (ui.page === "accounts") renderAccounts(st);
   if (ui.page === "activity") renderLogs(st);

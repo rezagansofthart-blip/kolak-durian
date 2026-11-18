@@ -14,6 +14,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import chrome
+from .import_zip import ZipImportError, parse_zip, queue_project
+from .merge import MergeError, ffmpeg_bin, plan_project, run_merge
 from .store import RUNNING_STATES, Store, video_dir
 from .worker import Worker
 
@@ -76,7 +78,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 ALLOWED_IMG = {".png", ".jpg", ".jpeg", ".webp"}
 SETTINGS_KEYS = [
     "app_name", "chrome_path", "flow_url", "demo_mode", "close_chrome_after", "keep_open_on_error",
-    "generation_timeout_sec", "max_parallel", "credit_reset_time", "auto_detect_login", "headless", "video_dir", "default_model", "models", "default_duration_sec", "credit_cost", "default_credit_cost",
+    "generation_timeout_sec", "max_parallel", "credit_reset_time", "auto_detect_login", "headless", "video_dir", "default_model", "models", "default_duration_sec", "default_quality", "credit_cost", "default_credit_cost",
 ]
 
 
@@ -100,7 +102,7 @@ def serve_video(name: str):
 
 @app.get("/api/version")
 def version():
-    return {"version": APP_VERSION}
+    return {"version": APP_VERSION, "ffmpeg": bool(ffmpeg_bin(get_cfg()))}
 
 
 @app.get("/")
@@ -122,9 +124,11 @@ def state():
                          in_use=p["id"] in worker.busy_profiles and p["id"] in [store.get_job(j).get("profile_id") for j in worker.running_jobs() if store.get_job(j)]) for p in store.profiles]
         logs = store.logs[-200:]
     known = [p["credits"] for p in profiles if p["enabled"] and p["credits"] is not None]
-    cost = worker.cost_for(cfg["default_model"])
+    cost = worker.cost_for(cfg["default_model"], None, cfg.get("default_quality"))
     active = store.pick_profile(cost)
     return {
+        "costs": dict(worker.store.meta.get("costs") or {}),
+        "merges": sorted(store.merges, key=lambda m: m["created"], reverse=True)[:20],
         "jobs": jobs,
         "profiles": profiles,
         "logs": logs,
@@ -146,6 +150,114 @@ def state():
     }
 
 
+# ------------------------------------------------------------------ impor ZIP
+MAX_IMPORT_JOBS = 200
+
+
+@app.post("/api/imports")
+async def import_project(file: UploadFile = File(...), dry_run: bool = False):
+    """Impor project ZIP Story Creator lalu antrekan satu job per scene."""
+    raw = await file.read()
+    cfg = get_cfg()
+    try:
+        project = parse_zip(raw, cfg)
+    except ZipImportError as e:
+        raise HTTPException(400, str(e))
+
+    existing = [j for j in store.jobs if j.get("project_id") == project["project_id"]]
+    preview = {
+        "project_id": project["project_id"],
+        "title": project["title"],
+        "aspect_ratio": project["aspect_ratio"],
+        "mode": project["mode"],
+        "model": project["model"],
+        "duration": project["duration"],
+        "quality": project["quality"],
+        "scenes": len(project["scenes"]),
+        "videos": len(project["scenes"]) * project["outputs_per_scene"],
+        "existing_jobs": len(existing),
+        "dry_run": bool(dry_run),
+    }
+    if dry_run:
+        return preview
+    if existing:
+        raise HTTPException(409, f"Project '{project['title']}' sudah diimpor ({len(existing)} video). "
+                                 "Hapus job lama dulu untuk mengimpor ulang.")
+    if not any(p.get("enabled") for p in store.profiles):
+        raise HTTPException(400, "Belum ada akun Flow aktif. Tambahkan akun dulu.")
+    if preview["videos"] > MAX_IMPORT_JOBS:
+        raise HTTPException(400, f"Terlalu banyak video dalam satu ZIP (maks {MAX_IMPORT_JOBS}).")
+
+    import_id, created = queue_project(store, project, DATA)
+    store.log(f"ZIP '{project['title']}': {len(created)} video dari {len(project['scenes'])} scene masuk antrean.")
+    preview.update({"import_id": import_id, "created": created})
+    return preview
+
+
+# ------------------------------------------------------------------ gabung video
+@app.post("/api/merge")
+def start_merge(payload: dict = Body(default={})):
+    project_id = str(payload.get("project_id") or "").strip()
+    if not project_id:
+        done = [j for j in store.jobs if j.get("status") == "done" and j.get("project_id")]
+        projects = {j["project_id"] for j in done}
+        if len(projects) != 1:
+            raise HTTPException(400, "Pilih project yang mau digabung." if projects else "Belum ada video selesai.")
+        project_id = projects.pop()
+    if any(m.get("project_id") == project_id and m.get("status") == "running" for m in store.merges):
+        raise HTTPException(409, "Project ini sedang digabung.")
+    try:
+        plan = plan_project(store, get_cfg(), DATA, project_id)
+    except MergeError as e:
+        raise HTTPException(400, str(e))
+    latest_scene = max((j.get("finished") or j.get("created") or 0) for j in store.jobs
+                       if j.get("project_id") == project_id and j.get("scene_order") is not None)
+    for m in sorted(store.merges, key=lambda x: x.get("finished") or 0, reverse=True):
+        if (m.get("project_id") == project_id and m.get("status") == "done" and m.get("file")
+                and (m.get("finished") or 0) >= latest_scene
+                and (DATA / "videos" / Path(m["file"]).name).is_file()):
+            return {**m, "reused": True}
+    merge = store.add_merge(project_id=project_id, title=plan["title"], scenes=len(plan["scenes"]),
+                            started=time.time())
+    threading.Thread(target=run_merge, args=(store, get_cfg(), DATA, merge["id"], plan), daemon=True).start()
+    store.log(f"Menggabungkan {len(plan['scenes'])} scene '{plan['title']}'…")
+    return merge
+
+
+@app.post("/api/merges/{mid}/download")
+def download_merge(mid: str):
+    """Tombol 'Unduh' video gabungan: salin ke folder Downloads, sama seperti video biasa."""
+    merge = store.get_merge(mid)
+    if not merge or not merge.get("file"):
+        raise HTTPException(404, "File gabungan belum siap.")
+    src = DATA / "videos" / Path(merge["file"]).name
+    if not src.is_file():
+        raise HTTPException(404, "File gabungan tidak ditemukan.")
+    dest = _save_to_downloads(src, merge.get("downloaded_path"))
+    store.update_merge(mid, downloaded_path=str(dest))
+    store.log(f"Video gabungan diunduh ke {dest}")
+    return {"ok": True, "name": dest.name, "path": str(dest)}
+
+
+@app.delete("/api/merges/{mid}")
+def delete_merge(mid: str):
+    merge = store.get_merge(mid)
+    if not merge:
+        raise HTTPException(404)
+    if merge.get("status") == "running":
+        raise HTTPException(409, "Merge sedang berjalan.")
+    with store.lock:
+        store.merges = [m for m in store.merges if m["id"] != mid]
+        store.save_merges()
+    if merge.get("file"):
+        try:
+            (DATA / "videos" / Path(merge["file"]).name).unlink(missing_ok=True)
+        except OSError:
+            pass
+    store.log(f"Gabungan '{merge.get('title')}' dihapus.")
+    return {"ok": True}
+
+
 # ------------------------------------------------------------------ jobs
 @app.post("/api/jobs")
 async def create_job(
@@ -153,6 +265,7 @@ async def create_job(
     mode: str = Form("text"),
     orientation: str = Form("landscape"),
     resolution: str = Form("720p"),
+    quality: str = Form(""),
     duration: int = Form(10),
     model: str = Form(""),
     batch: bool = Form(False),
@@ -165,6 +278,11 @@ async def create_job(
     duration = max(3, min(int(duration), int(cfg.get("max_duration_sec", 10))))
     if resolution not in ("720p", "1080p", "4k"):
         resolution = "720p"
+    quality = quality.lower()
+    if quality not in ("360p", "720p"):
+        quality = str(cfg.get("default_quality") or "720p").lower()
+        if quality not in ("360p", "720p"):
+            quality = "720p"
     model = model or cfg["default_model"]
     limit = {"text": 0, "frames": 2, "ingredients": 3}[mode]
     saved = []
@@ -188,7 +306,7 @@ async def create_job(
     for p in prompts:
         for _ in range(count):
             created.append(store.add_job(prompt=p, mode=mode, orientation=orientation, resolution=resolution,
-                                         duration=duration, model=model, images=saved))
+                                         quality=quality, duration=duration, model=model, images=saved))
     store.log(f"{len(created)} video masuk antrean.")
     return {"created": [j["id"] for j in created]}
 
@@ -293,32 +411,36 @@ def _open_in_explorer(path: Path):
         subprocess.Popen(["xdg-open", str(path if path.is_dir() else path.parent)])
 
 
+def _save_to_downloads(src: Path, prev: Optional[str] = None) -> Path:
+    """Salin video ke folder Downloads tanpa duplikat; pakai salinan sebelumnya kalau masih ada."""
+    import shutil
+
+    dest_dir = video_dir(get_cfg())
+    if src.parent.resolve() == dest_dir.resolve():
+        return src  # sudah ada di Downloads
+    if prev and Path(prev).is_file():
+        return Path(prev)
+    dest = dest_dir / src.name
+    n = 2
+    while dest.exists():
+        dest = dest_dir / f"{src.stem} ({n}){src.suffix}"
+        n += 1
+    shutil.copy2(src, dest)
+    return dest
+
+
 @app.post("/api/jobs/{jid}/download")
 def download_job(jid: str):
     """Tombol 'Unduh': salin video ke folder Downloads (tanpa jendela 'Simpan sebagai')."""
-    import shutil
-
     j = store.get_job(jid)
     if not j or not j.get("video_file"):
         raise HTTPException(404)
     src = find_video(j["video_file"])
     if not src:
         raise HTTPException(404, "File video tidak ditemukan.")
-    dest_dir = video_dir(get_cfg())
-    if src.parent.resolve() == dest_dir.resolve():
-        dest = src  # sudah ada di Downloads
-    else:
-        prev = j.get("downloaded_path")
-        if prev and Path(prev).is_file():
-            dest = Path(prev)
-        else:
-            dest = dest_dir / src.name
-            n = 2
-            while dest.exists():
-                dest = dest_dir / f"{src.stem} ({n}){src.suffix}"
-                n += 1
-            shutil.copy2(src, dest)
-            store.update_job(jid, downloaded_path=str(dest))
+    dest = _save_to_downloads(src, j.get("downloaded_path"))
+    if str(dest) != j.get("downloaded_path"):
+        store.update_job(jid, downloaded_path=str(dest))
     store.log(f"Video diunduh ke {dest}", job_id=jid)
     return {"ok": True, "name": dest.name, "path": str(dest)}
 

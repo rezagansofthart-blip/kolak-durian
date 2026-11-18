@@ -40,6 +40,7 @@ class Store:
         self.lock = threading.RLock()
         self.jobs = self._load("jobs.json", [])
         self.profiles = self._load("profiles.json", [])
+        self.merges = self._load("merges.json", [])
         self.logs = []
         self.meta = self._load("meta.json", {})
         # Job yang terputus saat aplikasi ditutup ditandai gagal (tidak diulang otomatis
@@ -74,6 +75,43 @@ class Store:
     def save_meta(self):
         with self.lock:
             self._write("meta.json", self.meta)
+
+    def save_merges(self):
+        with self.lock:
+            self._write("merges.json", self.merges)
+
+    # ---------- merges ----------
+    def add_merge(self, **fields):
+        merge = {
+            "id": uuid.uuid4().hex[:10],
+            "created": now(),
+            "started": None,
+            "finished": None,
+            "status": "running",
+            "file": None,
+            "error": None,
+            "scenes": 0,
+            "duration": None,
+            "size": None,
+            "mode": None,
+            **fields,
+        }
+        with self.lock:
+            self.merges.append(merge)
+            self.save_merges()
+        return merge
+
+    def get_merge(self, mid):
+        with self.lock:
+            return next((m for m in self.merges if m["id"] == mid), None)
+
+    def update_merge(self, mid, **fields):
+        with self.lock:
+            m = self.get_merge(mid)
+            if m:
+                m.update(fields)
+                self.save_merges()
+            return m
 
     # ---------- log ----------
     def log(self, msg, level="info", job_id=None, profile=None):

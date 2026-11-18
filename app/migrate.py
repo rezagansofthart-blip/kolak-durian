@@ -63,7 +63,7 @@ def find_old_data_dirs(exclude: Path):
 def import_old(src: Path, dest: Path, old_config: Path = None, dest_config: Path = None):
     """Salin data lama ke folder data baru. Mengembalikan jumlah akun yang dibawa."""
     dest.mkdir(parents=True, exist_ok=True)
-    for name in ("profiles.json", "jobs.json", "meta.json"):
+    for name in ("profiles.json", "jobs.json", "meta.json", "merges.json"):
         f = src / name
         if f.exists():
             shutil.copy2(f, dest / name)
