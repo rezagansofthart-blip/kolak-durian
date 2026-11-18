@@ -564,7 +564,7 @@ def move_profile(pid: str, direction: str):
 
 
 @app.delete("/api/profiles/{pid}")
-def delete_profile(pid: str):
+def delete_profile(pid: str, purge: bool = False):
     prof = store.get_profile(pid)
     if not prof:
         raise HTTPException(404)
@@ -574,8 +574,32 @@ def delete_profile(pid: str):
     with store.lock:
         store.profiles = [p for p in store.profiles if p["id"] != pid]
         store.save()
-    store.log(f"Akun '{prof['name']}' dihapus dari aplikasi (folder profil tetap disimpan).")
-    return {"ok": True}
+    if not purge:
+        store.log(f"Akun '{prof['name']}' dihapus dari aplikasi (folder profil tetap disimpan).")
+        return {"ok": True, "message": f"Akun '{prof['name']}' dihapus. Data login tetap disimpan."}
+    # hapus juga data login: folder profil Chrome akun ini
+    import shutil
+
+    folder = store.profile_dir(prof)
+    root = (DATA / "profiles").resolve()
+    if not prof.get("dir") or folder.resolve().parent != root:
+        raise HTTPException(400, "Folder profil tidak valid.")
+    err = None
+    for _ in range(10):  # Chrome butuh beberapa detik untuk melepas file-nya
+        try:
+            if folder.exists():
+                shutil.rmtree(folder)
+            err = None
+            break
+        except OSError as e:
+            err = e
+            time.sleep(1)
+    if err:
+        store.log(f"Akun '{prof['name']}' dihapus, tapi data login gagal dihapus: {err}", "warn")
+        return {"ok": True, "purge_failed": True,
+                "message": f"Akun dihapus, tapi data login belum bisa dihapus (Chrome masih memakainya). Folder: {folder}"}
+    store.log(f"Akun '{prof['name']}' dan data login-nya dihapus.")
+    return {"ok": True, "message": f"Akun '{prof['name']}' dan data login-nya dihapus."}
 
 
 @app.post("/api/profiles/reset-depleted")

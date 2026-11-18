@@ -59,14 +59,18 @@ function toast(msg, kind = "") {
   setTimeout(() => { t.style.opacity = "0"; t.style.transition = ".3s"; setTimeout(() => t.remove(), 300); }, 3800);
 }
 
-function confirmBox(title, text, yes = "Ya, lanjut") {
+// checkLabel (opsional): tampilkan kotak centang; hasil "Ya" menjadi { checked: true/false }
+function confirmBox(title, text, yes = "Ya, lanjut", checkLabel = "") {
   return new Promise((res) => {
     $("#confirmTitle").textContent = title;
     $("#confirmText").textContent = text;
     $("#confirmYes").textContent = yes;
+    $("#confirmCheckRow").classList.toggle("hidden", !checkLabel);
+    $("#confirmCheck").checked = false;
+    $("#confirmCheckLabel").textContent = checkLabel;
     $("#confirmModal").classList.remove("hidden");
     const done = (v) => { $("#confirmModal").classList.add("hidden"); $("#confirmYes").onclick = $("#confirmNo").onclick = null; res(v); };
-    $("#confirmYes").onclick = () => done(true);
+    $("#confirmYes").onclick = () => done(checkLabel ? { checked: $("#confirmCheck").checked } : true);
     $("#confirmNo").onclick = () => done(false);
   });
 }
@@ -556,8 +560,12 @@ $("#accList").addEventListener("click", async (e) => {
     if (act === "toggle") { await api(`/api/profiles/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: !p.enabled }) }); }
     if (act === "up" || act === "down") { await post(`/api/profiles/${id}/move/${act}`); }
     if (act === "delete") {
-      if (!(await confirmBox("Hapus akun?", `Akun "${p.name}" dihapus dari daftar. Folder profil Chrome-nya tetap disimpan.`, "Hapus"))) return;
-      await api(`/api/profiles/${id}`, { method: "DELETE" });
+      const ans = await confirmBox("Hapus akun?",
+        `Akun "${p.name}"${p.email ? ` (${p.email})` : ""} dihapus dari daftar Kontools. Akun Google-nya sendiri tidak terhapus.`,
+        "Hapus", "Hapus juga data login di PC ini (folder profil Chrome). Untuk memakai akun ini lagi harus login ulang.");
+      if (!ans) return;
+      const r = await api(`/api/profiles/${id}?purge=${ans.checked ? "true" : "false"}`, { method: "DELETE" });
+      toast(r.message || "Akun dihapus.", r.purge_failed ? "err" : "ok");
     }
     refresh();
   } catch (err) { toast(err.message, "err"); }
