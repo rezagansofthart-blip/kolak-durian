@@ -145,7 +145,7 @@ def state():
             "cost": cost,
             "next_reset": worker.next_reset().timestamp(),
         },
-        "config": {k: cfg.get(k) for k in SETTINGS_KEYS + ["max_duration_sec"]},
+        "config": {k: cfg.get(k) for k in SETTINGS_KEYS + ["max_duration_sec", "credit_rate"]},
         "version": APP_VERSION,
     }
 
@@ -275,7 +275,7 @@ async def create_job(
     cfg = get_cfg()
     if mode not in ("text", "frames", "ingredients"):
         raise HTTPException(400, "Mode tidak dikenal")
-    duration = max(3, min(int(duration), int(cfg.get("max_duration_sec", 10))))
+    duration = max(1, min(int(duration), int(cfg.get("max_duration_sec", 15))))
     if resolution not in ("720p", "1080p", "4k"):
         resolution = "720p"
     quality = quality.lower()
@@ -535,7 +535,7 @@ def patch_profile(pid: str, payload: dict = Body(...)):
     allowed = {k: v for k, v in payload.items() if k in ("name", "enabled", "credits", "depleted", "note")}
     if "credits" in allowed and allowed["credits"] is not None:
         allowed["credits"] = int(allowed["credits"])
-        allowed["depleted"] = allowed["credits"] < worker.cost_for(get_cfg()["default_model"])
+        allowed["depleted"] = allowed["credits"] < worker.min_cost()
     p = store.update_profile(pid, **allowed)
     if not p:
         raise HTTPException(404)

@@ -160,7 +160,7 @@ def parse_zip(raw_zip, cfg):
         except (TypeError, ValueError):
             raise ZipImportError("generation.duration_seconds harus angka.") from None
         # durasi di luar batas aplikasi dipotong, bukan ditolak
-        duration = max(3, min(duration, int(cfg.get("max_duration_sec", 10))))
+        duration = max(1, min(duration, int(cfg.get("max_duration_sec", 15))))
 
         quality = str(generation.get("resolution") or cfg.get("default_quality") or "720p").lower()
         if quality not in ("360p", "720p"):

@@ -132,6 +132,7 @@ class FlowRunner:
         self.cost = None
         self.tiles_before = 0
         self.model_used = None
+        self.duration_used = None
 
     # ------------------------------------------------------------ helpers
     def check(self):
@@ -478,6 +479,38 @@ class FlowRunner:
         m = re.search(r"(\d+)\s*(?:dtk|s|sec)", trig, re.I)
         return int(m.group(1)) if m else None
 
+    def _apply_duration(self, seconds):
+        """Atur durasi sesuai cara model di Flow (divalidasi di Flow asli):
+        - Omni 1.2 Flash: slider 3–15 dtk (nilai slider = detik − 3)
+        - Omni 1.1 Flash: tombol 4 / 6 / 8 / 10 dtk → dipilih yang terdekat di atas permintaan
+        - Veo 3.1: durasi tetap (8 dtk), tidak bisa diatur
+        Durasi yang benar-benar dipakai disimpan di self.duration_used."""
+        if self.visible(self.ui["duration"], timeout=3000):
+            self._set_duration(seconds)
+        elif opts := self._duration_buttons():
+            pick = min((n for n in opts if n >= seconds), default=max(opts))
+            opts[pick].click()
+            time.sleep(0.5)
+            if pick != seconds:
+                self.log(f"Model '{self.model_used}' hanya punya durasi {', '.join(map(str, sorted(opts)))} dtk; dipakai {pick} dtk.", "warn")
+        else:
+            self.log(f"Model '{self.model_used}' memakai durasi tetap ({self._read_duration()} dtk).", "warn")
+        self.duration_used = self._read_duration()
+
+    def _duration_buttons(self):
+        """Tombol durasi berupa pilihan (mis. '4 dtk', '6 dtk') → {detik: elemen}."""
+        found = {}
+        loc = self.p.locator("[role=radio]")
+        for i in range(loc.count()):
+            el = loc.nth(i)
+            try:
+                m = re.fullmatch(r"(\d+)\s*(?:dtk|detik|s|sec)", " ".join(el.inner_text().split()), re.I)
+                if m and el.is_visible():
+                    found[int(m.group(1))] = el
+            except Exception:
+                pass
+        return found
+
     def _set_duration(self, seconds):
         """Geser slider durasi pakai keyboard (Home lalu panah kanan) — divalidasi di Flow: 7x kanan = 10 dtk."""
         off = int(self.ui.get("duration_offset", 3))
@@ -528,12 +561,9 @@ class FlowRunner:
         self.toggle(self.ui["toggle_landscape"] if orientation == "landscape" else self.ui["toggle_portrait"])
         self._set_model(model)
         self._open_settings()
-        if not self.visible(self.ui["duration"], timeout=6000):
-            cur = self.p.locator(self.ui["model_button"]).first.inner_text().split("\n")[0].strip()
-            raise FlowError(f"Slider durasi tidak muncul untuk model '{cur}'. Pastikan model '{model}' tersedia di akun ini.")
         # 360p = kredit lebih ringan; 720p = kualitas penuh. Pilihan ini yang dibaca Flow saat menghitung biaya.
         self.toggle(self.ui["toggle_360"] if str(quality).lower() == "360p" else self.ui["toggle_720"])
-        self._set_duration(int(duration))
+        self._apply_duration(int(duration))
         self.toggle(self.ui["toggle_x1"])
         time.sleep(0.5)
         m = re.search(self.ui["cost_regex"], self.body_text(), re.I)

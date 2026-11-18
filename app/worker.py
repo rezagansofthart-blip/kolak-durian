@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import chrome
+from .merge import trim_video
 from .store import safe_name
 from .flow import Cancelled, FlowError, FlowRunner, NotLoggedIn, OutOfCredits
 
@@ -51,47 +52,36 @@ class Worker:
         return max(1, min(MAX_SLOTS, int(self.get_cfg().get("max_parallel", 3))))
 
     # ------------------------------------------------------------ util
-    def cost_for(self, model, duration=None, quality=None):
-        """Biaya per video: pakai angka yang pernah dibaca langsung dari Flow, kalau belum ada pakai config.
+    @staticmethod
+    def gen_duration(duration):
+        """Durasi yang diminta ke Flow. Flow minimal 3 dtk; video 1–2 dtk dibuat 3 dtk lalu dipotong."""
+        return max(3, min(15, int(duration or 3)))
 
-        Kunci angka hasil belajar menyertakan kualitas generate karena 360p dan 720p beda biaya.
-        """
+    def cost_for(self, model, duration=None, quality=None):
+        """Perkiraan kredit per video, urutan: angka yang pernah dibaca dari Flow → tarif per detik
+        di config (`credit_rate`) → biaya tetap per model → `default_credit_cost`."""
         cfg = self.get_cfg()
-        duration = duration or cfg.get("default_duration_sec", 13)
+        dur = self.gen_duration(duration or cfg.get("default_duration_sec", 10))
+        quality = str(quality or cfg.get("default_quality") or "720p").lower()
         costs = (self.store.meta.get("costs") or {}) if self.store else {}
-        learned = None
-        if quality:
-            learned = costs.get(f"{model}|{duration}|{quality}")
-            if learned is None and str(quality).lower() == "720p":
-                learned = costs.get(f"{model}|{duration}")  # data lama (sebelum ada pilihan kualitas)
-        else:
-            learned = costs.get(f"{model}|{duration}")
+        learned = costs.get(f"{model}|{dur}|{quality}")
+        if learned is None and quality == "720p":
+            learned = costs.get(f"{model}|{dur}")  # data lama (sebelum ada pilihan kualitas)
         if learned:
             return int(learned)
-        return int(cfg.get("credit_cost", {}).get(model, cfg.get("default_credit_cost", 48)))
+        rate = (cfg.get("credit_rate") or {}).get(model, {}).get(quality)
+        if rate:
+            # [kredit/detik s.d. 10 dtk, kredit/detik di atas 10 dtk] — dibaca dari Flow
+            return int(min(dur, 10) * rate[0] + max(0, dur - 10) * rate[-1])
+        return int(cfg.get("credit_cost", {}).get(model, cfg.get("default_credit_cost", 30)))
 
-    def gate_cost(self, model, duration=None, quality=None):
-        """Batas kredit minimal untuk memilih akun.
-
-        Biaya 360p yang belum pernah terbaca dari Flow tidak boleh diblokir estimasi 720p:
-        pakai 1 kredit supaya Flow sendiri yang menolak kalau benar-benar kurang (OutOfCredits).
-        """
-        cfg = self.get_cfg()
-        duration = duration or cfg.get("default_duration_sec", 13)
-        costs = (self.store.meta.get("costs") or {}) if self.store else {}
-        if quality:
-            learned = costs.get(f"{model}|{duration}|{quality}")
-            if learned is None and str(quality).lower() == "720p":
-                learned = costs.get(f"{model}|{duration}")
-            if learned:
-                return int(learned)
-            if str(quality).lower() == "360p":
-                return 1
-        return self.cost_for(model, duration, quality)
+    def min_cost(self):
+        """Video termurah (3 dtk, 360p). Akun dengan kredit di bawah ini dianggap habis sampai reset."""
+        return self.cost_for(self.get_cfg()["default_model"], 3, "360p")
 
     def learn_cost(self, model, duration, cost, quality=None):
         if cost:
-            key = f"{model}|{duration}|{quality}" if quality else f"{model}|{duration}"
+            key = f"{model}|{self.gen_duration(duration)}|{str(quality or '720p').lower()}"
             self.store.meta.setdefault("costs", {})[key] = int(cost)
             self.store.save_meta()
 
@@ -181,16 +171,15 @@ class Worker:
                     if job["id"] in self.cancel_ids:
                         continue
                     cost = self.cost_for(job["model"], job.get("duration"), job.get("quality"))
-                    gate = self.gate_cost(job["model"], job.get("duration"), job.get("quality"))
                     tried = set(job.get("tried_profiles") or [])
-                    free = self.store.pick_profile(gate, exclude=tried | set(self.busy_profiles))
+                    free = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles))
                     if free:
                         self.busy_profiles[free["id"]] = slot
                         job["status"] = "opening"
                         job["step"] = f"Menyiapkan ({free['name']})"
                         self.store.save()
                         return ("job", free["id"], job)
-                    if not self.store.pick_profile(gate, exclude=tried):
+                    if not self.store.pick_profile(cost, exclude=tried):
                         # Tidak ada akun sama sekali (bukan sekadar sedang sibuk)
                         job["status"] = "failed"
                         job["step"] = "Tidak ada akun"
@@ -291,7 +280,7 @@ class Worker:
                 return
             self.store.log(f"Login '{prof['name']}' terdeteksi. Membaca kredit lalu menutup Chrome…", profile=prof["name"])
             credits, reset = runner.read_account()
-            cost = self.cost_for(cfg["default_model"])
+            cost = self.min_cost()
             fields = {"logged_in": True, "last_checked": time.time(), "status": "idle"}
             if credits is not None:
                 fields.update(credits=credits, depleted=credits < cost)
@@ -327,7 +316,7 @@ class Worker:
         if cfg.get("demo_mode"):
             time.sleep(2)
             credits = prof["credits"] if prof["credits"] is not None else random.choice([1000, 600, 180])
-            self.store.update_profile(pid, credits=credits, logged_in=True, depleted=credits < self.cost_for(cfg["default_model"]),
+            self.store.update_profile(pid, credits=credits, logged_in=True, depleted=credits < self.min_cost(),
                                       last_checked=time.time(), status="idle")
             self.store.log(f"[Demo] Kredit '{prof['name']}': {credits}", profile=prof["name"])
             return
@@ -353,7 +342,7 @@ class Worker:
             logged_in = False
             self.store.log(f"'{prof['name']}': {e}", "warn", profile=prof["name"])
         credits, reset = runner.read_account() if logged_in else (None, None)
-        cost = self.cost_for(cfg["default_model"])
+        cost = self.min_cost()
         fields = {"logged_in": logged_in, "last_checked": time.time(), "status": "idle"}
         if credits is not None:
             fields["credits"] = credits
@@ -373,7 +362,6 @@ class Worker:
         jid = job["id"]
         cfg = self.get_cfg()
         cost = self.cost_for(job["model"], job.get("duration"), job.get("quality"))
-        gate = self.gate_cost(job["model"], job.get("duration"), job.get("quality"))
         tried = set(job.get("tried_profiles") or [])
         current = pid
         while True:
@@ -385,18 +373,18 @@ class Worker:
             tried.add(current)
             self.store.update_job(jid, profile_id=prof["id"], profile_name=prof["name"], tried_profiles=list(tried),
                                   started=time.time(), error=None, steps_done=[], slot=slot + 1)
-            result = self._run_on_profile(job, prof, cfg, cost, slot, gate)
+            result = self._run_on_profile(job, prof, cfg, cost, slot)
             if result != "switch":
                 return
             self.store.log(f"Pindah dari '{prof['name']}' ke akun berikutnya.", "warn", jid, prof["name"])
             # lepas akun lama, ambil akun bebas berikutnya
             with self.claim_lock:
                 self.busy_profiles.pop(current, None)
-                nxt = self.store.pick_profile(gate, exclude=tried | set(self.busy_profiles))
+                nxt = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles))
                 if nxt:
                     self.busy_profiles[nxt["id"]] = slot
             if not nxt:
-                if self.store.pick_profile(gate, exclude=tried):
+                if self.store.pick_profile(cost, exclude=tried):
                     # akun lain ada tapi sedang dipakai: kembali ke antrean
                     self.store.update_job(jid, status="queued", step="Menunggu akun lain yang bebas", tried_profiles=list(tried))
                 else:
@@ -406,10 +394,9 @@ class Worker:
                 return
             current = nxt["id"]
 
-    def _run_on_profile(self, job, prof, cfg, cost, slot, gate=None):
+    def _run_on_profile(self, job, prof, cfg, cost, slot):
         jid = job["id"]
         S = self.store
-        gate = gate if gate is not None else cost
         cancelled = lambda: jid in self.cancel_ids
         if cfg.get("demo_mode"):
             return self._demo(job, prof, cost)
@@ -433,16 +420,18 @@ class Worker:
             if before is not None:
                 pf["credits"] = before
             S.update_profile(prof["id"], **pf)
-            if before is not None and before < gate:
-                S.update_profile(prof["id"], depleted=True)
+            if before is not None and before < cost:
+                # kurang untuk video ini; akun hanya dianggap habis kalau video termurah pun tak cukup
+                S.update_profile(prof["id"], depleted=before < self.min_cost())
                 return "switch"
 
             S.mark_step(jid, "project", "Membuat project baru")
             r.new_project()
             S.mark_step(jid, "mode", "Mengatur mode, model & durasi")
-            r.apply_settings(job["mode"], job["orientation"], job["model"], job["duration"], job.get("quality", "720p"))
-            if r.cost:
-                self.learn_cost(job["model"], job["duration"], r.cost, job.get("quality"))
+            want = int(job["duration"])
+            r.apply_settings(job["mode"], job["orientation"], job["model"], self.gen_duration(want), job.get("quality", "720p"))
+            if r.cost and r.duration_used == self.gen_duration(want):
+                self.learn_cost(r.model_used or job["model"], want, r.cost, job.get("quality"))
             if r.model_used and r.model_used != job["model"]:
                 S.update_job(jid, model_used=r.model_used)
             if job.get("images"):
@@ -458,6 +447,13 @@ class Worker:
             S.mark_step(jid, "download", f"Mengunduh video ({job['resolution']})", "downloading")
             fname = f"Kontools_{time.strftime('%Y%m%d_%H%M%S')}_{safe_name(job['prompt'])}.mp4"
             got = r.download(S.dir / "videos" / fname, job["resolution"])
+            if r.duration_used and want < r.duration_used:
+                # Flow membuat video lebih panjang (min. 3 dtk / pilihan model) → potong sesuai permintaan
+                try:
+                    trim_video(S.dir / "videos" / fname, want, cfg)
+                    S.log(f"Video dipotong jadi {want} dtk (Flow membuat {r.duration_used} dtk).", job_id=jid)
+                except Exception as e:
+                    S.log(f"Video tidak bisa dipotong ke {want} dtk: {e}", "warn", jid)
 
             S.mark_step(jid, "credits_after", "Cek sisa kredit", "checking")
             after, reset = r.read_account()
@@ -470,14 +466,14 @@ class Worker:
             elif before is not None:
                 pf["credits"] = max(0, before - real_cost)
             if pf.get("credits") is not None:
-                pf["depleted"] = pf["credits"] < real_cost
+                pf["depleted"] = pf["credits"] < self.min_cost()
             S.update_profile(prof["id"], **pf)
             S.update_job(jid, status="done", step="Selesai", video_file=fname, finished=time.time(),
                          credits_after=pf.get("credits"), resolution_got=got, cost=real_cost)
             S.mark_step(jid, "done", "Selesai")
             S.log(f"Video selesai ({got}). Sisa kredit '{prof['name']}': {pf.get('credits')}", "success", jid, prof["name"])
             if pf.get("depleted"):
-                S.log(f"Kredit '{prof['name']}' tidak cukup untuk video berikutnya → akun ini dilewati sampai reset.", "warn", jid, prof["name"])
+                S.log(f"Kredit '{prof['name']}' habis → akun ini dilewati sampai reset.", "warn", jid, prof["name"])
             return "ok"
         except OutOfCredits:
             S.update_profile(prof["id"], depleted=True, credits=0, last_checked=time.time())

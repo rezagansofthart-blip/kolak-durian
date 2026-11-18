@@ -21,11 +21,23 @@
     "Veo 3.1 - Quality"
   ],
   "default_model": "Omni 1.2 Flash",
-  "max_duration_sec": 10,
+  "max_duration_sec": 15,
   "default_duration_sec": 10,
   "default_quality": "720p",
   "credit_cost": {
     "Omni 1.2 Flash": 30
+  },
+  "credit_rate": {
+    "Omni 1.2 Flash": {
+      "720p": [
+        3,
+        6
+      ],
+      "360p": [
+        1,
+        2
+      ]
+    }
   },
   "default_credit_cost": 30,
   "auto_detect_login": true,

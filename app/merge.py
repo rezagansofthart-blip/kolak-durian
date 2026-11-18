@@ -220,3 +220,17 @@ def run_merge(store, cfg, data_dir, merge_id, plan):
     except Exception as e:
         store.update_merge(merge_id, status="failed", finished=time.time(), error=str(e))
         store.log(f"Gagal menggabungkan '{title}': {e}", "error")
+
+def trim_video(path, seconds, cfg=None):
+    """Potong video jadi `seconds` detik pertama (dipakai untuk durasi 1–2 dtk atau durasi model yang lebih panjang)."""
+    ffmpeg = ffmpeg_bin(cfg)
+    if not ffmpeg:
+        raise MergeError("ffmpeg tidak ditemukan.")
+    path = Path(path)
+    tmp = path.with_name(path.stem + ".trim" + path.suffix)
+    _run_ffmpeg([ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", str(path), "-t", f"{float(seconds):.3f}",
+                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+                 "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(tmp)], timeout=300)
+    if not tmp.is_file() or tmp.stat().st_size == 0:
+        raise MergeError("ffmpeg tidak menghasilkan file.")
+    tmp.replace(path)

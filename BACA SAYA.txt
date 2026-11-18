@@ -23,7 +23,7 @@ Ulangi untuk setiap akun. Urutan daftar = urutan akun yang dipakai.
 
 MEMBUAT VIDEO
 - Pilih mode: Text / Frames / Ingredients to Video.
-- Atur Landscape/Portrait, kualitas generate (360p hemat kredit / 720p), kualitas unduhan (720p/1080p/4K), model, durasi (maks. 10 detik).
+- Atur Landscape/Portrait, kualitas generate (360p hemat kredit / 720p), kualitas unduhan (720p/1080p/4K), model, durasi 1–15 detik (Flow minimal 3 detik; 1–2 detik dibuat 3 detik lalu dipotong otomatis).
 - Tulis prompt, lalu tekan Generate. Boleh tekan berkali-kali.
 - Nyalakan "Batch" untuk membuat banyak video sekaligus (1 baris = 1 video).
 - Video yang sudah jadi muncul di kartu hasil dan tersimpan di folder data\videos.

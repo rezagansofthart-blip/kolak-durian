@@ -129,8 +129,8 @@
 
           <div class="opt">
             <div class="label-row"><span class="opt-label">Durasi</span><b class="accent mono" id="durVal">10 detik</b></div>
-            <input type="range" id="durRange" min="3" max="10" value="10" step="1">
-            <div class="range-ticks"><span>3s</span><span>6s</span><span>10s maks</span></div>
+            <input type="range" id="durRange" min="1" max="15" value="10" step="1">
+            <div class="range-ticks"><span>1s</span><span>8s</span><span>15s maks</span></div>
           </div>
 
           <button type="submit" class="btn-generate" id="genBtn">
@@ -226,7 +226,7 @@
         <h3>Flow</h3>
         <label class="set-row"><div><b>Model default</b><span>Nama persis seperti di Flow, mis. Omni 1.2 Flash.</span></div><input type="text" name="default_model"></label>
         <label class="set-row"><div><b>Perkiraan biaya / video</b><span>Cadangan saja; biaya asli dibaca dari Flow.</span></div><input type="number" name="default_credit_cost" min="0"></label>
-        <label class="set-row"><div><b>Durasi default (detik)</b><span>3–10 detik.</span></div><input type="number" name="default_duration_sec" min="3" max="10"></label>
+        <label class="set-row"><div><b>Durasi default (detik)</b><span>1–15 detik.</span></div><input type="number" name="default_duration_sec" min="1" max="15"></label>
         <label class="set-row"><div><b>Jam reset cadangan</b><span>Dipakai kalau jadwal reset tidak terbaca dari Flow.</span></div><input type="time" name="credit_reset_time"></label>
         <label class="set-row"><div><b>Batas waktu generate (detik)</b><span>Lebih lama dari ini dianggap gagal.</span></div><input type="number" name="generation_timeout_sec" min="60"></label>
         <label class="set-row"><div><b>Alamat Flow</b><span></span></div><input type="text" name="flow_url"></label>

@@ -119,6 +119,7 @@ function updDur() {
   const p = ((dur.value - dur.min) / (dur.max - dur.min)) * 100;
   dur.style.setProperty("--p", p + "%");
   $("#durVal").textContent = `${dur.value} detik`;
+  $("#durVal").title = dur.value < 3 ? "Flow minimal 3 detik: video dibuat 3 detik lalu dipotong otomatis" : "";
   renderSummary();
 }
 dur.addEventListener("input", updDur);
@@ -219,10 +220,13 @@ function costPer() {
   const st = ui.state;
   if (!st) return 30;
   const model = $("#modelSel").value || st.config.default_model;
+  const sec = Math.max(3, Number(dur.value)); // Flow minimal 3 dtk; 1–2 dtk dibuat 3 dtk lalu dipotong
   const learnedAll = st.costs || {};
-  const learned = learnedAll[`${model}|${dur.value}|${ui.quality}`]
-    ?? (ui.quality === "720p" ? learnedAll[`${model}|${dur.value}`] : undefined);
+  const learned = learnedAll[`${model}|${sec}|${ui.quality}`]
+    ?? (ui.quality === "720p" ? learnedAll[`${model}|${sec}`] : undefined);
   if (learned != null) return learned;
+  const rate = st.config.credit_rate?.[model]?.[ui.quality];
+  if (rate) return Math.min(sec, 10) * rate[0] + Math.max(0, sec - 10) * rate[rate.length - 1];
   const c = st.config.credit_cost || {};
   return c[model] ?? st.config.default_credit_cost ?? 20;
 }
@@ -647,7 +651,7 @@ $("#settingsForm").addEventListener("submit", async (e) => {
     if (!el.name) return;
     body[el.name] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
   });
-  body.default_duration_sec = Math.min(10, Math.max(3, body.default_duration_sec || 10));
+  body.default_duration_sec = Math.min(15, Math.max(1, body.default_duration_sec || 10));
   body.max_parallel = Math.min(6, Math.max(1, body.max_parallel || 1));
   // pastikan model default ada di daftar & punya biaya
   const cur = ui.state.config;
@@ -675,7 +679,7 @@ function render(st) {
   if (ui.modelsKey !== key) {
     const models = [...new Set([c.default_model, ...(c.models || [])])];
     $("#modelSel").innerHTML = models.map((m) => `<option ${m === c.default_model ? "selected" : ""}>${esc(m)}</option>`).join("");
-    if (!ui.modelsKey) { dur.max = c.max_duration_sec || 10; dur.value = Math.min(c.default_duration_sec || 10, dur.max); updDur(); }
+    if (!ui.modelsKey) { dur.max = c.max_duration_sec || 15; dur.value = Math.min(c.default_duration_sec || 10, dur.max); updDur(); }
     ui.modelsKey = key;
   }
 
