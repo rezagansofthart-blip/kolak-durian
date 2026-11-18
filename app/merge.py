@@ -40,6 +40,9 @@ def plan_project(store, cfg, data_dir, project_id):
     for job in jobs:
         order = job.get("scene_order")
         if order is None:
+            m = re.search(r"\d+", str(job.get("scene_id") or ""))  # cadangan: ambil nomor dari scene_id
+            order = int(m.group()) if m else None
+        if order is None:
             continue
         grouped.setdefault(int(order), []).append(job)
     if not grouped:

@@ -491,7 +491,14 @@ $("#mergeList").addEventListener("click", async (e) => {
 function renderResults(st) {
   const box = $("#results");
   const rank = (j) => (RUN.includes(j.status) ? 0 : j.status === "queued" ? 1 : 2);
-  const jobs = st.jobs.filter(matchFilter).sort((a, b) => rank(a) - rank(b) || (rank(a) === 1 ? a.created - b.created : b.created - a.created));
+  const sceneNo = (j) => j.scene_order ?? (String(j.scene_id || "").match(/\d+/) ? +String(j.scene_id).match(/\d+/)[0] : null);
+  const jobs = st.jobs.filter(matchFilter).sort((a, b) => {
+    if (rank(a) !== rank(b)) return rank(a) - rank(b);
+    if (rank(a) === 1) return a.created - b.created;           // antrean: terlama dulu
+    // scene dari project ZIP yang sama → urut sesuai nomor; sisanya terbaru dulu
+    if (a.project_id && a.project_id === b.project_id && sceneNo(a) != null && sceneNo(b) != null) return sceneNo(a) - sceneNo(b);
+    return b.created - a.created;
+  });
   $("#emptyState").classList.toggle("hidden", jobs.length > 0 || (st.merges || []).length > 0);
   const ids = new Set(jobs.map((j) => j.id));
   $$(".card", box).forEach((c) => { if (!ids.has(c.dataset.id)) { c.remove(); delete ui.cardSig[c.dataset.id]; } });
