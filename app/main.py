@@ -14,6 +14,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import chrome
+from .import_zip import ZipImportError, parse_zip, queue_project
+from .merge import MergeError, plan_project, run_merge
 from .store import RUNNING_STATES, Store, video_dir
 from .worker import Worker
 
@@ -61,7 +63,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 ALLOWED_IMG = {".png", ".jpg", ".jpeg", ".webp"}
 SETTINGS_KEYS = [
     "app_name", "chrome_path", "flow_url", "demo_mode", "close_chrome_after", "keep_open_on_error",
-    "generation_timeout_sec", "max_parallel", "credit_reset_time", "auto_detect_login", "headless", "video_dir", "default_model", "models", "default_duration_sec", "credit_cost", "default_credit_cost",
+    "generation_timeout_sec", "max_parallel", "credit_reset_time", "auto_detect_login", "headless", "video_dir", "default_model", "models", "default_duration_sec", "default_quality", "credit_cost", "default_credit_cost",
 ]
 
 
@@ -107,9 +109,11 @@ def state():
                          in_use=p["id"] in worker.busy_profiles and p["id"] in [store.get_job(j).get("profile_id") for j in worker.running_jobs() if store.get_job(j)]) for p in store.profiles]
         logs = store.logs[-200:]
     known = [p["credits"] for p in profiles if p["enabled"] and p["credits"] is not None]
-    cost = worker.cost_for(cfg["default_model"])
+    cost = worker.cost_for(cfg["default_model"], None, cfg.get("default_quality"))
     active = store.pick_profile(cost)
     return {
+        "costs": dict(worker.store.meta.get("costs") or {}),
+        "merges": sorted(store.merges, key=lambda m: m["created"], reverse=True)[:20],
         "jobs": jobs,
         "profiles": profiles,
         "logs": logs,
@@ -131,6 +135,110 @@ def state():
     }
 
 
+# ------------------------------------------------------------------ impor ZIP
+MAX_IMPORT_JOBS = 200
+
+
+@app.post("/api/imports")
+async def import_project(file: UploadFile = File(...), dry_run: bool = False):
+    """Impor project ZIP Story Creator lalu antrekan satu job per scene."""
+    raw = await file.read()
+    cfg = get_cfg()
+    try:
+        project = parse_zip(raw, cfg)
+    except ZipImportError as e:
+        raise HTTPException(400, str(e))
+
+    existing = [j for j in store.jobs if j.get("project_id") == project["project_id"]]
+    preview = {
+        "project_id": project["project_id"],
+        "title": project["title"],
+        "aspect_ratio": project["aspect_ratio"],
+        "mode": project["mode"],
+        "model": project["model"],
+        "duration": project["duration"],
+        "quality": project["quality"],
+        "scenes": len(project["scenes"]),
+        "videos": len(project["scenes"]) * project["outputs_per_scene"],
+        "existing_jobs": len(existing),
+        "dry_run": bool(dry_run),
+    }
+    if dry_run:
+        return preview
+    if existing:
+        raise HTTPException(409, f"Project '{project['title']}' sudah diimpor ({len(existing)} video). "
+                                 "Hapus job lama dulu untuk mengimpor ulang.")
+    if not any(p.get("enabled") for p in store.profiles):
+        raise HTTPException(400, "Belum ada akun Flow aktif. Tambahkan akun dulu.")
+    if preview["videos"] > MAX_IMPORT_JOBS:
+        raise HTTPException(400, f"Terlalu banyak video dalam satu ZIP (maks {MAX_IMPORT_JOBS}).")
+
+    import_id, created = queue_project(store, project, DATA)
+    store.log(f"ZIP '{project['title']}': {len(created)} video dari {len(project['scenes'])} scene masuk antrean.")
+    preview.update({"import_id": import_id, "created": created})
+    return preview
+
+
+# ------------------------------------------------------------------ gabung video
+@app.post("/api/merge")
+def start_merge(payload: dict = Body(default={})):
+    project_id = str(payload.get("project_id") or "").strip()
+    if not project_id:
+        done = [j for j in store.jobs if j.get("status") == "done" and j.get("project_id")]
+        projects = {j["project_id"] for j in done}
+        if len(projects) != 1:
+            raise HTTPException(400, "Pilih project yang mau digabung." if projects else "Belum ada video selesai.")
+        project_id = projects.pop()
+    if any(m.get("project_id") == project_id and m.get("status") == "running" for m in store.merges):
+        raise HTTPException(409, "Project ini sedang digabung.")
+    try:
+        plan = plan_project(store, get_cfg(), DATA, project_id)
+    except MergeError as e:
+        raise HTTPException(400, str(e))
+    latest_scene = max((j.get("finished") or j.get("created") or 0) for j in store.jobs
+                       if j.get("project_id") == project_id and j.get("scene_order") is not None)
+    for m in sorted(store.merges, key=lambda x: x.get("finished") or 0, reverse=True):
+        if (m.get("project_id") == project_id and m.get("status") == "done" and m.get("file")
+                and (m.get("finished") or 0) >= latest_scene
+                and (DATA / "videos" / Path(m["file"]).name).is_file()):
+            return {**m, "reused": True}
+    merge = store.add_merge(project_id=project_id, title=plan["title"], scenes=len(plan["scenes"]),
+                            started=time.time())
+    threading.Thread(target=run_merge, args=(store, get_cfg(), DATA, merge["id"], plan), daemon=True).start()
+    store.log(f"Menggabungkan {len(plan['scenes'])} scene '{plan['title']}'…")
+    return merge
+
+
+@app.get("/api/merges/{mid}/download")
+def download_merge(mid: str):
+    merge = store.get_merge(mid)
+    if not merge or not merge.get("file"):
+        raise HTTPException(404, "File gabungan belum siap.")
+    path = DATA / "videos" / Path(merge["file"]).name
+    if not path.is_file():
+        raise HTTPException(404, "File gabungan tidak ditemukan.")
+    return FileResponse(path, media_type="video/mp4", filename=merge["file"])
+
+
+@app.delete("/api/merges/{mid}")
+def delete_merge(mid: str):
+    merge = store.get_merge(mid)
+    if not merge:
+        raise HTTPException(404)
+    if merge.get("status") == "running":
+        raise HTTPException(409, "Merge sedang berjalan.")
+    with store.lock:
+        store.merges = [m for m in store.merges if m["id"] != mid]
+        store.save_merges()
+    if merge.get("file"):
+        try:
+            (DATA / "videos" / Path(merge["file"]).name).unlink(missing_ok=True)
+        except OSError:
+            pass
+    store.log(f"Gabungan '{merge.get('title')}' dihapus.")
+    return {"ok": True}
+
+
 # ------------------------------------------------------------------ jobs
 @app.post("/api/jobs")
 async def create_job(
@@ -138,6 +246,7 @@ async def create_job(
     mode: str = Form("text"),
     orientation: str = Form("landscape"),
     resolution: str = Form("720p"),
+    quality: str = Form(""),
     duration: int = Form(10),
     model: str = Form(""),
     batch: bool = Form(False),
@@ -147,9 +256,14 @@ async def create_job(
     cfg = get_cfg()
     if mode not in ("text", "frames", "ingredients"):
         raise HTTPException(400, "Mode tidak dikenal")
-    duration = max(3, min(int(duration), int(cfg.get("max_duration_sec", 10))))
+    duration = max(3, min(int(duration), int(cfg.get("max_duration_sec", 15))))
     if resolution not in ("720p", "1080p", "4k"):
         resolution = "720p"
+    quality = quality.lower()
+    if quality not in ("360p", "720p"):
+        quality = str(cfg.get("default_quality") or "720p").lower()
+        if quality not in ("360p", "720p"):
+            quality = "720p"
     model = model or cfg["default_model"]
     limit = {"text": 0, "frames": 2, "ingredients": 3}[mode]
     saved = []
@@ -173,7 +287,7 @@ async def create_job(
     for p in prompts:
         for _ in range(count):
             created.append(store.add_job(prompt=p, mode=mode, orientation=orientation, resolution=resolution,
-                                         duration=duration, model=model, images=saved))
+                                         quality=quality, duration=duration, model=model, images=saved))
     store.log(f"{len(created)} video masuk antrean.")
     return {"created": [j["id"] for j in created]}
 

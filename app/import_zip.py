@@ -1,0 +1,313 @@
+"""Impor project ZIP dari Story Creator (localhost package, manifest schema 1.0).
+
+Format yang didukung mengikuti `references/LOCALHOST_PACKAGE_FORMAT.md`:
+manifest.json, master_reference.png, storyboards/scene_XX.png,
+prompts/scene_XX.txt, dan dialogue/scene_XX.json (opsional).
+
+Modul ini hanya mem-parse dan memvalidasi isi ZIP. Penulisan gambar ke folder
+uploads dan pembuatan job dilakukan server supaya bisa dites tanpa memanggil Flow.
+"""
+import hashlib
+import io
+import json
+import re
+import zipfile
+from pathlib import PurePosixPath
+
+MAX_ZIP_BYTES = 200 * 1024 * 1024
+MAX_TOTAL_BYTES = 600 * 1024 * 1024
+MAX_FILE_BYTES = 60 * 1024 * 1024
+MAX_MANIFEST_BYTES = 1024 * 1024
+MAX_PROMPT_BYTES = 200 * 1024
+MAX_SCENES = 100
+MAX_OUTPUTS = 4
+
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp"}
+IMAGE_MAGIC = {
+    b"\x89PNG\r\n\x1a\n": ".png",
+    b"\xff\xd8\xff": ".jpg",
+}
+
+MODEL_ALIASES = {
+    "omniflash12": "Omni 1.2 Flash",
+    "omni12flash": "Omni 1.2 Flash",
+    "omni11flash": "Omni 1.1 Flash",
+    "veo31lite": "Veo 3.1 - Lite",
+    "veo31fast": "Veo 3.1 - Fast",
+    "veo31quality": "Veo 3.1 - Quality",
+}
+
+MODES = {"text", "frames", "ingredients"}
+
+
+class ZipImportError(ValueError):
+    """ZIP tidak memenuhi format project Story Creator."""
+
+
+def _norm(text):
+    return re.sub(r"[^a-z0-9]+", "", str(text or "").lower())
+
+
+def _safe_path(value, field):
+    if not isinstance(value, str) or not value.strip():
+        raise ZipImportError(f"{field} kosong.")
+    raw = value.strip()
+    if "\\" in raw:
+        raise ZipImportError(f"{field} memakai backslash: {raw}")
+    path = PurePosixPath(raw)
+    if path.is_absolute() or any(part in ("", "..", ".") for part in path.parts):
+        raise ZipImportError(f"{field} tidak aman: {raw}")
+    return str(path)
+
+
+def _read_entry(zf, name, limit=MAX_FILE_BYTES):
+    try:
+        info = zf.getinfo(name)
+    except KeyError:
+        raise ZipImportError(f"File wajib tidak ada di ZIP: {name}") from None
+    if info.is_dir():
+        raise ZipImportError(f"Path harus berupa file: {name}")
+    if info.flag_bits & 0x1:
+        raise ZipImportError(f"File terenkripsi tidak didukung: {name}")
+    if info.file_size > limit:
+        raise ZipImportError(f"File terlalu besar: {name} ({info.file_size} byte)")
+    data = zf.read(name)
+    if len(data) > limit:
+        raise ZipImportError(f"File terlalu besar: {name}")
+    return data
+
+
+def _image_suffix(name, data):
+    suffix = PurePosixPath(name).suffix.lower()
+    if suffix not in IMAGE_EXT:
+        raise ZipImportError(f"Gambar harus PNG/JPG/WebP: {name}")
+    if suffix == ".webp":
+        if not (data[:4] == b"RIFF" and data[8:12] == b"WEBP"):
+            raise ZipImportError(f"File bukan WebP valid: {name}")
+    else:
+        magic = IMAGE_MAGIC.get(data[:8]) or IMAGE_MAGIC.get(data[:3])
+        if not magic:
+            raise ZipImportError(f"File bukan gambar valid: {name}")
+        if suffix in (".jpeg",):
+            suffix = ".jpg"
+        if magic != suffix:
+            raise ZipImportError(f"Ekstensi {suffix} tidak cocok dengan isi gambar: {name}")
+    return suffix
+
+
+def _pick_model(raw, cfg):
+    models = [m for m in (cfg.get("models") or []) if isinstance(m, str)]
+    target = MODEL_ALIASES.get(_norm(raw), str(raw or "").strip())
+    for model in models:
+        if _norm(model) == _norm(target):
+            return model
+    default = cfg.get("default_model")
+    if default:
+        return default
+    return models[0] if models else "Omni 1.2 Flash"
+
+
+def _read_manifest(zf):
+    raw = _read_entry(zf, "manifest.json", MAX_MANIFEST_BYTES)
+    try:
+        manifest = json.loads(raw.decode("utf-8-sig"))
+    except Exception as e:
+        raise ZipImportError(f"manifest.json tidak valid: {e}") from None
+    if not isinstance(manifest, dict):
+        raise ZipImportError("manifest.json harus berupa objek JSON.")
+    if str(manifest.get("schema_version")) != "1.0":
+        raise ZipImportError("schema_version harus '1.0'.")
+    return manifest
+
+
+def parse_zip(raw_zip, cfg):
+    """Validasi ZIP dan kembalikan project + scene siap diantrekan."""
+    if not raw_zip:
+        raise ZipImportError("File ZIP kosong.")
+    if len(raw_zip) > MAX_ZIP_BYTES:
+        raise ZipImportError(f"ZIP terlalu besar (maks {MAX_ZIP_BYTES // (1024 * 1024)} MB).")
+    if not raw_zip.startswith(b"PK"):
+        raise ZipImportError("File bukan ZIP.")
+
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw_zip))
+    except zipfile.BadZipFile as e:
+        raise ZipImportError(f"ZIP rusak: {e}") from None
+
+    with zf:
+        total = sum(i.file_size for i in zf.infolist() if not i.is_dir())
+        if total > MAX_TOTAL_BYTES:
+            raise ZipImportError("Isi ZIP terlalu besar setelah diekstrak.")
+
+        manifest = _read_manifest(zf)
+        project_id = str(manifest.get("project_id") or "").strip()
+        title = str(manifest.get("title") or "").strip()
+        if not project_id:
+            raise ZipImportError("project_id wajib diisi.")
+        if not title:
+            title = project_id
+
+        ratio = str(manifest.get("aspect_ratio") or "").strip()
+        if ratio not in ("9:16", "16:9"):
+            raise ZipImportError("aspect_ratio harus '9:16' atau '16:9'.")
+        orientation = "portrait" if ratio == "9:16" else "landscape"
+
+        generation = manifest.get("generation")
+        if not isinstance(generation, dict):
+            raise ZipImportError("generation wajib berupa objek.")
+        try:
+            duration = int(generation.get("duration_seconds"))
+        except (TypeError, ValueError):
+            raise ZipImportError("generation.duration_seconds harus angka.") from None
+        max_duration = int(cfg.get("max_duration_sec", 15))
+        if duration < 3 or duration > max_duration:
+            raise ZipImportError(f"Durasi {duration}s di luar batas aplikasi (3–{max_duration}s).")
+
+        quality = str(generation.get("resolution") or "").lower()
+        if quality not in ("360p", "720p"):
+            raise ZipImportError("generation.resolution harus '360p' atau '720p'.")
+        model = _pick_model(generation.get("model"), cfg)
+
+        mode = str(generation.get("input_mode") or "ingredients").lower()
+        if mode not in MODES:
+            raise ZipImportError("generation.input_mode harus text/frames/ingredients.")
+        try:
+            outputs = int(generation.get("outputs_per_scene", 1) or 1)
+        except (TypeError, ValueError):
+            outputs = 1
+        if outputs < 1 or outputs > MAX_OUTPUTS:
+            raise ZipImportError(f"outputs_per_scene harus 1–{MAX_OUTPUTS}.")
+
+        master = None
+        master_name = manifest.get("master_reference")
+        if master_name:
+            master_name = _safe_path(master_name, "master_reference")
+            master_data = _read_entry(zf, master_name)
+            master = {"name": master_name, "data": master_data,
+                      "suffix": _image_suffix(master_name, master_data)}
+        if mode == "ingredients" and not master:
+            raise ZipImportError("Mode ingredients wajib menyertakan master_reference.")
+        if mode == "frames" and not manifest.get("scenes"):
+            raise ZipImportError("Mode frames butuh storyboard.")
+
+        scenes_raw = manifest.get("scenes")
+        if not isinstance(scenes_raw, list) or not scenes_raw:
+            raise ZipImportError("scenes wajib berisi minimal 1 scene.")
+        if len(scenes_raw) > MAX_SCENES:
+            raise ZipImportError(f"Jumlah scene melebihi batas {MAX_SCENES}.")
+
+        scenes = []
+        seen_ids, seen_orders = set(), set()
+        for idx, item in enumerate(scenes_raw):
+            if not isinstance(item, dict):
+                raise ZipImportError(f"scenes[{idx}] harus berupa objek.")
+            sid = str(item.get("id") or "").strip()
+            if not sid:
+                raise ZipImportError(f"scenes[{idx}].id kosong.")
+            if sid in seen_ids:
+                raise ZipImportError(f"ID scene duplikat: {sid}")
+            seen_ids.add(sid)
+            try:
+                order = int(item.get("order", idx + 1))
+            except (TypeError, ValueError):
+                raise ZipImportError(f"scenes[{idx}].order harus angka.") from None
+            if order in seen_orders:
+                raise ZipImportError(f"order scene duplikat: {order}")
+            seen_orders.add(order)
+
+            storyboard_name = _safe_path(item.get("storyboard"), f"{sid}.storyboard")
+            prompt_name = _safe_path(item.get("prompt"), f"{sid}.prompt")
+            storyboard_data = _read_entry(zf, storyboard_name)
+            prompt_data = _read_entry(zf, prompt_name, MAX_PROMPT_BYTES)
+            try:
+                prompt = prompt_data.decode("utf-8-sig").strip()
+            except UnicodeDecodeError:
+                raise ZipImportError(f"Prompt bukan UTF-8: {prompt_name}") from None
+            if not prompt:
+                raise ZipImportError(f"Prompt kosong: {prompt_name}")
+
+            dialogue_name = item.get("expected_dialogue")
+            dialogue = None
+            if dialogue_name:
+                dialogue_name = _safe_path(dialogue_name, f"{sid}.expected_dialogue")
+                try:
+                    dialogue = json.loads(_read_entry(zf, dialogue_name, MAX_PROMPT_BYTES).decode("utf-8-sig"))
+                except Exception:
+                    dialogue = None
+
+            scenes.append({
+                "id": sid,
+                "order": order,
+                "prompt": prompt,
+                "storyboard_name": storyboard_name,
+                "storyboard_data": storyboard_data,
+                "storyboard_suffix": _image_suffix(storyboard_name, storyboard_data),
+                "dialogue": dialogue,
+            })
+
+        scenes.sort(key=lambda s: s["order"])
+
+    return {
+        "project_id": project_id,
+        "title": title,
+        "aspect_ratio": ratio,
+        "orientation": orientation,
+        "language": manifest.get("language"),
+        "mode": mode,
+        "model": model,
+        "duration": duration,
+        "quality": quality,
+        "outputs_per_scene": outputs,
+        "master": master,
+        "scenes": scenes,
+    }
+
+
+def save_upload(data_dir, data, suffix, tag):
+    """Simpan gambar ke uploads; nama berbasis hash supaya gambar sama tidak diduplikasi."""
+    digest = hashlib.sha256(data).hexdigest()[:16]
+    name = f"{tag}_{digest}{suffix}"
+    path = data_dir / "uploads" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        path.write_bytes(data)
+    return name
+
+
+def queue_project(store, project, data_dir, import_id=None):
+    """Antrekan satu job per scene (dan per output). Mengembalikan (import_id, job_ids)."""
+    import uuid
+
+    import_id = import_id or uuid.uuid4().hex[:8]
+    master_name = None
+    if project["master"]:
+        master_name = save_upload(data_dir, project["master"]["data"], project["master"]["suffix"], "zipmaster")
+    created = []
+    for scene in project["scenes"]:
+        story_name = save_upload(data_dir, scene["storyboard_data"], scene["storyboard_suffix"], "zipscene")
+        if project["mode"] == "ingredients":
+            images = [master_name, story_name]
+        elif project["mode"] == "frames":
+            images = [story_name]
+        else:
+            images = []
+        for part in range(project["outputs_per_scene"]):
+            job = store.add_job(
+                prompt=scene["prompt"],
+                mode=project["mode"],
+                orientation=project["orientation"],
+                resolution="720p",
+                quality=project["quality"],
+                duration=project["duration"],
+                model=project["model"],
+                images=images,
+                project_id=project["project_id"],
+                project_title=project["title"],
+                import_id=import_id,
+                scene_id=scene["id"],
+                scene_order=scene["order"],
+                output_index=part + 1,
+                source="zip",
+            )
+            created.append(job["id"])
+    return import_id, created

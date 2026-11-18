@@ -51,18 +51,48 @@ class Worker:
         return max(1, min(MAX_SLOTS, int(self.get_cfg().get("max_parallel", 3))))
 
     # ------------------------------------------------------------ util
-    def cost_for(self, model, duration=None):
-        """Biaya per video: pakai angka yang pernah dibaca langsung dari Flow, kalau belum ada pakai config."""
+    def cost_for(self, model, duration=None, quality=None):
+        """Biaya per video: pakai angka yang pernah dibaca langsung dari Flow, kalau belum ada pakai config.
+
+        Kunci angka hasil belajar menyertakan kualitas generate karena 360p dan 720p beda biaya.
+        """
         cfg = self.get_cfg()
         duration = duration or cfg.get("default_duration_sec", 13)
-        learned = (self.store.meta.get("costs") or {}).get(f"{model}|{duration}") if self.store else None
+        costs = (self.store.meta.get("costs") or {}) if self.store else {}
+        learned = None
+        if quality:
+            learned = costs.get(f"{model}|{duration}|{quality}")
+            if learned is None and str(quality).lower() == "720p":
+                learned = costs.get(f"{model}|{duration}")  # data lama (sebelum ada pilihan kualitas)
+        else:
+            learned = costs.get(f"{model}|{duration}")
         if learned:
             return int(learned)
         return int(cfg.get("credit_cost", {}).get(model, cfg.get("default_credit_cost", 48)))
 
-    def learn_cost(self, model, duration, cost):
+    def gate_cost(self, model, duration=None, quality=None):
+        """Batas kredit minimal untuk memilih akun.
+
+        Biaya 360p yang belum pernah terbaca dari Flow tidak boleh diblokir estimasi 720p:
+        pakai 1 kredit supaya Flow sendiri yang menolak kalau benar-benar kurang (OutOfCredits).
+        """
+        cfg = self.get_cfg()
+        duration = duration or cfg.get("default_duration_sec", 13)
+        costs = (self.store.meta.get("costs") or {}) if self.store else {}
+        if quality:
+            learned = costs.get(f"{model}|{duration}|{quality}")
+            if learned is None and str(quality).lower() == "720p":
+                learned = costs.get(f"{model}|{duration}")
+            if learned:
+                return int(learned)
+            if str(quality).lower() == "360p":
+                return 1
+        return self.cost_for(model, duration, quality)
+
+    def learn_cost(self, model, duration, cost, quality=None):
         if cost:
-            self.store.meta.setdefault("costs", {})[f"{model}|{duration}"] = int(cost)
+            key = f"{model}|{duration}|{quality}" if quality else f"{model}|{duration}"
+            self.store.meta.setdefault("costs", {})[key] = int(cost)
             self.store.save_meta()
 
     def cancel(self, jid):
@@ -150,16 +180,17 @@ class Worker:
                 for job in queued:
                     if job["id"] in self.cancel_ids:
                         continue
-                    cost = self.cost_for(job["model"], job.get("duration"))
+                    cost = self.cost_for(job["model"], job.get("duration"), job.get("quality"))
+                    gate = self.gate_cost(job["model"], job.get("duration"), job.get("quality"))
                     tried = set(job.get("tried_profiles") or [])
-                    free = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles))
+                    free = self.store.pick_profile(gate, exclude=tried | set(self.busy_profiles))
                     if free:
                         self.busy_profiles[free["id"]] = slot
                         job["status"] = "opening"
                         job["step"] = f"Menyiapkan ({free['name']})"
                         self.store.save()
                         return ("job", free["id"], job)
-                    if not self.store.pick_profile(cost, exclude=tried):
+                    if not self.store.pick_profile(gate, exclude=tried):
                         # Tidak ada akun sama sekali (bukan sekadar sedang sibuk)
                         job["status"] = "failed"
                         job["step"] = "Tidak ada akun"
@@ -341,7 +372,8 @@ class Worker:
         """Jalankan job di akun yang sudah dikunci. Kalau kreditnya habis, pindah ke akun lain yang bebas."""
         jid = job["id"]
         cfg = self.get_cfg()
-        cost = self.cost_for(job["model"], job.get("duration"))
+        cost = self.cost_for(job["model"], job.get("duration"), job.get("quality"))
+        gate = self.gate_cost(job["model"], job.get("duration"), job.get("quality"))
         tried = set(job.get("tried_profiles") or [])
         current = pid
         while True:
@@ -353,18 +385,18 @@ class Worker:
             tried.add(current)
             self.store.update_job(jid, profile_id=prof["id"], profile_name=prof["name"], tried_profiles=list(tried),
                                   started=time.time(), error=None, steps_done=[], slot=slot + 1)
-            result = self._run_on_profile(job, prof, cfg, cost, slot)
+            result = self._run_on_profile(job, prof, cfg, cost, slot, gate)
             if result != "switch":
                 return
             self.store.log(f"Pindah dari '{prof['name']}' ke akun berikutnya.", "warn", jid, prof["name"])
             # lepas akun lama, ambil akun bebas berikutnya
             with self.claim_lock:
                 self.busy_profiles.pop(current, None)
-                nxt = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles))
+                nxt = self.store.pick_profile(gate, exclude=tried | set(self.busy_profiles))
                 if nxt:
                     self.busy_profiles[nxt["id"]] = slot
             if not nxt:
-                if self.store.pick_profile(cost, exclude=tried):
+                if self.store.pick_profile(gate, exclude=tried):
                     # akun lain ada tapi sedang dipakai: kembali ke antrean
                     self.store.update_job(jid, status="queued", step="Menunggu akun lain yang bebas", tried_profiles=list(tried))
                 else:
@@ -374,9 +406,10 @@ class Worker:
                 return
             current = nxt["id"]
 
-    def _run_on_profile(self, job, prof, cfg, cost, slot):
+    def _run_on_profile(self, job, prof, cfg, cost, slot, gate=None):
         jid = job["id"]
         S = self.store
+        gate = gate if gate is not None else cost
         cancelled = lambda: jid in self.cancel_ids
         if cfg.get("demo_mode"):
             return self._demo(job, prof, cost)
@@ -400,16 +433,16 @@ class Worker:
             if before is not None:
                 pf["credits"] = before
             S.update_profile(prof["id"], **pf)
-            if before is not None and before < cost:
+            if before is not None and before < gate:
                 S.update_profile(prof["id"], depleted=True)
                 return "switch"
 
             S.mark_step(jid, "project", "Membuat project baru")
             r.new_project()
             S.mark_step(jid, "mode", "Mengatur mode, model & durasi")
-            r.apply_settings(job["mode"], job["orientation"], job["model"], job["duration"])
+            r.apply_settings(job["mode"], job["orientation"], job["model"], job["duration"], job.get("quality", "720p"))
             if r.cost:
-                self.learn_cost(job["model"], job["duration"], r.cost)
+                self.learn_cost(job["model"], job["duration"], r.cost, job.get("quality"))
             if job.get("images"):
                 S.mark_step(jid, "upload", f"Mengunggah {len(job['images'])} gambar")
                 r.attach_images(job["mode"], [S.dir / "uploads" / i for i in job["images"]])

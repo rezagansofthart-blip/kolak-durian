@@ -118,12 +118,19 @@
               <span class="opt-label">Jumlah</span>
               <div class="stepper"><button type="button" data-step="-1">−</button><b id="countVal">1</b><button type="button" data-step="1">+</button></div>
             </div>
+            <div class="opt wide">
+              <span class="opt-label">Kualitas generate · 360p = kredit lebih ringan</span>
+              <div class="seg" data-name="quality">
+                <button type="button" data-val="360p">360p · hemat</button>
+                <button type="button" data-val="720p" class="on">720p</button>
+              </div>
+            </div>
           </div>
 
           <div class="opt">
             <div class="label-row"><span class="opt-label">Durasi</span><b class="accent mono" id="durVal">10 detik</b></div>
-            <input type="range" id="durRange" min="3" max="10" value="10" step="1">
-            <div class="range-ticks"><span>3s</span><span>6s</span><span>10s maks</span></div>
+            <input type="range" id="durRange" min="3" max="15" value="10" step="1">
+            <div class="range-ticks"><span>3s</span><span>9s</span><span>15s maks</span></div>
           </div>
 
           <button type="submit" class="btn-generate" id="genBtn">
@@ -152,11 +159,15 @@
             <button class="tab" data-filter="failed">Gagal <i id="cntFailed">0</i></button>
           </div>
           <div class="results-actions">
+            <input type="file" id="zipInput" accept=".zip,application/zip" hidden>
+            <button class="ghost-btn" data-action="merge-videos"><svg viewBox="0 0 24 24"><path d="M8 5h8M8 12h8M8 19h8"/><path d="M4 5h.01M4 12h.01M4 19h.01"/></svg>Gabung video</button>
+            <button class="ghost-btn" data-action="upload-zip"><svg viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M5 20h14"/></svg>Upload ZIP</button>
             <button class="ghost-btn" data-action="cancel-all"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>Batalkan semua</button>
             <button class="ghost-btn" data-action="delete-all"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Bersihkan</button>
           </div>
         </div>
 
+        <div class="merges hidden" id="mergeList"></div>
         <div class="results" id="results"></div>
         <div class="empty" id="emptyState">
           <div class="empty-art"><span></span><span></span><span></span></div>
@@ -215,7 +226,7 @@
         <h3>Flow</h3>
         <label class="set-row"><div><b>Model default</b><span>Nama persis seperti di Flow, mis. Omni 1.2 Flash.</span></div><input type="text" name="default_model"></label>
         <label class="set-row"><div><b>Perkiraan biaya / video</b><span>Cadangan saja; biaya asli dibaca dari Flow.</span></div><input type="number" name="default_credit_cost" min="0"></label>
-        <label class="set-row"><div><b>Durasi default (detik)</b><span>3–10 detik.</span></div><input type="number" name="default_duration_sec" min="3" max="10"></label>
+        <label class="set-row"><div><b>Durasi default (detik)</b><span>3–15 detik.</span></div><input type="number" name="default_duration_sec" min="3" max="15"></label>
         <label class="set-row"><div><b>Jam reset cadangan</b><span>Dipakai kalau jadwal reset tidak terbaca dari Flow.</span></div><input type="time" name="credit_reset_time"></label>
         <label class="set-row"><div><b>Batas waktu generate (detik)</b><span>Lebih lama dari ini dianggap gagal.</span></div><input type="number" name="generation_timeout_sec" min="60"></label>
         <label class="set-row"><div><b>Alamat Flow</b><span></span></div><input type="text" name="flow_url"></label>

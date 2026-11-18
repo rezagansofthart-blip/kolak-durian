@@ -23,7 +23,7 @@ Ulangi untuk setiap akun. Urutan daftar = urutan akun yang dipakai.
 
 MEMBUAT VIDEO
 - Pilih mode: Text / Frames / Ingredients to Video.
-- Atur Landscape/Portrait, 720p/1080p/4K, model, durasi (maks 10 detik).
+- Atur Landscape/Portrait, kualitas generate (360p hemat kredit / 720p), kualitas unduhan (720p/1080p/4K), model, durasi (3–15 detik untuk Omni 1.2).
 - Tulis prompt, lalu tekan Generate. Boleh tekan berkali-kali.
 - Nyalakan "Batch" untuk membuat banyak video sekaligus (1 baris = 1 video).
 - Video yang sudah jadi muncul di kartu hasil dan tersimpan di folder data\videos.
@@ -37,6 +37,19 @@ BEBERAPA VIDEO SEKALIGUS
 - Setiap video berjalan di akun & jendela Chrome sendiri.
 - Default maksimal 3 bersamaan (ubah di Pengaturan, 1-6).
 - Kalau semua akun sedang dipakai, video berikutnya antre otomatis.
+
+IMPOR ZIP STORY CREATOR
+- Di Studio, klik "Upload ZIP" lalu pilih file project dari skill Story Creator.
+- Format yang didukung: manifest.json schema 1.0 + master_reference + storyboards/scene_XX.png + prompts/scene_XX.txt.
+- Setiap scene otomatis jadi satu video (mode Ingredients + Master Reference + storyboard), dengan aspect ratio, durasi, model, dan kualitas 360p/720p dari manifest.
+- Semua video langsung masuk antrean. ZIP dengan project_id yang sama tidak bisa diimpor dua kali; hapus job lama dulu.
+- Kalau opsi "720p Upscaled" dinonaktifkan oleh akun Flow, aplikasi otomatis mengunduh "360p Original size".
+
+GABUNG VIDEO
+- Klik "Gabung video" di Studio untuk menggabungkan semua scene project terakhir menjadi satu file, urut scene 1..N.
+- Hasil muncul di kartu "VIDEO GABUNGAN": tombol Putar dan Unduh. File tersimpan di data\videos.
+- Tombol ini butuh ffmpeg/ffprobe. Kalau semua scene belum selesai, penggabungan ditolak dan scene yang kurang disebutkan.
+- Klik ulang tidak membuat file baru selama belum ada video scene baru; hasil lama dipakai lagi.
 
 KREDIT HABIS
 - Sebelum Chrome ditutup, aplikasi mengecek sisa kredit.
