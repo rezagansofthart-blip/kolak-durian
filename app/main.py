@@ -429,6 +429,21 @@ def _save_to_downloads(src: Path, prev: Optional[str] = None) -> Path:
     return dest
 
 
+@app.post("/api/jobs/{jid}/redownload")
+def redownload_job(jid: str):
+    """'Unduh ulang': video sudah jadi di Flow tapi gagal diunduh → ambil lagi tanpa generate (tanpa kredit)."""
+    j = store.get_job(jid)
+    if not j:
+        raise HTTPException(404)
+    if j["status"] != "failed" or "generate" not in (j.get("steps_done") or []) or not j.get("profile_id"):
+        raise HTTPException(400, "Unduh ulang hanya untuk video yang sudah dibuat di Flow tapi gagal diunduh.")
+    if not store.get_profile(j["profile_id"]):
+        raise HTTPException(400, "Akun yang membuat video ini sudah dihapus.")
+    worker.queue_redownload(jid, j["profile_id"])
+    store.log("Unduh ulang masuk antrean (tanpa generate, tanpa kredit).", job_id=jid)
+    return {"ok": True}
+
+
 @app.post("/api/jobs/{jid}/download")
 def download_job(jid: str):
     """Tombol 'Unduh': salin video ke folder Downloads (tanpa jendela 'Simpan sebagai')."""

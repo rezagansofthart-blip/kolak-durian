@@ -350,13 +350,15 @@ function cardHTML(j) {
     actions += `<button class="dl-btn" title="Simpan ke folder Downloads" data-job-act="download" data-id="${j.id}">${ICONS.dl}Unduh</button>`;
     actions += `<button class="icon-btn" title="Buka di folder" data-job-act="reveal" data-id="${j.id}">${ICONS.folder}</button>`;
   }
-  if (["failed", "cancelled", "done"].includes(j.status)) actions += `<button class="icon-btn" title="Generate ulang" data-job-act="retry" data-id="${j.id}">${ICONS.retry}</button>`;
+  const madeInFlow = j.status === "failed" && (j.steps_done || []).includes("generate") && j.profile_id;
+  if (madeInFlow) actions += `<button class="dl-btn" title="Video sudah jadi di Flow: unduh lagi tanpa generate (tanpa kredit)" data-job-act="redownload" data-id="${j.id}">${ICONS.dl}Unduh ulang</button>`;
+  if (["failed", "cancelled", "done"].includes(j.status)) actions += `<button class="icon-btn" title="Generate ulang (memakai kredit lagi)" data-job-act="retry" data-id="${j.id}">${ICONS.retry}</button>`;
   actions += `<button class="icon-btn" title="Salin prompt" data-job-act="copy" data-id="${j.id}">${ICONS.copy}</button>`;
   if (running || j.status === "queued") actions += `<button class="icon-btn danger" title="Batalkan" data-job-act="cancel" data-id="${j.id}">${ICONS.stop}</button>`;
   else actions += `<button class="icon-btn danger" title="Hapus" data-job-act="delete" data-id="${j.id}">${ICONS.trash}</button>`;
 
   const err = j.status === "failed" && j.error
-    ? `<div class="err-box">${esc(j.error)}${j.screenshot ? ` · <a href="/screenshots/${esc(j.screenshot)}" target="_blank">lihat screenshot</a>` : ""}</div>` : "";
+    ? `<div class="err-box" title="${esc(j.error)}">${esc(j.error.split("\n")[0])}${j.screenshot ? ` · <a href="/screenshots/${esc(j.screenshot)}" target="_blank">lihat screenshot</a>` : ""}</div>` : "";
 
   return `
     <div class="media ${j.status === "done" && j.video_file ? (j.orientation === "portrait" ? "portrait" : "landscape") : ""}"><span class="badge ${bc}">${bt}</span>${j.slot && running ? `<span class="slot-tag">Chrome #${j.slot}</span>` : ""}${media}</div>
@@ -476,6 +478,7 @@ $("#results").addEventListener("click", async (e) => {
     if (act === "copy") { await navigator.clipboard.writeText(job.prompt); toast("Prompt disalin."); return; }
     if (act === "expand") { openPlayer(job); return; }
     if (act === "cancel") { await post(`/api/jobs/${id}/cancel`); toast("Membatalkan…"); }
+    if (act === "redownload") { await post(`/api/jobs/${id}/redownload`); toast("Unduh ulang dari Flow dimulai (tanpa kredit).", "ok"); }
     if (act === "retry") { await post(`/api/jobs/${id}/retry`); toast("Masuk antrean lagi.", "ok"); }
     if (act === "reveal") { await post(`/api/jobs/${id}/reveal`); }
     if (act === "download") { const r = await post(`/api/jobs/${id}/download`); toast(`Tersimpan di Downloads: ${r.name}`, "ok"); return; }

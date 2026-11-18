@@ -5,6 +5,7 @@ import shutil
 import threading
 import time
 import traceback
+from urllib.parse import urlparse
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -94,6 +95,11 @@ class Worker:
         self.pending_checks.add(pid)
         self.tasks.put(("check", pid))
 
+    def queue_redownload(self, jid, pid):
+        """Antrekan 'Unduh ulang': ambil video yang sudah jadi di Flow tanpa generate (tanpa kredit)."""
+        self.store.update_job(jid, status="downloading", step="Menunggu akun untuk unduh ulang", error=None)
+        self.tasks.put(("redownload", pid, jid))
+
     def busy(self):
         return any(self.running.values())
 
@@ -156,12 +162,13 @@ class Worker:
         with self.claim_lock:
             # 1) cek kredit
             try:
-                kind, pid = self.tasks.get_nowait()
+                item = self.tasks.get_nowait()  # ("check", pid) atau ("redownload", pid, jid)
+                pid = item[1]
                 if pid in self.busy_profiles:
-                    self.tasks.put((kind, pid))  # akun sedang dipakai, coba lagi nanti
+                    self.tasks.put(item)  # akun sedang dipakai, coba lagi nanti
                 else:
                     self.busy_profiles[pid] = slot
-                    return ("task", pid, None)
+                    return ("task", pid, item)
             except queue.Empty:
                 pass
             # 2) job video
@@ -209,7 +216,10 @@ class Worker:
                     time.sleep(1 + slot * 0.2)
                     continue
                 kind, pid, job = claimed
-                if kind == "task":
+                if kind == "task" and job[0] == "redownload":
+                    self.running[slot] = job[2]
+                    self._redownload(job[2], pid, slot)
+                elif kind == "task":
                     self.running[slot] = f"task:{pid}"
                     try:
                         self._check_profile(pid, slot)
@@ -427,6 +437,7 @@ class Worker:
 
             S.mark_step(jid, "project", "Membuat project baru")
             r.new_project()
+            S.update_job(jid, project_url=r.p.url)  # untuk 'Unduh ulang' tanpa generate lagi
             S.mark_step(jid, "mode", "Mengatur mode, model & durasi")
             want = int(job["duration"])
             r.apply_settings(job["mode"], job["orientation"], job["model"], self.gen_duration(want), job.get("quality", "720p"))
@@ -507,6 +518,53 @@ class Worker:
                     sess.close()
                 else:
                     sess.detach()
+
+    def _redownload(self, jid, pid, slot):
+        """Buka project job di Flow lalu unduh video-nya lagi. Tidak generate → tidak memakai kredit."""
+        S = self.store
+        job, prof, cfg = S.get_job(jid), S.get_profile(pid), self.get_cfg()
+        if not job or not prof:
+            return
+        if chrome.login_running(pid):
+            chrome.close_login(pid)
+            time.sleep(1)
+        sess = None
+        try:
+            S.update_job(jid, status="downloading", step=f"Unduh ulang dari Flow ({prof['name']})")
+            S.log(f"Unduh ulang dari Flow '{prof['name']}' (tanpa generate).", job_id=jid, profile=prof["name"])
+            sess = chrome.ChromeSession(cfg, S.profile_dir(prof), S.log, self.port_for(slot))
+            r = FlowRunner(sess.page, cfg, lambda m, lvl="info": S.log(m, lvl, jid, prof["name"]), lambda: False)
+            r.open_flow()
+            url = job.get("project_url")
+            if not url or "/project/" not in url:
+                # job lama: cari project dari waktu mulai; lewati project milik job lain di akun ini
+                used = {urlparse(j["project_url"]).path for j in S.jobs
+                        if j.get("project_url") and j.get("profile_id") == pid and j["id"] != jid}
+                url = r.find_project(job.get("started") or job["created"], exclude=used)
+                if not url:
+                    raise FlowError("Project video ini tidak ditemukan di daftar project Flow akun ini.")
+                S.update_job(jid, project_url=url)
+            r.open_project(url)
+            fname = f"Kontools_{time.strftime('%Y%m%d_%H%M%S')}_{safe_name(job['prompt'])}.mp4"
+            got = r.download(S.dir / "videos" / fname, job["resolution"], job.get("quality", "720p"))
+            want = int(job["duration"])
+            if want < 3:
+                try:
+                    trim_video(S.dir / "videos" / fname, want, cfg)
+                except Exception as e:
+                    S.log(f"Video tidak bisa dipotong ke {want} dtk: {e}", "warn", jid)
+            S.update_job(jid, status="done", step="Selesai", video_file=fname, finished=time.time(), error=None,
+                         screenshot=None, resolution_got=got,
+                         cost=job.get("cost") or self.cost_for(job["model"], want, job.get("quality")))
+            S.mark_step(jid, "download", "Mengunduh video")
+            S.mark_step(jid, "done", "Selesai")
+            S.log(f"Unduh ulang berhasil ({got}).", "success", jid, prof["name"])
+        except Exception as e:
+            S.update_job(jid, status="failed", step="Gagal", error=f"Unduh ulang gagal: {e}", finished=time.time())
+            S.log(f"Unduh ulang gagal: {e}", "error", jid, prof["name"])
+        finally:
+            if sess:
+                sess.close()
 
     def _demo(self, job, prof, cost):
         """Simulasi tanpa Chrome, untuk mencoba tampilan & alur antrean."""

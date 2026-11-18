@@ -14,6 +14,7 @@ Elemen penting (lihat config.json -> "flow_ui" untuk mengubahnya tanpa menyentuh
 """
 import re
 import time
+from urllib.parse import urlparse
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -72,6 +73,10 @@ DEFAULT_UI = {
                         "Tidak, terima kasih"],
     "model_fallbacks": ["Omni 1.1 Flash"],
     "tile": "flow-video-tile",
+    # daftar project di halaman awal (divalidasi di Flow): kartu → link + judul "Nov 18 - 11:17"
+    "project_card": "div.project-card",
+    "project_link": "a.project-thumbnail-container[href*='/project/']",
+    "project_title": ".project-title-text",
     "tile_container": "flow-grid-tile-container",
     "tile_menu": "button[aria-label='Opsi lainnya'], button[aria-label='More options']",
     "download_item": ["Download", "Unduh"],
@@ -98,6 +103,22 @@ DEFAULT_UI = {
 def _num(s):
     s = re.sub(r"[.,](?=\d{3}\b)", "", s).replace(",", ".")
     return int(float(s))
+
+
+def parse_project_title(text, now=None):
+    """Judul project bawaan Flow 'Nov 18 - 11:17' (waktu dibuat, jam lokal) → timestamp. Tahun ditebak."""
+    m = re.search(r"([A-Za-z]{3})\w*\s+(\d{1,2})\s*-\s*(\d{1,2})[.:](\d{2})", text or "")
+    if not m or not MONTHS.get(m.group(1)[:3].lower()):
+        return None
+    now = now or datetime.now()
+    mon, day, hh, mm = MONTHS[m.group(1)[:3].lower()], int(m.group(2)), int(m.group(3)), int(m.group(4))
+    try:
+        dt = datetime(now.year, mon, day, hh, mm)
+        if dt > now + timedelta(days=1):  # mis. project Desember dibaca di bulan Januari
+            dt = dt.replace(year=now.year - 1)
+    except ValueError:
+        return None
+    return dt.timestamp()
 
 
 def parse_reset(text, now=None):
@@ -794,6 +815,39 @@ class FlowRunner:
                 raise FlowError(f"Flow gagal membuat video: {txt.strip()[:160]}")
             time.sleep(3)
         raise FlowError(f"Video tidak selesai dalam {timeout_sec} detik.")
+
+    def find_project(self, started, exclude=()):
+        """Cari project yang dibuat untuk sebuah job dari daftar di halaman awal Flow.
+        Project dibuat beberapa detik–menit setelah job mulai, jadi dipilih judul (jam:menit) terdekat
+        sesudah waktu mulai job (maks. 15 menit). Mengembalikan alamat project atau None."""
+        self.p.goto(self.cfg["flow_url"], wait_until="domcontentloaded")
+        self.visible(self.ui["project_link"], timeout=20000)
+        self.dismiss_popups()
+        cards = self.p.locator(self.ui["project_card"])
+        best = None
+        for i in range(min(cards.count(), 60)):
+            card = cards.nth(i)
+            try:
+                href = card.locator(self.ui["project_link"]).first.get_attribute("href")
+                ts = parse_project_title(card.locator(self.ui["project_title"]).first.inner_text())
+            except Exception:
+                continue
+            if not href or ts is None or urlparse(href).path in exclude:
+                continue
+            gap = ts - (int(started) // 60 * 60)  # judul hanya sampai menit
+            if 0 <= gap <= 900 and (best is None or gap < best[0]):
+                best = (gap, href)
+        if not best:
+            return None
+        return best[1] if best[1].startswith("http") else self.cfg["flow_url"].rstrip("/") + best[1]
+
+    def open_project(self, url):
+        """Buka project yang sudah ada dan tunggu video-nya tampil."""
+        self.p.goto(url, wait_until="domcontentloaded")
+        self.dismiss_popups()
+        if not self.visible(self.ui["tile"], timeout=40000):
+            raise FlowError("Video tidak ditemukan di project Flow ini.")
+        time.sleep(1.5)
 
     def close_menus(self):
         """Tutup menu/submenu Flow yang masih terbuka. Lapisan transparennya (cdk-overlay-backdrop)
