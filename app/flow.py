@@ -48,6 +48,8 @@ DEFAULT_UI = {
     "account_panel_close": "[aria-label='Tutup panel akun'], [aria-label='Close account panel']",
     "credits_count": ".credits-count",
     "reset_label": ".refresh-daily-label",
+    "account_email": ".flow-account-panel-overlay .user-email",
+    "account_name": ".flow-account-panel-overlay .user-name",
     "new_project": "button.new-project-button",
     "prompt": "div[role='textbox'][contenteditable='true']",
     "settings": "button[aria-label='Pemicu setelan'], button[aria-label='Settings trigger']",
@@ -133,6 +135,7 @@ class FlowRunner:
         self.tiles_before = 0
         self.model_used = None
         self.duration_used = None
+        self.account = {}  # email & nama Google yang terbaca dari panel akun
 
     # ------------------------------------------------------------ helpers
     def check(self):
@@ -313,6 +316,7 @@ class FlowRunner:
                     credits = _num(m.group(1))
                 else:
                     time.sleep(0.4)
+            self._read_identity()
             rl = self.p.locator(self.ui["reset_label"]).first
             rtxt = rl.inner_text() if rl.count() else self.p.locator(self.ui["account_panel"]).first.inner_text()
             reset = parse_reset(rtxt)
@@ -323,6 +327,19 @@ class FlowRunner:
         finally:
             self._close_account_panel()
         return credits, reset
+
+    def _read_identity(self):
+        """Email & nama akun Google dari panel akun (span.user-email / span.user-name, divalidasi di Flow)."""
+        for key, css in (("email", self.ui["account_email"]), ("google_name", self.ui["account_name"])):
+            try:
+                el = self.p.locator(css).first
+                val = el.inner_text().strip() if el.count() else ""
+                if key == "email" and "@" not in val:
+                    val = ""
+                if val:
+                    self.account[key] = val
+            except Exception:
+                pass
 
     # ------------------------------------------------------------ project & setelan
     def new_project(self):

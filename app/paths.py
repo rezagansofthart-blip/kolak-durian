@@ -24,8 +24,13 @@ DEFAULT_CONFIG_PATH = RES_DIR / "config.json"
 STATIC_DIR = RES_DIR / "static"
 
 
+# Nilai milik program (batas & tarif yang divalidasi di Flow): selalu dari versi terpasang,
+# tidak boleh tertimpa config lama milik user.
+PROGRAM_KEYS = ("max_duration_sec", "credit_rate")
+
+
 def load_config():
-    """Pengaturan default dari program + pengaturan milik user (punya user yang menang)."""
+    """Pengaturan default dari program + pengaturan milik user (punya user yang menang, kecuali PROGRAM_KEYS)."""
     HOME_DIR.mkdir(parents=True, exist_ok=True)
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     defaults = json.loads(DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
@@ -37,7 +42,7 @@ def load_config():
             user = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
         except Exception:
             user = {}
-    merged = {**defaults, **user}
+    merged = {**defaults, **user, **{k: defaults[k] for k in PROGRAM_KEYS if k in defaults}}
     if not CONFIG_PATH.exists() or merged != user:
         CONFIG_PATH.write_text(json.dumps(merged, indent=2, ensure_ascii=False), encoding="utf-8")
     return merged

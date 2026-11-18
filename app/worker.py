@@ -281,7 +281,7 @@ class Worker:
             self.store.log(f"Login '{prof['name']}' terdeteksi. Membaca kredit lalu menutup Chrome…", profile=prof["name"])
             credits, reset = runner.read_account()
             cost = self.min_cost()
-            fields = {"logged_in": True, "last_checked": time.time(), "status": "idle"}
+            fields = {"logged_in": True, "last_checked": time.time(), "status": "idle", **runner.account}
             if credits is not None:
                 fields.update(credits=credits, depleted=credits < cost)
             if reset:
@@ -343,7 +343,7 @@ class Worker:
             self.store.log(f"'{prof['name']}': {e}", "warn", profile=prof["name"])
         credits, reset = runner.read_account() if logged_in else (None, None)
         cost = self.min_cost()
-        fields = {"logged_in": logged_in, "last_checked": time.time(), "status": "idle"}
+        fields = {"logged_in": logged_in, "last_checked": time.time(), "status": "idle", **runner.account}
         if credits is not None:
             fields["credits"] = credits
             fields["depleted"] = credits < cost
@@ -414,7 +414,7 @@ class Worker:
 
             S.mark_step(jid, "credits_before", "Cek kredit awal", "preparing")
             before, reset = r.read_account()
-            pf = {"last_checked": time.time(), "logged_in": True}
+            pf = {"last_checked": time.time(), "logged_in": True, **r.account}
             if reset:
                 pf["reset_at"] = reset
             if before is not None:

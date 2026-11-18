@@ -5,6 +5,7 @@ const setT = (sel, v) => { const e = document.querySelector(sel); if (e) e.textC
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 const ICONS = {
+  mail: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>',
   text: '<svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/></svg>',
   frames: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="8" height="14" rx="2"/><rect x="13" y="5" width="8" height="14" rx="2"/></svg>',
   ingredients: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><path d="M17 14v6M14 17h6"/></svg>',
@@ -182,11 +183,19 @@ $("#fileInput").addEventListener("change", (e) => {
   e.target.value = "";
 });
 
-/* impor project ZIP Story Creator */
-$("#zipInput").addEventListener("change", async (e) => {
+/* impor project ZIP Story Creator (tombol atau tarik-lepas) */
+$("#zipInput").addEventListener("change", (e) => {
   const f = e.target.files[0];
   e.target.value = "";
-  if (!f) return;
+  if (f) importZip(f);
+});
+["dragover", "dragleave", "drop"].forEach((ev) => $("#zipDrop").addEventListener(ev, (e) => {
+  e.preventDefault();
+  $("#zipDrop").classList.toggle("drag", ev === "dragover");
+  if (ev === "drop" && e.dataTransfer.files[0]) importZip(e.dataTransfer.files[0]);
+}));
+async function importZip(f) {
+  if (!/\.zip$/i.test(f.name)) { toast("Pilih file .zip dari Story Creator.", "err"); return; }
   const btn = $('[data-action="upload-zip"]');
   const fd = new FormData();
   fd.append("file", f);
@@ -201,7 +210,7 @@ $("#zipInput").addEventListener("change", async (e) => {
   } finally {
     btn.disabled = false;
   }
-});
+}
 ["dragover", "dragleave", "drop"].forEach((ev) => $("#slots").addEventListener(ev, (e) => {
   const s = e.target.closest("[data-slot]");
   e.preventDefault();
@@ -483,7 +492,7 @@ function accStatus(p, cost) {
   if (p.status === "checking") out.push(["p-blue", "Mengecek…"]);
   if (!p.enabled) out.push(["p-mute", "Nonaktif"]);
   else if (p.logged_in === false) out.push(["p-bad", "Belum login"]);
-  else if (p.depleted || (p.credits != null && p.credits < cost)) out.push(["p-bad", `Kredit habis · terisi ${resetLabel(p.reset_at)}`]);
+  else if (p.depleted) out.push(["p-bad", "Kredit habis"]);
   else if (p.credits == null) out.push(["p-warn", "Kredit belum dicek"]);
   else out.push(["p-ok", "Siap"]);
   return out.map(([c, t]) => `<span class="pill ${c}">${t}</span>`).join("");
@@ -514,7 +523,9 @@ function renderAccounts(st) {
   list.innerHTML = st.profiles.map((p, i) => `
     <div class="acc ${p.enabled ? "" : "off"} ${p.in_use ? "inuse" : ""}" data-pid="${p.id}">
       <div class="acc-num">${i + 1}</div>
-      <div class="acc-name"><input value="${esc(p.name)}" data-rename="${p.id}"><div class="acc-status">${accStatus(p, cost)}</div></div>
+      <div class="acc-name"><input value="${esc(p.name)}" data-rename="${p.id}">${p.email
+        ? `<div class="acc-email" title="${esc(p.google_name ? `${p.google_name} · ${p.email}` : p.email)}">${ICONS.mail}<span>${esc(p.email)}</span></div>`
+        : `<div class="acc-email muted">${ICONS.mail}<span>Email terbaca setelah cek kredit</span></div>`}<div class="acc-status">${accStatus(p, cost)}</div></div>
       <div class="acc-credit"><b>${p.credits ?? "—"}</b><small>kredit · ≈ ${p.credits != null ? Math.floor(p.credits / cost) : "?"} video</small></div>
       <div class="acc-meta"><b>${p.videos_made || 0} video</b><small>dicek ${ago(p.last_checked)}${p.reset_at ? ` · reset ${resetLabel(p.reset_at)}` : ""}</small></div>
       <div class="acc-actions">
