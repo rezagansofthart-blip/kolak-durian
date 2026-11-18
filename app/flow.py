@@ -795,7 +795,23 @@ class FlowRunner:
             time.sleep(3)
         raise FlowError(f"Video tidak selesai dalam {timeout_sec} detik.")
 
-    def download(self, dest, resolution):
+    def close_menus(self):
+        """Tutup menu/submenu Flow yang masih terbuka. Lapisan transparennya (cdk-overlay-backdrop)
+        menghalangi klik ke video, dan Escape tidak selalu sampai ke menu."""
+        for _ in range(4):
+            back = self.p.locator(".cdk-overlay-backdrop.cdk-overlay-backdrop-showing")
+            if back.count() == 0:
+                return
+            try:
+                self.p.keyboard.press("Escape")
+                time.sleep(0.3)
+                if back.count():
+                    back.last.click(position={"x": 2, "y": 2}, timeout=2000)
+            except Exception:
+                pass
+            time.sleep(0.4)
+
+    def download(self, dest, resolution, quality="720p"):
         keys = {
             "720p": ["download_720", "download_360"],
             "1080p": ["download_1080", "download_720", "download_360"],
@@ -803,10 +819,14 @@ class FlowRunner:
             "360p": ["download_360"],
         }
         order = keys.get(resolution.lower(), ["download_720", "download_360"])
+        if str(quality).lower() == "360p":
+            # video 360p: Flow hanya menyediakan unduhan 360p (+ peningkatan resolusi), 720p tidak ada
+            order = [k for k in order if k != "download_720"]
         tile = self.p.locator(self.ui["tile_container"]).filter(has=self.p.locator(self.ui["tile"])).first
         last_err = None
         for key in order:
             try:
+                self.close_menus()
                 tile.scroll_into_view_if_needed()
                 tile.hover()
                 time.sleep(0.6)
@@ -827,7 +847,6 @@ class FlowRunner:
             except Exception as e:
                 last_err = e
                 self.log(f"Download {key.split('_')[1]} gagal ({str(e).splitlines()[0][:120]}); mencoba pilihan berikutnya.", "warn")
-                for _ in range(2):
-                    self.p.keyboard.press("Escape")
-                time.sleep(0.8)
+                self.close_menus()
+                time.sleep(0.5)
         raise FlowError(f"Gagal mengunduh video: {last_err}")

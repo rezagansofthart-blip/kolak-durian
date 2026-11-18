@@ -446,7 +446,7 @@ class Worker:
 
             S.mark_step(jid, "download", f"Mengunduh video ({job['resolution']})", "downloading")
             fname = f"Kontools_{time.strftime('%Y%m%d_%H%M%S')}_{safe_name(job['prompt'])}.mp4"
-            got = r.download(S.dir / "videos" / fname, job["resolution"])
+            got = r.download(S.dir / "videos" / fname, job["resolution"], job.get("quality", "720p"))
             if r.duration_used and want < r.duration_used:
                 # Flow membuat video lebih panjang (min. 3 dtk / pilihan model) → potong sesuai permintaan
                 try:
