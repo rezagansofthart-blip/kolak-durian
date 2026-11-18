@@ -377,3 +377,8 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:20px;heigh
 
 .confirm-check{display:flex;gap:10px;align-items:flex-start;margin-top:14px;padding:12px;border:1px solid var(--line2);border-radius:12px;background:var(--bg2);font-size:12.5px;line-height:1.45;cursor:pointer}
 .confirm-check input{margin-top:2px;accent-color:#ff4f8b;width:16px;height:16px;flex-shrink:0}
+
+.zip-card.loaded{border-style:solid;border-color:rgba(255,79,139,.55);background:linear-gradient(135deg,rgba(255,79,139,.08),rgba(139,92,246,.08))}
+.zip-card .icon-btn{flex-shrink:0}
+/* saat ZIP dimuat: kolom prompt/gambar/rasio/durasi/model tidak dipakai (diambil dari ZIP) */
+#composer.zip-mode .zip-off{opacity:.35;pointer-events:none}

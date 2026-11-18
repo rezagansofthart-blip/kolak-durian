@@ -155,14 +155,20 @@ MAX_IMPORT_JOBS = 200
 
 
 @app.post("/api/imports")
-async def import_project(file: UploadFile = File(...), dry_run: bool = False):
-    """Impor project ZIP Story Creator lalu antrekan satu job per scene."""
+async def import_project(file: UploadFile = File(...), dry_run: bool = False, quality: Optional[str] = None):
+    """Impor project ZIP Story Creator lalu antrekan satu job per scene.
+    dry_run=true: hanya baca isi ZIP (dipakai saat ZIP dimuat ke panel, sebelum tombol Generate).
+    quality=360p/720p: kualitas generate pilihan di panel, menggantikan isi ZIP tanpa mengubah file-nya."""
     raw = await file.read()
     cfg = get_cfg()
     try:
         project = parse_zip(raw, cfg)
     except ZipImportError as e:
         raise HTTPException(400, str(e))
+    if quality:
+        if quality.lower() not in ("360p", "720p"):
+            raise HTTPException(400, "Kualitas harus 360p atau 720p.")
+        project["quality"] = quality.lower()
 
     existing = [j for j in store.jobs if j.get("project_id") == project["project_id"]]
     preview = {
@@ -178,6 +184,9 @@ async def import_project(file: UploadFile = File(...), dry_run: bool = False):
         "existing_jobs": len(existing),
         "dry_run": bool(dry_run),
     }
+    # total perkiraan kredit untuk tiap pilihan kualitas (ditampilkan di tombol Generate)
+    preview["credits"] = {q: worker.cost_for(project["model"], project["duration"], q) * preview["videos"]
+                          for q in ("360p", "720p")}
     if dry_run:
         return preview
     if existing:

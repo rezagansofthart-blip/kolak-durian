@@ -455,7 +455,7 @@ class Worker:
             r.submit(known_credits=before)
             r.wait_for_video(cfg.get("generation_timeout_sec", 900))
 
-            S.mark_step(jid, "download", f"Mengunduh video ({job['resolution']})", "downloading")
+            S.mark_step(jid, "download", f"Mengunduh video ({'360p' if job.get('quality') == '360p' and job['resolution'] == '720p' else job['resolution']})", "downloading")
             fname = f"Kontools_{time.strftime('%Y%m%d_%H%M%S')}_{safe_name(job['prompt'])}.mp4"
             got = r.download(S.dir / "videos" / fname, job["resolution"], job.get("quality", "720p"))
             if r.duration_used and want < r.duration_used:

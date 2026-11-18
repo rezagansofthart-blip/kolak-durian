@@ -199,22 +199,46 @@ $("#zipInput").addEventListener("change", (e) => {
   $("#zipDrop").classList.toggle("drag", ev === "dragover");
   if (ev === "drop" && e.dataTransfer.files[0]) importZip(e.dataTransfer.files[0]);
 }));
+// ZIP dimuat ke panel dulu (belum dikerjakan). Kualitas dipilih di "Kualitas generate", lalu tombol Generate.
 async function importZip(f) {
   if (!/\.zip$/i.test(f.name)) { toast("Pilih file .zip dari Story Creator.", "err"); return; }
-  const btn = $('[data-action="upload-zip"]');
+  const btn = $("#zipBtn");
   const fd = new FormData();
   fd.append("file", f);
   btn.disabled = true;
-  toast(`Mengimpor ${f.name}…`);
   try {
-    const r = await api("/api/imports", { method: "POST", body: fd });
-    toast(`${r.videos} video dari “${r.title}” masuk antrean.`, "ok");
-    refresh();
+    const p = await api("/api/imports?dry_run=true", { method: "POST", body: fd });
+    if (p.existing_jobs) { toast(`Project “${p.title}” sudah diimpor (${p.existing_jobs} video). Hapus job lama dulu untuk mengimpor ulang.`, "err"); return; }
+    ui.zip = { file: f, preview: p };
+    setSeg("quality", p.quality);
+    renderZip();
+    toast(`ZIP “${p.title}” siap. Pilih 360p / 720p lalu tekan Generate.`, "ok");
   } catch (err) {
     toast(err.message, "err");
   } finally {
     btn.disabled = false;
   }
+}
+function setSeg(name, val) {
+  const seg = $(`.seg[data-name="${name}"]`);
+  const b = seg && $(`button[data-val="${val}"]`, seg);
+  if (!b) return;
+  $$("button", seg).forEach((x) => x.classList.toggle("on", x === b));
+  ui[name] = val;
+}
+function renderZip() {
+  const p = ui.zip?.preview;
+  $("#zipDrop").classList.toggle("loaded", !!p);
+  $("#zipClear").classList.toggle("hidden", !p);
+  $("#zipBtn").textContent = p ? "Ganti ZIP" : "Upload ZIP";
+  $("#composer").classList.toggle("zip-mode", !!p);
+  // yang diambil dari ZIP diredupkan; hanya "Kualitas generate" dan tombol Generate yang dipakai
+  [".mode-picker", ".prompt-box", "#attachBox", ...$$("#composer .opt").filter((o) => !$('.seg[data-name="quality"]', o)).map((o) => o)]
+    .forEach((x) => (typeof x === "string" ? $$(x) : [x]).forEach((el) => el.classList.toggle("zip-off", !!p)));
+  $("#zipText").innerHTML = p
+    ? `<b>ZIP siap: ${esc(p.title)}</b><span>${p.videos} video · ${esc(p.aspect_ratio)} · ${p.duration} dtk · ${esc(p.model)} (dari ZIP). Pilih 360p / 720p di atas lalu tekan Generate.</span>`
+    : `<b>Impor project Story Creator</b><span>Upload / tarik file ZIP ke sini, pilih 360p / 720p, lalu tekan Generate.</span>`;
+  renderSummary();
 }
 ["dragover", "dragleave", "drop"].forEach((ev) => $("#slots").addEventListener(ev, (e) => {
   const s = e.target.closest("[data-slot]");
@@ -245,6 +269,9 @@ function costPer() {
   return c[model] ?? st.config.default_credit_cost ?? 20;
 }
 function renderSummary() {
+  const z = ui.zip?.preview;
+  $(".gen-label").lastChild.textContent = z ? `Generate ${z.videos} scene` : "Generate";
+  if (z) { $("#genCost").textContent = z.credits[ui.quality] ?? "?"; return; }
   const n = promptCount() * ui.count;
   const cost = costPer();
   $("#genCost").textContent = n > 1 ? `${cost} × ${n}` : cost;
@@ -258,6 +285,7 @@ function renderSummary() {
 
 $("#composer").addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (ui.zip) return generateZip();
   const prompt = $("#prompt").value.trim();
   if (!prompt) { toast("Tulis prompt dulu ya.", "err"); $("#prompt").focus(); return; }
   if (ui.mode === "ingredients" && !Object.keys(ui.files).length) { toast("Mode Ingredients butuh minimal 1 gambar.", "err"); return; }
@@ -288,6 +316,22 @@ $("#composer").addEventListener("submit", async (e) => {
   } catch (err) { toast(err.message, "err"); }
   finally { setTimeout(() => (btn.disabled = false), 400); }
 });
+
+async function generateZip() {
+  const btn = $("#genBtn");
+  const fd = new FormData();
+  fd.append("file", ui.zip.file);
+  btn.disabled = true;
+  try {
+    const r = await api(`/api/imports?quality=${encodeURIComponent(ui.quality)}`, { method: "POST", body: fd });
+    toast(`${r.videos} video dari “${r.title}” masuk antrean (${r.quality}).`, "ok");
+    ui.zip = null;
+    renderZip();
+    ui.filter = "all"; $$(".tab").forEach((t) => t.classList.toggle("active", t.dataset.filter === "all"));
+    refresh();
+  } catch (err) { toast(err.message, "err"); }
+  finally { setTimeout(() => (btn.disabled = false), 400); }
+}
 
 /* ---------------- results ---------------- */
 $("#filterTabs").addEventListener("click", (e) => {
@@ -629,6 +673,7 @@ document.addEventListener("click", async (e) => {
     if (a === "reset-depleted") { await post("/api/profiles/reset-depleted"); toast("Status 'habis' direset.", "ok"); }
     if (a === "open-folder") await post("/api/open-videos-folder");
     if (a === "fullscreen") toggleFullscreen();
+    if (a === "zip-clear") { ui.zip = null; renderZip(); }
     if (a === "cancel-all") {
       if (!(await confirmBox("Batalkan semua?", "Semua video yang antre dan sedang berjalan akan dibatalkan.", "Batalkan semua"))) return;
       await post("/api/jobs/cancel-all"); toast("Semua dibatalkan.");

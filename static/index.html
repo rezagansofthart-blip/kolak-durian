@@ -148,8 +148,9 @@
         <div class="zip-card" id="zipDrop">
           <input type="file" id="zipInput" accept=".zip,application/zip" hidden>
           <div class="zip-icon"><svg viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M5 20h14"/></svg></div>
-          <div class="zip-text"><b>Impor project Story Creator</b><span>Upload / tarik file ZIP ke sini. Semua scene langsung masuk antrean.</span></div>
-          <button type="button" class="btn btn-ghost" data-action="upload-zip">Upload ZIP</button>
+          <div class="zip-text" id="zipText"><b>Impor project Story Creator</b><span>Upload / tarik file ZIP ke sini, pilih 360p / 720p, lalu tekan Generate.</span></div>
+          <button type="button" class="btn btn-ghost" data-action="upload-zip" id="zipBtn">Upload ZIP</button>
+          <button type="button" class="icon-btn hidden" data-action="zip-clear" id="zipClear" title="Batalkan ZIP">✕</button>
         </div>
 
       </aside>
