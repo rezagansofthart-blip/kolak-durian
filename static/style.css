@@ -404,3 +404,12 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:20px;heigh
 .block-card{text-align:center;max-width:420px;padding:30px}
 .block-ic{font-size:46px;margin-bottom:10px}.block-card h2{margin:0 0 8px}.block-card p{color:var(--muted)}
 #licenseInput{background:var(--bg2);border:1px solid var(--line2);color:var(--text);border-radius:10px;padding:11px 13px;font-size:15px;outline:none;margin-bottom:6px}
+
+/* popup update */
+.upd-ver{font-size:13px;font-weight:600;color:var(--muted);margin-left:6px}
+.upd-progress{display:flex;flex-direction:column;gap:8px}
+.upd-bar{height:8px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden}
+.upd-bar i{display:block;height:100%;width:0;border-radius:99px;background:linear-gradient(90deg,#ff7a9c,#9d86ff);transition:width .4s}
+.upd-bar.indeterminate i{width:35%;animation:updSlide 1.2s ease-in-out infinite}
+@keyframes updSlide{0%{transform:translateX(-100%)}100%{transform:translateX(290%)}}
+#updateModal button:disabled{opacity:.45;cursor:not-allowed;filter:grayscale(.3)}

@@ -38,6 +38,9 @@ Name: "{autodesktop}\Kontools"; Filename: "{app}\Kontools.exe"; Tasks: desktopic
 
 [Run]
 Filename: "{app}\Kontools.exe"; Description: "Buka Kontools sekarang"; Flags: nowait postinstall skipifsilent
+; Update otomatis dari aplikasi berjalan dengan /SILENT: entri di atas dilewati (skipifsilent),
+; jadi buka versi baru di sini supaya Kontools langsung terbuka lagi setelah update.
+Filename: "{app}\Kontools.exe"; Flags: nowait; Check: WizardSilent
 
 [UninstallRun]
 Filename: "{cmd}"; Parameters: "/C taskkill /IM Kontools.exe /F"; Flags: runhidden; RunOnceId: "StopKontools"
@@ -55,7 +58,8 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   ResultCode: Integer;
 begin
-  if (CurStep = ssPostInstall) and (not ChromeInstalled()) then
+  // Saat update diam-diam, Chrome sudah pasti terpasang (aplikasi lama memakainya): jangan tanya.
+  if (CurStep = ssPostInstall) and (not WizardSilent()) and (not ChromeInstalled()) then
   begin
     if MsgBox('Kontools membutuhkan Google Chrome, dan Chrome belum terpasang di komputer ini.' + #13#10 +
               'Pasang Google Chrome sekarang? (butuh internet)', mbConfirmation, MB_YESNO) = IDYES then

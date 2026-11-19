@@ -174,6 +174,7 @@ def _license_brief():
         "has_key": bool(store.meta.get("license_key")),
         "update": st.get("update"),
         "offline": st.get("offline", False),
+        "progress": dict(UPDATE),
     }
 
 
@@ -192,35 +193,91 @@ def license_activate(key: str = Form(...)):
     return {"ok": True, **_license_brief()}
 
 
-@app.post("/api/update/install")
-def update_install():
-    """Unduh installer terbaru dari server lalu jalankan; aplikasi menutup diri."""
-    st = lic.check(get_cfg(), store)
-    up = (st or {}).get("update") or {}
-    url = up.get("url")
-    if not url:
-        raise HTTPException(400, "Tidak ada update atau tautan unduh.")
+# Status pembaruan untuk UI (progres unduh). Satu pembaruan pada satu waktu.
+UPDATE = {"state": "idle", "version": None, "done": 0, "total": 0, "error": ""}
+_update_lock = threading.Lock()
+MIN_INSTALLER_BYTES = 1_000_000  # installer asli jauh lebih besar; file kecil = halaman error, bukan installer
+
+
+def _close_app_window():
+    """Tutup jendela aplikasi (proses Chrome --app) supaya jendela versi lama tidak tertinggal."""
+    for name in ("app.__main__", "__main__"):
+        mod = sys.modules.get(name)
+        proc = (getattr(mod, "WINDOW", None) or {}).get("proc") if mod else None
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+
+def _run_update(up):
+    """Unduh installer (dengan progres), jalankan diam-diam, lalu tutup versi ini.
+    Installer membuka versi baru sendiri setelah selesai (lihat [Run] di installer/kontools.iss)."""
+    import tempfile
+    import urllib.request
+
+    version = str(up.get("version") or "baru")
+    dst = Path(tempfile.gettempdir()) / f"Kontools-Setup-{version}.exe"
+    part = dst.with_name(dst.name + ".part")
     try:
-        import tempfile, urllib.request
-        dst = Path(tempfile.gettempdir()) / f"Kontools-Setup-{up.get('version','baru')}.exe"
-        with urllib.request.urlopen(url, timeout=120) as r, open(dst, "wb") as f:
+        req = urllib.request.Request(up["url"], headers={"User-Agent": f"Kontools/{APP_VERSION}"})
+        with urllib.request.urlopen(req, timeout=60) as r, open(part, "wb") as f:
+            UPDATE["total"] = int(r.headers.get("Content-Length") or 0)
             while True:
                 chunk = r.read(262144)
                 if not chunk:
                     break
                 f.write(chunk)
+                UPDATE["done"] += len(chunk)
+        size = part.stat().st_size
+        if UPDATE["total"] and size != UPDATE["total"]:
+            raise ValueError(f"unduhan tidak lengkap ({size} dari {UPDATE['total']} byte)")
+        if size < MIN_INSTALLER_BYTES:
+            raise ValueError("file yang diunduh bukan installer (terlalu kecil); cek tautan update di server")
+        os.replace(part, dst)
+        UPDATE["state"] = "installing"
+        store.log(f"Memasang update {version}… Kontools akan terbuka ulang otomatis.")
+        flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0  # DETACHED | NEW_PROCESS_GROUP
+        subprocess.Popen([str(dst), "/SILENT", "/NORESTART", "/CLOSEAPPLICATIONS"] if os.name == "nt" else [str(dst)],
+                         close_fds=True, creationflags=flags)
     except Exception as e:
-        raise HTTPException(500, f"Gagal mengunduh update: {e}")
-    store.log(f"Memasang update {up.get('version')}…")
-    try:
-        if os.name == "nt":
-            subprocess.Popen([str(dst), "/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"], close_fds=True)
-        else:
-            subprocess.Popen([str(dst)], close_fds=True)
-    except Exception as e:
-        raise HTTPException(500, f"Gagal menjalankan installer: {e}")
-    threading.Timer(1.5, lambda: os._exit(0)).start()  # tutup aplikasi agar file tak terkunci
-    return {"ok": True, "version": up.get("version")}
+        UPDATE.update(state="error", error=str(e))
+        store.log(f"Update {version} gagal: {e}", "error")
+        try:
+            part.unlink()
+        except OSError:
+            pass
+        return
+
+    def bye():
+        time.sleep(2.5)          # beri waktu UI menampilkan "memasang…"
+        _close_app_window()      # jendela lama ikut tertutup
+        os._exit(0)              # lepaskan file program supaya installer bisa menimpanya
+
+    threading.Thread(target=bye, daemon=True).start()
+
+
+@app.post("/api/update/install")
+def update_install():
+    """Mulai unduh & pasang update di latar belakang. Progres: GET /api/update/progress."""
+    if worker.busy():
+        raise HTTPException(400, "Masih ada video yang diproses. Pasang update setelah selesai.")
+    st = lic.check(get_cfg(), store)
+    up = (st or {}).get("update") or {}
+    if not up.get("url"):
+        raise HTTPException(400, "Tidak ada update atau tautan unduh.")
+    with _update_lock:
+        if UPDATE["state"] in ("downloading", "installing"):
+            return {"ok": True, **UPDATE}
+        UPDATE.update(state="downloading", version=up.get("version"), done=0, total=0, error="")
+    threading.Thread(target=_run_update, args=(up,), daemon=True).start()
+    return {"ok": True, **UPDATE}
+
+
+@app.get("/api/update/progress")
+def update_progress():
+    return dict(UPDATE)
 
 
 # ------------------------------------------------------------------ impor ZIP

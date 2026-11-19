@@ -354,9 +354,17 @@
   </div>
 </div>
 
-<div class="lic-banner hidden" id="updateBanner">
-  <div><b>Pembaruan tersedia</b> <span id="updateVer"></span><span class="lic-note" id="updateNote"></span></div>
-  <div class="lic-banner-act"><button class="ghost-btn" id="updateLater">Nanti</button><button class="primary-btn" id="updateNow">Unduh &amp; pasang</button></div>
+<div class="modal hidden" id="updateModal">
+  <div class="modal-card small">
+    <h3>Pembaruan tersedia <span id="updateVer" class="upd-ver"></span></h3>
+    <p class="muted" id="updateNote"></p>
+    <div class="upd-progress hidden" id="updateProgress">
+      <div class="upd-bar"><i id="updateBar"></i></div>
+      <p class="muted" id="updateStatus"></p>
+    </div>
+    <p class="muted" id="updateErr" style="color:#ff9db0"></p>
+    <div class="modal-actions"><button class="ghost-btn" id="updateLater">Nanti</button><button class="primary-btn" id="updateNow">Unduh &amp; pasang</button></div>
+  </div>
 </div>
 
 <div class="modal hidden" id="licenseModal">

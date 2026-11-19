@@ -843,15 +843,47 @@ function renderLicense(L) {
   const needLic = L.allowed === false && L.reason === "license_required";
   if (needLic && !ui._licClosed) $("#licenseModal").classList.remove("hidden");
   if (!needLic) $("#licenseModal").classList.add("hidden");
-  // banner update
-  const up = L.update;
-  if (up && up.url && !ui._updateDismissed) {
-    $("#updateBanner").classList.remove("hidden");
-    $("#updateVer").textContent = "v" + (up.version || "");
-    $("#updateNote").textContent = up.changelog ? "· " + up.changelog : "";
-    $("#updateNow").disabled = false;
-  } else {
-    $("#updateBanner").classList.add("hidden");
+  // lisensi masih diminta / akses diblokir → tanya server lagi tiap 15 dtk,
+  // supaya kalau pemilik mematikan lisensi, popup langsung hilang tanpa menunggu cek rutin 5 menit
+  if ((needLic || blocked) && Date.now() - (ui._licCheckedAt || 0) > 15000) {
+    ui._licCheckedAt = Date.now();
+    api("/api/license?refresh=true").then(() => refresh()).catch(() => {});
+  }
+  renderUpdate(L);
+}
+
+/* popup update: muncul sekali saat aplikasi dibuka; selama mengunduh/memasang tetap tampil dengan progres */
+function fmtMB(b) { return (b / 1048576).toFixed(1); }
+function renderUpdate(L) {
+  const up = L.update, P = L.progress || {};
+  const working = P.state === "downloading" || P.state === "installing";
+  const modal = $("#updateModal");
+  if (!working && (!up || !up.url || ui._updateShown)) {
+    if (!ui._updateOpen) modal.classList.add("hidden");
+    return;
+  }
+  if (!ui._updateShown) {           // pertama kali sejak aplikasi dibuka
+    ui._updateShown = true; ui._updateOpen = true;
+    $("#updateVer").textContent = up && up.version ? "v" + up.version : "";
+    $("#updateNote").textContent = (up && up.changelog) || "Versi baru Kontools siap dipasang.";
+  }
+  if (!ui._updateOpen && !working) return;
+  modal.classList.remove("hidden");
+  const prog = $("#updateProgress"), bar = $("#updateBar"), stat = $("#updateStatus");
+  $("#updateErr").textContent = P.state === "error" ? "Update gagal: " + (P.error || "") : "";
+  $("#updateNow").disabled = working;
+  $("#updateLater").disabled = working;
+  prog.classList.toggle("hidden", !working);
+  if (P.state === "downloading") {
+    const pct = P.total ? Math.min(100, Math.round(P.done / P.total * 100)) : null;
+    bar.parentElement.classList.toggle("indeterminate", pct === null);
+    bar.style.width = pct === null ? "" : pct + "%";
+    stat.textContent = pct === null ? `Mengunduh… ${fmtMB(P.done)} MB`
+                                    : `Mengunduh… ${pct}% (${fmtMB(P.done)} / ${fmtMB(P.total)} MB)`;
+  } else if (P.state === "installing") {
+    bar.parentElement.classList.remove("indeterminate");
+    bar.style.width = "100%";
+    stat.textContent = "Memasang… Kontools akan menutup lalu terbuka lagi otomatis dengan versi baru.";
   }
 }
 
@@ -865,9 +897,9 @@ $("#licenseSubmit")?.addEventListener("click", async () => {
     toast("Lisensi aktif.", "ok"); refresh();
   } catch (e) { $("#licenseErr").textContent = e.message; }
 });
-$("#updateLater")?.addEventListener("click", () => { ui._updateDismissed = true; $("#updateBanner").classList.add("hidden"); });
+$("#updateLater")?.addEventListener("click", () => { ui._updateOpen = false; $("#updateModal").classList.add("hidden"); });
 $("#updateNow")?.addEventListener("click", async () => {
-  $("#updateNow").disabled = true; $("#updateNote").textContent = "· mengunduh & memasang…";
-  try { await api("/api/update/install", { method: "POST" }); toast("Memasang update… aplikasi akan terbuka ulang.", "ok"); }
-  catch (e) { toast(e.message, "err"); $("#updateNow").disabled = false; }
+  $("#updateNow").disabled = true; $("#updateLater").disabled = true; $("#updateErr").textContent = "";
+  try { await api("/api/update/install", { method: "POST" }); refresh(); }
+  catch (e) { $("#updateErr").textContent = e.message; $("#updateNow").disabled = false; $("#updateLater").disabled = false; }
 });
