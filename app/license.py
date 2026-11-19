@@ -1,6 +1,7 @@
 """Klien lisensi & update: bicara ke server (ninzcreative.my.id). Izin di-cache 1 hari.
 Server yang menentukan boleh/tidak; kalau server tak terjangkau, pakai hasil terakhir yang tersimpan."""
 import json
+import os
 import socket
 import time
 import urllib.parse
@@ -34,7 +35,14 @@ def device_name(store, cfg):
     return store.meta.get("device_name") or cfg.get("device_name") or socket.gethostname() or "PC"
 
 
+def _offline_build_test():
+    """True saat uji otomatis di mesin build GitHub: jangan daftar ke server lisensi."""
+    return os.environ.get("KD_BUILD_TEST") == "1"
+
+
 def _post(cfg, action, fields):
+    if _offline_build_test():
+        raise RuntimeError("uji build: server lisensi tidak dihubungi")
     data = urllib.parse.urlencode({"action": action, **fields}).encode()
     req = urllib.request.Request(server_url(cfg) + "/api.php", data=data,
                                  headers={"Content-Type": "application/x-www-form-urlencoded"})

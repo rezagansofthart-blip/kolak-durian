@@ -40,6 +40,8 @@ jobs:
 
       - name: Uji cepat exe bisa jalan
         shell: pwsh
+        env:
+          KD_BUILD_TEST: "1"   # jangan tercatat sebagai perangkat di dashboard
         run: |
           $p = Start-Process -FilePath "dist\KolakDurian\KolakDurian.exe" -ArgumentList "--no-window","--stay" -PassThru
           $ok = $false
