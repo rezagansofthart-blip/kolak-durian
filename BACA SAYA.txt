@@ -1,18 +1,18 @@
-Kontools FLOW STUDIO - CARA PAKAI
+Kolak Durian FLOW STUDIO - CARA PAKAI
 ================================
 
 PEMASANGAN (SEKALI SAJA)
-1. Ekstrak (extract) zip ini ke folder tetap, misalnya  C:\Kontools
+1. Ekstrak (extract) zip ini ke folder tetap, misalnya  C:\Kolak Durian
    (jangan dijalankan langsung dari dalam zip).
 2. Klik 2x file  "PASANG (klik 2x).bat"
    - Python & Google Chrome dipasang otomatis kalau belum ada.
    - Butuh internet, sekitar 1-3 menit.
    - Kalau muncul peringatan Windows "Windows protected your PC",
      klik "More info" lalu "Run anyway".
-3. Selesai. Muncul ikon "Kontools" di Desktop.
+3. Selesai. Muncul ikon "Kolak Durian" di Desktop.
 
 SETELAH ITU: CUKUP KLIK 2x IKON DI DESKTOP.
-(Cadangan kalau ikonnya terhapus: klik 2x "Buka Kontools.vbs")
+(Cadangan kalau ikonnya terhapus: klik 2x "Buka Kolak Durian.vbs")
 
 MENAMBAH AKUN FLOW
 1. Buka menu "Akun Flow", lalu klik "Tambah Akun Flow".

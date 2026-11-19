@@ -1,4 +1,4 @@
-# PyInstaller spec – membangun Kontools jadi folder program berisi Kontools.exe
+# PyInstaller spec – membangun Kolak Durian jadi folder program berisi KolakDurian.exe
 # Jalankan:  pyinstaller kontools.spec --noconfirm
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
@@ -29,8 +29,8 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="Kontools",
+    name="KolakDurian",
     console=False,
     icon="static/icon.ico",
 )
-coll = COLLECT(exe, a.binaries, a.datas, name="Kontools")
+coll = COLLECT(exe, a.binaries, a.datas, name="KolakDurian")

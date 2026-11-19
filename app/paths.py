@@ -1,8 +1,8 @@
-"""Lokasi file Kontools.
+"""Lokasi file Kolak Durian.
 
 - Saat dijalankan dari source (folder biasa): semua ada di folder project.
 - Saat dijalankan sebagai .exe (PyInstaller): file program ada di folder instalasi (read-only),
-  sedangkan data pengguna (akun, video, log, pengaturan) disimpan di %LOCALAPPDATA%\\Kontools.
+  sedangkan data pengguna (akun, video, log, pengaturan) disimpan di %LOCALAPPDATA%\\Kontools (nama lama, sengaja tidak diganti).
   Jadi instalasi baru selalu mulai bersih (fresh).
 """
 import json
@@ -14,7 +14,7 @@ FROZEN = bool(getattr(sys, "frozen", False))
 RES_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 
 if FROZEN:
-    HOME_DIR = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / ".local" / "share")) / "Kontools"
+    HOME_DIR = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / ".local" / "share")) / "Kontools"  # nama folder data TETAP "Kontools" supaya akun & video pengguna lama tidak hilang
 else:
     HOME_DIR = Path(__file__).resolve().parent.parent
 
@@ -42,6 +42,8 @@ def load_config():
             user = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
         except Exception:
             user = {}
+    if user.get("app_name") in (None, "", "Kontools"):   # nama lama → ikut nama baru (Kolak Durian)
+        user.pop("app_name", None)
     merged = {**defaults, **user, **{k: defaults[k] for k in PROGRAM_KEYS if k in defaults}}
     if not CONFIG_PATH.exists() or merged != user:
         CONFIG_PATH.write_text(json.dumps(merged, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -49,7 +51,7 @@ def load_config():
 
 
 def relaunch_cmd(*args):
-    """Perintah untuk menjalankan Kontools lagi (dipakai fitur mulai ulang)."""
+    """Perintah untuk menjalankan Kolak Durian lagi (dipakai fitur mulai ulang)."""
     if FROZEN:
         return [sys.executable, *args]
     exe = sys.executable

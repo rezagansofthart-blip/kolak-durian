@@ -42,10 +42,10 @@ def open_window():
         return subprocess.Popen([
             chrome, f"--app={URL}", f"--user-data-dir={win_dir}", "--no-first-run",
             "--no-default-browser-check", "--window-size=1500,920",
-            # Jangan perlambat jendela Kontools saat tertutup jendela lain (mis. jendela login Chrome)
+            # Jangan perlambat jendela Kolak Durian saat tertutup jendela lain (mis. jendela login Chrome)
             "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
             "--disable-backgrounding-occluded-windows",
-            # bingkai/judul jendela ikut gelap supaya menyatu dengan tema Kontools
+            # bingkai/judul jendela ikut gelap supaya menyatu dengan tema Kolak Durian
             "--force-dark-mode",
         ])
     except Exception:
@@ -105,7 +105,7 @@ def main():
         while True:
             time.sleep(3600)
     # Berhenti otomatis hanya kalau BENAR-BENAR tidak dipakai:
-    # - jendela Kontools yang dibuka dari sini sudah ditutup (atau tidak ada ping selama 10 menit),
+    # - jendela Kolak Durian yang dibuka dari sini sudah ditutup (atau tidak ada ping selama 10 menit),
     # - tidak ada jendela login akun yang masih terbuka,
     # - tidak ada video yang diproses / mengantre.
     from app import chrome as chrome_mod

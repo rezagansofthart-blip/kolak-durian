@@ -1,0 +1,26 @@
+﻿PERJANJIAN LISENSI PENGGUNA AKHIR (EULA) — KOLAK DURIAN
+
+Bacalah perjanjian ini sebelum memasang Kolak Durian. Dengan memilih "Saya menerima perjanjian ini" lalu melanjutkan pemasangan, Anda menyatakan telah membaca, memahami, dan menyetujui seluruh isinya. Jika tidak setuju, batalkan pemasangan.
+
+1. TENTANG APLIKASI
+Kolak Durian adalah alat bantu otomasi untuk membuat video melalui layanan pihak ketiga (antara lain Google Flow) dengan akun milik Anda sendiri.
+
+2. TANGGUNG JAWAB PENGGUNA
+a. Anda wajib menggunakan Kolak Durian secara bijak, bertanggung jawab, dan sesuai hukum serta peraturan yang berlaku.
+b. Anda sepenuhnya bertanggung jawab atas akun yang Anda gunakan, perintah (prompt) yang Anda tulis, gambar yang Anda unggah, dan setiap video atau konten yang dihasilkan, disimpan, maupun disebarkan melalui aplikasi ini.
+c. Anda wajib mematuhi syarat dan ketentuan setiap layanan pihak ketiga yang digunakan (termasuk Google Flow dan Google). Pelanggaran terhadap ketentuan tersebut, termasuk pembatasan, penangguhan, atau penutupan akun, menjadi risiko Anda sendiri.
+d. Dilarang menggunakan Kolak Durian untuk membuat atau menyebarkan konten yang melanggar hukum, menipu, mencemarkan nama baik, melanggar hak cipta atau hak orang lain, berisi kekerasan atau pelecehan, menyesatkan, atau merugikan pihak mana pun.
+
+3. PENAFIAN TANGGUNG JAWAB
+a. Segala bentuk penggunaan Kolak Durian yang tidak bijak, menyimpang dari tujuan, melanggar hukum, atau melanggar ketentuan pihak ketiga BERADA DI LUAR TANGGUNG JAWAB PEMBUAT DAN PENGEMBANG Kolak Durian.
+b. Pembuat dan pengembang tidak bertanggung jawab atas kerugian langsung maupun tidak langsung yang timbul dari penggunaan aplikasi ini, termasuk kehilangan data, kredit, akun, pendapatan, maupun tuntutan dari pihak lain.
+c. Seluruh akibat hukum dari konten yang dibuat dengan Kolak Durian menjadi tanggung jawab pengguna yang membuatnya.
+
+4. TANPA JAMINAN
+Kolak Durian disediakan "SEBAGAIMANA ADANYA" tanpa jaminan apa pun. Layanan pihak ketiga dapat berubah sewaktu-waktu sehingga sebagian fitur bisa berhenti bekerja tanpa pemberitahuan.
+
+5. LISENSI DAN AKSES
+Penggunaan Kolak Durian dapat memerlukan kode lisensi. Pemilik berhak menghentikan akses aplikasi pada perangkat yang melanggar perjanjian ini.
+
+6. PERSETUJUAN
+Dengan memasang dan menggunakan Kolak Durian, Anda menyatakan setuju untuk menanggung sendiri seluruh risiko dan akibat penggunaan aplikasi ini.

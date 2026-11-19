@@ -457,7 +457,7 @@ class Worker:
             r.wait_for_video(cfg.get("generation_timeout_sec", 900))
 
             S.mark_step(jid, "download", f"Mengunduh video ({'360p' if job.get('quality') == '360p' else job['resolution']})", "downloading")
-            fname = f"Kontools_{time.strftime('%Y%m%d_%H%M%S')}_{safe_name(job['prompt'])}.mp4"
+            fname = f"KolakDurian_{time.strftime('%Y%m%d_%H%M%S')}_{safe_name(job['prompt'])}.mp4"
             got = r.download(S.dir / "videos" / fname, job["resolution"], job.get("quality", "720p"))
             if job["resolution"].lower() == "360p" and got != "360p":
                 # user pilih unduhan 360p untuk video 720p → kecilkan agar file ringan
@@ -556,7 +556,7 @@ class Worker:
                     raise FlowError("Project video ini tidak ditemukan di daftar project Flow akun ini.")
                 S.update_job(jid, project_url=url)
             r.open_project(url)
-            fname = f"Kontools_{time.strftime('%Y%m%d_%H%M%S')}_{safe_name(job['prompt'])}.mp4"
+            fname = f"KolakDurian_{time.strftime('%Y%m%d_%H%M%S')}_{safe_name(job['prompt'])}.mp4"
             got = r.download(S.dir / "videos" / fname, job["resolution"], job.get("quality", "720p"))
             if job["resolution"].lower() == "360p" and got != "360p":
                 # user pilih unduhan 360p untuk video 720p → kecilkan agar file ringan

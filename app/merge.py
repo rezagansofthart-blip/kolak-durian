@@ -188,7 +188,7 @@ def merge_videos(cfg, data_dir, plan):
     uniform = len({p["signature"] for p in probes}) == 1
     out_dir = Path(data_dir) / "videos"
     out_dir.mkdir(parents=True, exist_ok=True)
-    name = f"Kontools_Gabungan_{safe_name(plan['title'])}_{time.strftime('%Y%m%d_%H%M%S')}.mp4"
+    name = f"KolakDurian_Gabungan_{safe_name(plan['title'])}_{time.strftime('%Y%m%d_%H%M%S')}.mp4"
     out = out_dir / name
 
     with tempfile.TemporaryDirectory(prefix="kontools-merge-") as tmp:

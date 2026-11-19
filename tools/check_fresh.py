@@ -1,6 +1,6 @@
 """Pengaman build: gagal kalau ada data pribadi/bekas yang ikut masuk ke paket.
 
-Dicek: folder dist/Kontools (hasil PyInstaller) dan isi repo.
+Dicek: folder dist/KolakDurian (hasil PyInstaller) dan isi repo.
 """
 import json
 import sys
@@ -12,7 +12,7 @@ BAD_DIRS = {"profiles", "app_window", "videos", "uploads", "screenshots", ".venv
 BAD_EXT = {".mp4", ".log"}
 
 problems = []
-for base in (ROOT / "dist" / "Kontools", ROOT / "data"):
+for base in (ROOT / "dist" / "KolakDurian", ROOT / "data"):
     if not base.exists():
         continue
     for p in base.rglob("*"):

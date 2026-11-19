@@ -32,8 +32,8 @@ jobs:
           "APP_VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host "Versi: $v"
 
-      - name: Bangun Kontools.exe (PyInstaller)
-        run: pyinstaller kontools.spec --noconfirm --clean
+      - name: Bangun KolakDurian.exe (PyInstaller)
+        run: pyinstaller kolakdurian.spec --noconfirm --clean
 
       - name: Cek paket benar-benar fresh
         run: python tools/check_fresh.py
@@ -41,7 +41,7 @@ jobs:
       - name: Uji cepat exe bisa jalan
         shell: pwsh
         run: |
-          $p = Start-Process -FilePath "dist\Kontools\Kontools.exe" -ArgumentList "--no-window","--stay" -PassThru
+          $p = Start-Process -FilePath "dist\KolakDurian\KolakDurian.exe" -ArgumentList "--no-window","--stay" -PassThru
           $ok = $false
           for ($i = 0; $i -lt 40; $i++) {
             Start-Sleep -Seconds 1
@@ -49,30 +49,30 @@ jobs:
           }
           Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
           Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Kontools" -ErrorAction SilentlyContinue
-          if (-not $ok) { Write-Error "Kontools.exe tidak merespons"; exit 1 }
+          if (-not $ok) { Write-Error "KolakDurian.exe tidak merespons"; exit 1 }
           if (($r.Content | ConvertFrom-Json).ffmpeg -ne $true) { Write-Error "ffmpeg bawaan tidak ditemukan di build"; exit 1 }
-          Write-Host "Kontools.exe berjalan normal"
+          Write-Host "KolakDurian.exe berjalan normal"
 
       - name: Pasang Inno Setup
         run: choco install innosetup -y --no-progress
 
       - name: Buat installer
         shell: pwsh
-        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$env:APP_VERSION" installer\kontools.iss'
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$env:APP_VERSION" installer\kolakdurian.iss'
 
       - name: Simpan installer (Artifacts)
         uses: actions/upload-artifact@v4
         with:
-          name: Kontools-Setup-${{ env.APP_VERSION }}
+          name: KolakDurian-Setup-${{ env.APP_VERSION }}
           path: installer/Output/*.exe
 
       - name: Terbitkan di halaman Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.APP_VERSION }}
-          name: Kontools ${{ env.APP_VERSION }}
+          name: Kolak Durian ${{ env.APP_VERSION }}
           body: |
-            Unduh **Kontools-Setup-${{ env.APP_VERSION }}.exe** di bawah, lalu jalankan.
+            Unduh **KolakDurian-Setup-${{ env.APP_VERSION }}.exe** di bawah, lalu jalankan.
             Instalasi baru selalu mulai bersih: akun, video, dan log tidak ikut.
           files: installer/Output/*.exe
           make_latest: true

@@ -1,10 +1,10 @@
 @echo off
 setlocal EnableDelayedExpansion
-title Kontools - Pemasangan
+title Kolak Durian - Pemasangan
 cd /d "%~dp0"
 echo.
 echo  =====================================================
-echo    Kontools - Pemasangan (sekali saja)
+echo    Kolak Durian - Pemasangan (sekali saja)
 echo  =====================================================
 echo.
 
@@ -66,24 +66,24 @@ if errorlevel 1 ( echo  Gagal memasang paket. Cek koneksi internet lalu coba lag
 
 rem ---------- 4. Ikon di Desktop & Start Menu ----------
 if exist "Buka NEXABOT.vbs" del /q "Buka NEXABOT.vbs"
-echo  [4/4] Membuat ikon "Kontools" di Desktop...
+echo  [4/4] Membuat ikon "Kolak Durian" di Desktop...
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$ws = New-Object -ComObject WScript.Shell;" ^
   "$dir = (Resolve-Path '.').Path;" ^
   "foreach ($p in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) {" ^
   "  Remove-Item -ErrorAction SilentlyContinue (Join-Path $p 'NEXABOT Flow Studio.lnk');" ^
-  "  $s = $ws.CreateShortcut((Join-Path $p 'Kontools.lnk'));" ^
+  "  $s = $ws.CreateShortcut((Join-Path $p 'Kolak Durian.lnk'));" ^
   "  $s.TargetPath = (Join-Path $dir '.venv\Scripts\pythonw.exe');" ^
   "  $s.Arguments = '-m app';" ^
   "  $s.WorkingDirectory = $dir;" ^
   "  $s.IconLocation = (Join-Path $dir 'static\icon.ico');" ^
-  "  $s.Description = 'Kontools';" ^
+  "  $s.Description = 'Kolak Durian';" ^
   "  $s.Save() }"
 
 echo.
 echo  =====================================================
 echo    SELESAI! Mulai sekarang cukup klik 2x ikon
-echo    "Kontools" di Desktop.
+echo    "Kolak Durian" di Desktop.
 echo  =====================================================
 echo.
 echo  Membuka aplikasi...

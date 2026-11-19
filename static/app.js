@@ -1,4 +1,4 @@
-/* Kontools – front-end */
+/* Kolak Durian – front-end */
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const setT = (sel, v) => { const e = document.querySelector(sel); if (e) e.textContent = v; };
@@ -612,7 +612,7 @@ $("#accList").addEventListener("click", async (e) => {
     if (act === "up" || act === "down") { await post(`/api/profiles/${id}/move/${act}`); }
     if (act === "delete") {
       const ans = await confirmBox("Hapus akun?",
-        `Akun "${p.name}"${p.email ? ` (${p.email})` : ""} dihapus dari daftar Kontools. Akun Google-nya sendiri tidak terhapus.`,
+        `Akun "${p.name}"${p.email ? ` (${p.email})` : ""} dihapus dari daftar Kolak Durian. Akun Google-nya sendiri tidak terhapus.`,
         "Hapus", "Hapus juga data login di PC ini (folder profil Chrome). Untuk memakai akun ini lagi harus login ulang.");
       if (!ans) return;
       const r = await api(`/api/profiles/${id}?purge=${ans.checked ? "true" : "false"}`, { method: "DELETE" });
@@ -671,9 +671,9 @@ document.addEventListener("click", async (e) => {
       const c = await api("/api/import-old");
       if (!c.candidates.length) { toast("Kontools lama tidak ditemukan di Downloads, Desktop, atau Documents.", "err"); return; }
       const src = c.candidates[0];
-      if (!(await confirmBox("Impor dari Kontools lama?", `${src.accounts} akun akan dibawa dari ${src.path}. Data di versi ini akan ditimpa, lalu Kontools dimulai ulang.`, "Impor"))) return;
+      if (!(await confirmBox("Impor dari Kontools lama?", `${src.accounts} akun akan dibawa dari ${src.path}. Data di versi ini akan ditimpa, lalu Kolak Durian dimulai ulang.`, "Impor"))) return;
       const r = await post("/api/import-old", { path: src.path });
-      toast(`${r.accounts} akun diimpor. Kontools dimulai ulang…`, "ok");
+      toast(`${r.accounts} akun diimpor. Kolak Durian dimulai ulang…`, "ok");
       return;
     }
     if (a === "check-all") { await post("/api/profiles/check-all"); toast("Mengecek kredit semua akun…"); }
@@ -740,7 +740,7 @@ $("#settingsForm").addEventListener("submit", async (e) => {
 
 /* ---------------- render all ---------------- */
 function render(st) {
-  // Muat ulang otomatis kalau Kontools diperbarui (versi server berubah)
+  // Muat ulang otomatis kalau Kolak Durian diperbarui (versi server berubah)
   if (st.version) {
     if (ui.version && ui.version !== st.version) { location.reload(); return; }
     ui.version = st.version;
@@ -749,7 +749,7 @@ function render(st) {
   ui.state = st;
   renderLicense(st.license || {});
   const c = st.config, w = st.worker, t = st.totals;
-  $("#brandName").textContent = c.app_name || "Kontools";
+  $("#brandName").textContent = c.app_name || "Kolak Durian";
   $("#demoPill").classList.toggle("hidden", !c.demo_mode);
 
   // model list
@@ -838,7 +838,7 @@ function renderLicense(L) {
   // blokir kalau dihentikan pemilik
   const blocked = L.allowed === false && L.reason === "terminated";
   $("#blockOverlay").classList.toggle("hidden", !blocked);
-  if (blocked) { $("#blockTitle").textContent = "Akses dihentikan"; $("#blockMsg").textContent = "Akses Kontools di komputer ini dihentikan oleh pemilik."; }
+  if (blocked) { $("#blockTitle").textContent = "Akses dihentikan"; $("#blockMsg").textContent = "Akses Kolak Durian di komputer ini dihentikan oleh pemilik."; }
   // minta lisensi
   const needLic = L.allowed === false && L.reason === "license_required";
   if (needLic && !ui._licClosed) $("#licenseModal").classList.remove("hidden");
@@ -865,7 +865,7 @@ function renderUpdate(L) {
   if (!ui._updateShown) {           // pertama kali sejak aplikasi dibuka
     ui._updateShown = true; ui._updateOpen = true;
     $("#updateVer").textContent = up && up.version ? "v" + up.version : "";
-    $("#updateNote").textContent = (up && up.changelog) || "Versi baru Kontools siap dipasang.";
+    $("#updateNote").textContent = (up && up.changelog) || "Versi baru Kolak Durian siap dipasang.";
   }
   if (!ui._updateOpen && !working) return;
   modal.classList.remove("hidden");
@@ -883,7 +883,7 @@ function renderUpdate(L) {
   } else if (P.state === "installing") {
     bar.parentElement.classList.remove("indeterminate");
     bar.style.width = "100%";
-    stat.textContent = "Memasang… Kontools akan menutup lalu terbuka lagi otomatis dengan versi baru.";
+    stat.textContent = "Memasang… Kolak Durian akan menutup lalu terbuka lagi otomatis dengan versi baru.";
   }
 }
 

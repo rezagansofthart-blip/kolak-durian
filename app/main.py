@@ -73,7 +73,7 @@ def _license_loop():
 
 threading.Thread(target=_license_loop, daemon=True).start()
 
-app = FastAPI(title="Kontools")
+app = FastAPI(title="Kolak Durian")
 
 
 @app.middleware("http")
@@ -218,10 +218,10 @@ def _run_update(up):
     import urllib.request
 
     version = str(up.get("version") or "baru")
-    dst = Path(tempfile.gettempdir()) / f"Kontools-Setup-{version}.exe"
+    dst = Path(tempfile.gettempdir()) / f"KolakDurian-Setup-{version}.exe"
     part = dst.with_name(dst.name + ".part")
     try:
-        req = urllib.request.Request(up["url"], headers={"User-Agent": f"Kontools/{APP_VERSION}"})
+        req = urllib.request.Request(up["url"], headers={"User-Agent": f"KolakDurian/{APP_VERSION}"})
         with urllib.request.urlopen(req, timeout=60) as r, open(part, "wb") as f:
             UPDATE["total"] = int(r.headers.get("Content-Length") or 0)
             while True:
@@ -237,7 +237,7 @@ def _run_update(up):
             raise ValueError("file yang diunduh bukan installer (terlalu kecil); cek tautan update di server")
         os.replace(part, dst)
         UPDATE["state"] = "installing"
-        store.log(f"Memasang update {version}… Kontools akan terbuka ulang otomatis.")
+        store.log(f"Memasang update {version}… Kolak Durian akan terbuka ulang otomatis.")
         flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0  # DETACHED | NEW_PROCESS_GROUP
         subprocess.Popen([str(dst), "/SILENT", "/NORESTART", "/CLOSEAPPLICATIONS"] if os.name == "nt" else [str(dst)],
                          close_fds=True, creationflags=flags)
@@ -323,7 +323,7 @@ async def import_project(file: UploadFile = File(...), dry_run: bool = False, qu
     if not st.get("allowed", True):
         if st.get("reason") == "license_required":
             raise HTTPException(403, "LISENSI: Masukkan kode lisensi dulu di menu lisensi.")
-        raise HTTPException(403, "DIBLOKIR: Akses Kontools di PC ini dihentikan oleh pemilik.")
+        raise HTTPException(403, "DIBLOKIR: Akses Kolak Durian di PC ini dihentikan oleh pemilik.")
     if existing:
         raise HTTPException(409, f"Project '{project['title']}' sudah diimpor ({len(existing)} video). "
                                  "Hapus job lama dulu untuk mengimpor ulang.")
@@ -456,7 +456,7 @@ async def create_job(
         reason = st.get("reason")
         if reason == "license_required":
             raise HTTPException(403, "LISENSI: Masukkan kode lisensi dulu di menu lisensi.")
-        raise HTTPException(403, "DIBLOKIR: Akses Kontools di PC ini dihentikan oleh pemilik.")
+        raise HTTPException(403, "DIBLOKIR: Akses Kolak Durian di PC ini dihentikan oleh pemilik.")
     created = []
     for p in prompts:
         for _ in range(count):
@@ -800,7 +800,7 @@ def import_old_now(payload: dict = Body(default={})):
     if not src or not (src / "profiles.json").exists():
         raise HTTPException(404, "Kontools lama tidak ditemukan di Downloads, Desktop, atau Documents.")
     n = migrate.import_old(src, DATA, src.parent / "config.json", CONFIG_PATH)
-    store.log(f"{n} akun diimpor dari {src}. Kontools dimulai ulang…", "success")
+    store.log(f"{n} akun diimpor dari {src}. Kolak Durian dimulai ulang…", "success")
     restart_app()
     return {"ok": True, "accounts": n, "from": str(src)}
 
