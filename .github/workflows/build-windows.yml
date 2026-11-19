@@ -3,6 +3,11 @@ name: Build installer Windows
 on:
   push:
     branches: [main]
+    # dokumen & kode server (website) tidak mengubah aplikasi → jangan rilis installer baru
+    paths-ignore:
+      - "server/**"
+      - "**/*.md"
+      - "BACA SAYA.txt"
   workflow_dispatch:
 
 permissions:
@@ -31,6 +36,19 @@ jobs:
           $v = (Get-Content app/version.py | Select-String '"(.+)"').Matches[0].Groups[1].Value
           "APP_VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host "Versi: $v"
+
+      - name: Pastikan versi belum pernah dirilis
+        if: github.event_name == 'push'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "v$env:APP_VERSION" --repo "${{ github.repository }}" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Error "Versi $env:APP_VERSION sudah dirilis. Naikkan APP_VERSION di app/version.py (lihat AGENTS.md), supaya installer lama tidak tertimpa."
+            exit 1
+          }
+          exit 0
 
       - name: Bangun KolakDurian.exe (PyInstaller)
         run: pyinstaller kolakdurian.spec --noconfirm --clean

@@ -1,6 +1,7 @@
 """Server lokal (FastAPI) untuk dashboard Video Generator."""
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -10,7 +11,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import chrome
@@ -120,7 +121,10 @@ def version():
 
 @app.get("/")
 def index():
-    return FileResponse(STATIC_DIR / "index.html")
+    # ?v=… pada CSS/JS/ikon selalu = versi aplikasi, supaya jendela aplikasi tidak memakai file lama dari cache
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    html = re.sub(r"(\.(?:css|js|png|ico)\?v=)[0-9][0-9.]*", lambda m: m.group(1) + APP_VERSION, html)
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
 
 # ------------------------------------------------------------------ state
@@ -278,6 +282,8 @@ def update_install():
     """Mulai unduh & pasang update di latar belakang. Progres: GET /api/update/progress."""
     if worker.busy():
         raise HTTPException(400, "Masih ada video yang diproses. Pasang update setelah selesai.")
+    if any(m.get("status") == "running" for m in store.merges):
+        raise HTTPException(400, "Video sedang digabung. Pasang update setelah penggabungan selesai.")
     st = lic.check(get_cfg(), store)
     up = (st or {}).get("update") or {}
     if not up.get("url"):

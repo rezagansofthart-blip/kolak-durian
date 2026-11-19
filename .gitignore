@@ -10,3 +10,9 @@ build/
 dist/
 installer/Output/
 *.spec.bak
+
+# Server lisensi: data asli (akun admin, perangkat, lisensi, prompt) & installer hanya ada di hosting
+server/kt/data/*
+!server/kt/data/.htaccess
+server/kt/dl/*
+!server/kt/dl/.htaccess

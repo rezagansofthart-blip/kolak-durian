@@ -1,5 +1,7 @@
 # Kolak Durian
 
+> **Mau memperbaiki atau menambah fitur (manusia maupun AI seperti Codex, Claude, DeepSeek, GLM)?** Baca **[AGENTS.md](AGENTS.md)** dulu: aturan yang tidak boleh diubah, alur branch → PR, cara menaikkan versi, cara menguji, dan protokol server lisensi.
+
 Aplikasi lokal (Windows) untuk generate video di Google Flow secara otomatis dengan beberapa akun.
 
 - Dashboard lokal: Text / Frames / Ingredients to Video, 16:9 / 9:16, durasi 1–15 detik (1–2 detik dibuat 3 detik lalu dipotong otomatis), kualitas generate 360p (hemat kredit) atau 720p, unduhan 720p/1080p/4K, selalu x1
