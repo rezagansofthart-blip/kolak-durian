@@ -25,7 +25,8 @@ UninstallDisplayName=Kolak Durian
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-CloseApplications=yes
+; force: jangan tampilkan dialog "unable to close applications"; aplikasi lama ditutup sendiri di PrepareToInstall
+CloseApplications=force
 RestartApplications=no
 
 [Tasks]
@@ -61,6 +62,54 @@ begin
     FileExists(ExpandConstant('{commonpf64}\Google\Chrome\Application\chrome.exe')) or
     FileExists(ExpandConstant('{commonpf32}\Google\Chrome\Application\chrome.exe')) or
     FileExists(ExpandConstant('{localappdata}\Google\Chrome\Application\chrome.exe'));
+end;
+
+{ Jalankan PowerShell tersembunyi; hasilnya kode keluar. }
+function RunPS(const Script: String): Integer;
+var
+  ResultCode: Integer;
+begin
+  if Exec('powershell.exe', '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' + Script + '"',
+          '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Result := ResultCode
+  else
+    Result := -1;
+end;
+
+function AppRunning(): Boolean;
+begin
+  Result := RunPS('if (Get-Process -Name KolakDurian,Kontools -ErrorAction SilentlyContinue) { exit 1 } else { exit 0 }') = 1;
+end;
+
+{ Tutup aplikasi lama sebelum file disalin.
+  KolakDurian.exe berjalan tanpa jendela, jadi Restart Manager Windows tidak bisa menutupnya
+  (muncul dialog "Setup was unable to automatically close all applications").
+  Saat update otomatis, aplikasi lama berhenti sendiri beberapa detik setelah menjalankan installer:
+  tunggu dulu s/d 20 detik, baru paksa. Chrome akun & jendela aplikasi (profil di ...\Kontools\data\)
+  ikut ditutup supaya tidak memegang profil; Chrome pribadi pengguna tidak tersentuh. }
+procedure CloseOldApp();
+begin
+  RunPS('$n=''KolakDurian'',''Kontools''; $end=(Get-Date).AddSeconds(20); ' +
+        'while ((Get-Process -Name $n -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $end)) { Start-Sleep -Milliseconds 500 }; ' +
+        'Get-Process -Name $n -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; ' +
+        'Get-CimInstance Win32_Process | ' +
+        'Where-Object { ($_.Name -eq ''chrome.exe'') -and $_.CommandLine -and $_.CommandLine.ToLower().Contains(''\kontools\data\'') } | ' +
+        'ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 800');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if (not WizardSilent()) and AppRunning() then
+  begin
+    if MsgBox('Kolak Durian sedang berjalan dan akan ditutup supaya pemasangan bisa dilanjutkan.' + #13#10 +
+              'Video yang sedang diproses akan berhenti. Lanjutkan?', mbConfirmation, MB_OKCANCEL) <> IDOK then
+    begin
+      Result := 'Pemasangan dibatalkan. Tutup Kolak Durian dulu, lalu jalankan installer lagi.';
+      exit;
+    end;
+  end;
+  CloseOldApp();
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
