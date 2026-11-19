@@ -94,9 +94,15 @@ DEFAULT_UI = {
     "toggle_x1": ["x1"],
     "credits_regex": r"([0-9][0-9.,]*)\s*(?:Google\s+Flow\s+|AI\s+)?(?:kredit|credits?)",
     "cost_regex": r"(?:menggunakan|use[s]?)\s+([0-9][0-9.,]*)\s*(?:kredit|credits?)",
-    # akun gratis: "Kredit diperbarui setiap hari pukul 14.04" (divalidasi di Flow)
-    "reset_daily_regex": r"(?:diperbarui setiap hari|refresh(?:es|ed)? (?:every day|daily)|resets? (?:every day|daily))\s+(?:pukul|at)\s+(\d{1,2})[.:](\d{2})",
-    "reset_regex": r"(?:Direset pada|Resets? on)\s+(\d{1,2})\s+([A-Za-z]{3})\w*\s+(?:pukul|at)\s+(\d{1,2})[.:](\d{2})",
+    # Teks reset di panel akun (divalidasi di Flow, Nov 2026):
+    #   ID gratis : "Kredit diperbarui setiap hari pukul 14.04"
+    #   ID bayar  : "Direset pada 25 Nov pukul 22.44"
+    #   EN bayar  : "Resets Nov 25 at 10:44 PM"   (bulan dulu, jam 12 + AM/PM, tanpa "on")
+    #   EN gratis : "Credits refresh daily at 2:04 PM" / "...every day at 14:04"
+    "reset_daily_regex": r"(?:setiap hari|tiap hari|every day|each day|daily)\D{0,25}?" + r"(\d{1,2})[.:](\d{2})\s*([AaPp]\.?\s?[Mm]\.?)?",
+    "reset_regex": r"(?:Direset|Diperbarui|Resets?|Renews?|Refresh(?:es)?)\b[^\d]{0,20}?"
+                   r"(?:(\d{1,2})\s+([A-Za-z]{3,})\.?|([A-Za-z]{3,})\.?\s+(\d{1,2}))"
+                   r"(?:,?\s*\d{4})?\s*(?:pukul|at|,)?\s*(\d{1,2})[.:](\d{2})\s*([AaPp]\.?\s?[Mm]\.?)?",
     "failed_texts": ["Gagal membuat", "gagal", "Failed", "couldn't generate", "Tidak dapat membuat", "melanggar"],
     "duration_offset": 3,
 }
@@ -123,16 +129,31 @@ def parse_project_title(text, now=None):
     return dt.timestamp()
 
 
+def _hour24(hh, ampm):
+    """Jam 12 (AM/PM) → jam 24. Tanpa AM/PM dianggap sudah jam 24."""
+    hh = int(hh)
+    ap = (ampm or "").lower().replace(".", "").replace(" ", "")
+    if ap == "pm" and hh < 12:
+        hh += 12
+    elif ap == "am" and hh == 12:
+        hh = 0
+    return hh
+
+
 def parse_daily_reset(text):
-    """'Kredit diperbarui setiap hari pukul 14.04' → '14.04' (jam isi ulang harian akun gratis)."""
+    """Jam isi ulang harian akun gratis → 'HH.MM' (24 jam).
+    'Kredit diperbarui setiap hari pukul 14.04' / 'Credits refresh daily at 2:04 PM' → '14.04'"""
     m = re.search(DEFAULT_UI["reset_daily_regex"], text or "", re.I)
-    return f"{int(m.group(1)):02d}.{m.group(2)}" if m else None
+    if not m:
+        return None
+    hh = _hour24(m.group(1), m.group(3))
+    return f"{hh:02d}.{m.group(2)}" if 0 <= hh < 24 else None
 
 
 def parse_reset(text, now=None):
     """Waktu isi ulang kredit berikutnya → timestamp.
-    - 'Direset pada 25 Nov pukul 22.44' (akun berbayar): tanggal terdekat ke depan
-    - 'Kredit diperbarui setiap hari pukul 14.04' (akun gratis): jam itu hari ini, atau besok kalau sudah lewat"""
+    - harian (akun gratis): jam itu hari ini, atau besok kalau sudah lewat
+    - bertanggal (akun berbayar): 'Direset pada 25 Nov pukul 22.44' / 'Resets Nov 25 at 10:44 PM'"""
     now = now or datetime.now()
     daily = parse_daily_reset(text)
     if daily:
@@ -144,11 +165,13 @@ def parse_reset(text, now=None):
     m = re.search(DEFAULT_UI["reset_regex"], text or "", re.I)
     if not m:
         return None
-    day, mon, hh, mm = int(m.group(1)), MONTHS.get(m.group(2)[:3].lower()), int(m.group(3)), int(m.group(4))
+    day_s, mon_s = (m.group(1), m.group(2)) if m.group(1) else (m.group(4), m.group(3))
+    mon = MONTHS.get((mon_s or "")[:3].lower())
     if not mon:
         return None
+    hh = _hour24(m.group(5), m.group(7))
     try:
-        dt = datetime(now.year, mon, day, hh, mm)
+        dt = datetime(now.year, mon, int(day_s), hh, int(m.group(6)))
     except ValueError:
         return None
     if dt < now - timedelta(days=2):

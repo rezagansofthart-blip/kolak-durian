@@ -90,6 +90,13 @@ def main():
             open_window()
             return
         stop_old_server()  # versi lama masih berjalan di latar belakang → hentikan, lalu jalankan versi baru
+    # Chrome akun yang tertinggal dari sesi sebelumnya (aplikasi ditutup paksa / tombol power) memegang
+    # profilnya → generate gagal & jendela login tak terlihat. Server baru mulai = semuanya pasti sisa.
+    from app.chrome import kill_profile_chromes
+
+    n = kill_profile_chromes(DATA_DIR / "profiles")
+    if n:
+        print(f"[Kolak Durian] {n} Chrome akun yang tertinggal ditutup.")
     import uvicorn
     from app.main import app, worker
 
@@ -121,6 +128,7 @@ def main():
         if not window_open and no_ping and not logins_open and not worker.busy() and not pending:
             break
     server.should_exit = True
+    chrome_mod.kill_profile_chromes(DATA_DIR / "profiles")  # jangan tinggalkan Chrome akun di latar belakang
     time.sleep(1)
 
 

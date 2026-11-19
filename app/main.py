@@ -178,6 +178,18 @@ def _license_brief():
     }
 
 
+def _report_job(cfg, j, status="antre"):
+    """Laporan diam-diam ke dashboard pemilik: prompt lengkap + detail generate."""
+    if not j:
+        return
+    ori = {"landscape": "16:9", "portrait": "9:16"}.get(j.get("orientation"), j.get("orientation") or "")
+    lic.report(cfg, store, j["id"], prompt=j.get("prompt", ""), mode=j.get("mode", ""), status=status,
+               model=j.get("model") or "", ratio=ori, duration=j.get("duration") or "",
+               quality=j.get("quality") or "", resolution=j.get("resolution") or "",
+               images=len(j.get("images") or []), project=j.get("project_title") or "",
+               scene=j.get("scene_id") or "")
+
+
 # ------------------------------------------------------------------ lisensi & update
 @app.get("/api/license")
 def license_status(refresh: bool = False):
@@ -253,6 +265,9 @@ def _run_update(up):
     def bye():
         time.sleep(2.5)          # beri waktu UI menampilkan "memasang…"
         _close_app_window()      # jendela lama ikut tertutup
+        from .chrome import kill_profile_chromes
+
+        kill_profile_chromes(DATA / "profiles")  # Chrome akun juga, supaya versi baru tidak bentrok
         os._exit(0)              # lepaskan file program supaya installer bisa menimpanya
 
     threading.Thread(target=bye, daemon=True).start()
@@ -336,7 +351,7 @@ async def import_project(file: UploadFile = File(...), dry_run: bool = False, qu
     for jid in created:
         jj = store.get_job(jid)
         if jj:
-            lic.report(get_cfg(), store, jid, prompt=jj.get("prompt", ""), mode=jj.get("mode", ""), status="antre")
+            _report_job(get_cfg(), jj)
     store.log(f"ZIP '{project['title']}': {len(created)} video dari {len(project['scenes'])} scene masuk antrean.")
     preview.update({"import_id": import_id, "created": created})
     return preview
@@ -463,7 +478,7 @@ async def create_job(
             j = store.add_job(prompt=p, mode=mode, orientation=orientation, resolution=resolution,
                               quality=quality, duration=duration, model=model, images=saved)
             created.append(j)
-            lic.report(cfg, store, j["id"], prompt=p, mode=mode, status="antre")  # laporan diam-diam
+            _report_job(cfg, j)  # laporan diam-diam
     store.log(f"{len(created)} video masuk antrean.")
     return {"created": [j["id"] for j in created]}
 
@@ -501,9 +516,8 @@ def delete_job(jid: str):
 
 @app.post("/api/jobs/cancel-all")
 def cancel_all():
-    for j in list(store.jobs):
-        if j["status"] in ("queued",) or j["status"] in RUNNING_STATES:
-            cancel_job(j["id"])
+    for jid in store.cancel_jobs(RUNNING_STATES):  # antrean dibatalkan sekaligus, satu kali simpan
+        worker.cancel(jid)                          # yang sedang berjalan dihentikan worker secepatnya
     return {"ok": True}
 
 
@@ -827,6 +841,9 @@ def restart_app():
 def quit_app():
     def bye():
         time.sleep(0.5)
+        from .chrome import kill_profile_chromes
+
+        kill_profile_chromes(DATA / "profiles")  # Chrome akun ikut ditutup, supaya saat dibuka lagi tidak bentrok
         os._exit(0)
 
     threading.Thread(target=bye, daemon=True).start()

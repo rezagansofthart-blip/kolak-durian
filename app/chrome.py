@@ -48,6 +48,52 @@ def _base_args(profile_dir):
     ]
 
 
+def kill_profile_chromes(path_part):
+    """Hentikan Chrome yang memakai profil di bawah `path_part` (mis. folder profiles, atau satu profil).
+
+    Dipakai untuk Chrome akun yang TERTINGGAL setelah aplikasi ditutup/dipaksa berhenti. Chrome seperti itu
+    memegang profilnya, sehingga Chrome baru untuk akun yang sama langsung menyerahkan diri ke sana dan
+    berhenti: generate gagal tersambung dan jendela login tidak pernah terlihat.
+    Chrome pribadi pengguna dan jendela aplikasi (profil app_window) tidak tersentuh.
+    """
+    part = str(path_part).rstrip("\\/")
+    if not part:
+        return 0
+    if sys.platform.startswith("win"):
+        esc = part.lower().replace("'", "''")
+        ps = ("$n=0; Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
+              f"Where-Object {{ $_.CommandLine -and $_.CommandLine.ToLower().Contains('{esc}') }} | "
+              "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; $n++ }; $n")
+        try:
+            r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps],
+                               capture_output=True, text=True, timeout=30,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return int((r.stdout or "0").strip().splitlines()[-1] or 0)
+        except Exception:
+            return 0
+    n = 0
+    for d in Path("/proc").glob("[0-9]*"):  # Linux/macOS dev: hanya proses Chrome, bukan proses lain
+        try:
+            if "chrom" not in (d / "comm").read_text().lower():
+                continue
+            if f"user-data-dir={part}" in (d / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="ignore"):
+                os.kill(int(d.name), 9)
+                n += 1
+        except Exception:
+            pass
+    return n
+
+
+def _handed_off(proc, wait=2.0):
+    """True kalau Chrome baru langsung berhenti (menyerahkan diri ke Chrome lama yang memakai profil sama)."""
+    end = time.time() + wait
+    while time.time() < end:
+        if proc.poll() is not None:
+            return True
+        time.sleep(0.2)
+    return False
+
+
 def login_running(pid):
     proc = LOGIN_PROCS.get(pid)
     return bool(proc and proc.poll() is None)
@@ -77,7 +123,13 @@ def open_for_login(cfg, prof_id, profile_dir, url):
         port = _free_port(int(cfg.get("cdp_port", 9333)) + 40)
         LOGIN_PORTS[prof_id] = port
         args.append(f"--remote-debugging-port={port}")
-    LOGIN_PROCS[prof_id] = subprocess.Popen([*args, url])
+    proc = subprocess.Popen([*args, url])
+    if _handed_off(proc):
+        # profil masih dipegang Chrome lama yang tertinggal (sering tersembunyi) → tutup lalu buka ulang
+        kill_profile_chromes(profile_dir)
+        time.sleep(1)
+        proc = subprocess.Popen([*args, url])
+    LOGIN_PROCS[prof_id] = proc
 
 
 def login_page_urls(prof_id):
@@ -164,9 +216,18 @@ class ChromeSession:
         self.pw = sync_playwright().start()
         self.browser = None
         last_err = None
+        retried = False
         for _ in range(60):
             if self.proc.poll() is not None:
-                break
+                if retried:
+                    break
+                # Chrome langsung berhenti = profil masih dipegang Chrome lama yang tertinggal → tutup & buka ulang
+                retried = True
+                log("Chrome akun ini masih tertinggal dari sesi sebelumnya → ditutup, lalu dibuka ulang.", "warn")
+                kill_profile_chromes(profile_dir)
+                time.sleep(1)
+                self.proc = subprocess.Popen(args)
+                continue
             try:
                 self.browser = self.pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}", slow_mo=cfg.get("slow_mo_ms", 0))
                 break

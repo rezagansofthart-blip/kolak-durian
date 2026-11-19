@@ -156,6 +156,21 @@ class Store:
                 self.save()
             return j
 
+    def cancel_jobs(self, running_states):
+        """Batalkan semua job antre sekaligus (satu kali simpan, bukan per job).
+        Mengembalikan id job yang sedang berjalan supaya worker bisa menghentikannya."""
+        now_t = time.time()
+        running = []
+        with self.lock:
+            for j in self.jobs:
+                if j.get("status") == "queued":
+                    j.update(status="cancelled", step="Dibatalkan", finished=now_t)
+                elif j.get("status") in running_states:
+                    j["step"] = "Membatalkan…"
+                    running.append(j["id"])
+            self.save()
+        return running
+
     def mark_step(self, jid, key, label, status=None):
         with self.lock:
             j = self.get_job(jid)
