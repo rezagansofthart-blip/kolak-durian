@@ -31,6 +31,9 @@
     <a class="nav-item" data-page="activity">
       <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h13"/></svg><span>Aktivitas</span>
     </a>
+    <a class="nav-item" data-page="tutorial">
+      <svg viewBox="0 0 24 24"><path d="M4 5a2 2 0 012-2h7l5 5v11a2 2 0 01-2 2H6a2 2 0 01-2-2z"/><path d="M9 8h4M9 12h7M9 16h7"/></svg><span>Tutorial</span>
+    </a>
     <a class="nav-item" data-page="settings">
       <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg><span>Pengaturan</span>
     </a>
@@ -219,6 +222,87 @@
   <section class="page" id="page-activity">
     <div class="page-head"><div><span class="eyebrow">Log</span><h2 class="page-h">Aktivitas</h2><p class="muted">Jejak setiap langkah otomasi, berguna saat ada yang gagal.</p></div></div>
     <div class="log" id="logList"></div>
+  </section>
+
+  <!-- ---------- TUTORIAL ---------- -->
+  <section class="page" id="page-tutorial">
+    <div class="page-head"><div><span class="eyebrow">Panduan</span><h2 class="page-h">Cara pakai Kontools</h2><p class="muted">Ikuti urut dari atas. Sekali disiapkan, selanjutnya tinggal pakai.</p></div></div>
+
+    <div class="tut">
+      <div class="tut-card tut-intro">
+        <h3>Apa itu Kontools?</h3>
+        <p>Kontools membuat video di <b>Google Flow</b> secara otomatis. Anda cukup menulis perintah (atau mengupload ZIP dari Story Creator), lalu Kontools membuka Flow, generate, dan mengunduh videonya sendiri. Beberapa akun bisa jalan bersamaan, dan akun yang kreditnya habis dilewati otomatis.</p>
+      </div>
+
+      <div class="tut-step"><div class="tut-no">1</div><div class="tut-body">
+        <h3>Tambah akun Flow</h3>
+        <ol>
+          <li>Buka tab <b>Akun</b> → klik <b>Tambah akun</b>.</li>
+          <li>Chrome terbuka di halaman Flow. <b>Login akun Google Anda</b> sampai halaman Flow muncul.</li>
+          <li>Kontools mendeteksi login, membaca kredit, lalu menutup Chrome sendiri.</li>
+          <li>Ulangi untuk setiap akun. Urutan kartu = urutan pemakaian.</li>
+        </ol>
+        <p class="tut-tip">Mau membuka akun tanpa langsung tertutup? Matikan <b>Deteksi login otomatis</b> di Pengaturan dulu.</p>
+      </div></div>
+
+      <div class="tut-step"><div class="tut-no">2</div><div class="tut-body">
+        <h3>Buat satu video</h3>
+        <ol>
+          <li>Di tab <b>Studio</b>, pilih mode: <b>Text</b> (teks saja), <b>Frames</b>, atau <b>Ingredients</b> (pakai gambar).</li>
+          <li>Tulis prompt. Untuk Ingredients, masukkan sampai 3 gambar.</li>
+          <li>Atur <b>Rasio</b>, <b>Durasi</b> (1–15 dtk), dan <b>Kualitas generate</b>: 360p hemat kredit, 720p lebih jernih.</li>
+          <li>Klik <b>Generate</b>. Video muncul di kanan saat selesai.</li>
+        </ol>
+        <p class="tut-tip">Akun gratis Flow maksimal <b>10 detik</b>. Durasi 1–2 detik dibuat 3 detik lalu dipotong otomatis.</p>
+      </div></div>
+
+      <div class="tut-step"><div class="tut-no">3</div><div class="tut-body">
+        <h3>Buat banyak video dari ZIP (Story Creator)</h3>
+        <ol>
+          <li>Klik <b>Upload ZIP</b> (atau tarik file ZIP ke kotaknya). ZIP hanya dimuat, belum jalan.</li>
+          <li>Pilih <b>360p</b> atau <b>720p</b> di "Kualitas generate". Rasio, durasi, dan gambar diambil dari ZIP.</li>
+          <li>Klik <b>Generate</b>. Semua scene masuk antrean, satu video per scene.</li>
+          <li>Video jalan otomatis di beberapa akun sekaligus. Kartu scene tampil urut nomor.</li>
+        </ol>
+      </div></div>
+
+      <div class="tut-step"><div class="tut-no">4</div><div class="tut-body">
+        <h3>Gabung jadi satu video</h3>
+        <ol>
+          <li>Setelah semua scene <b>Selesai</b>, klik <b>Gabung video</b> di kanan atas daftar.</li>
+          <li>Kontools menyusun scene urut nomor (1 → terakhir) jadi satu file.</li>
+          <li>Klik <b>Unduh</b> di kartu gabungan untuk menyimpannya ke folder Downloads.</li>
+        </ol>
+      </div></div>
+
+      <div class="tut-step"><div class="tut-no">5</div><div class="tut-body">
+        <h3>Kalau ada yang gagal</h3>
+        <ul>
+          <li><b>↻ Generate ulang</b>: membuat ulang video dari awal. <b>Memakai kredit lagi.</b></li>
+          <li><b>Unduh ulang</b>: muncul kalau video sudah jadi di Flow tapi gagal diunduh. Mengambil ulang <b>tanpa kredit</b>.</li>
+          <li>Setelah berhasil, scene kembali ke posisi nomornya, dan bisa langsung digabung.</li>
+        </ul>
+      </div></div>
+
+      <div class="tut-card">
+        <h3>Kredit &amp; kualitas</h3>
+        <ul>
+          <li><b>360p</b> = 1 kredit/detik (hemat). <b>720p</b> = 3 kredit/detik. Di atas 10 detik, biaya per detik jadi dua kali lipat.</li>
+          <li><b>Kualitas generate</b> menentukan kredit. <b>Kualitas unduhan</b> hanya ukuran file (720p video bisa diunduh jadi 360p agar ringan).</li>
+          <li>Akun yang kreditnya habis dilewati otomatis sampai jam reset hariannya tiba.</li>
+        </ul>
+      </div>
+
+      <div class="tut-card">
+        <h3>Tombol yang sering dipakai</h3>
+        <ul>
+          <li><b>⛶ Layar penuh</b> (kanan atas) atau tekan <b>F11</b>.</li>
+          <li><b>Cek semua kredit</b> (tab Akun): membaca kredit & email tiap akun.</li>
+          <li><b>⏻</b> (kanan atas): menutup Kontools dengan aman.</li>
+          <li><b>Bersihkan</b>: menghapus kartu dari daftar. Klik <b>Unduh</b> dulu video yang mau disimpan.</li>
+        </ul>
+      </div>
+    </div>
   </section>
 
   <!-- ---------- PENGATURAN ---------- -->

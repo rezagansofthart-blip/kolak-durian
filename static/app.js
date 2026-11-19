@@ -76,7 +76,7 @@ function confirmBox(title, text, yes = "Ya, lanjut", checkLabel = "") {
 }
 
 /* ---------------- navigation ---------------- */
-const TITLES = { generator: "Studio", accounts: "Akun", activity: "Aktivitas", settings: "Pengaturan" };
+const TITLES = { generator: "Studio", accounts: "Akun", activity: "Aktivitas", tutorial: "Tutorial", settings: "Pengaturan" };
 function go(page) {
   ui.page = page;
   $$(".nav-item").forEach((n) => n.classList.toggle("active", n.dataset.page === page));

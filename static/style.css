@@ -382,3 +382,17 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:20px;heigh
 .zip-card .icon-btn{flex-shrink:0}
 /* saat ZIP dimuat: kolom prompt/gambar/rasio/durasi/model tidak dipakai (diambil dari ZIP) */
 #composer.zip-mode .zip-off{opacity:.35;pointer-events:none}
+
+/* ---------- Tutorial ---------- */
+.tut{display:flex;flex-direction:column;gap:14px;max-width:860px}
+.tut-card,.tut-step{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px 20px}
+.tut-intro{background:linear-gradient(135deg,rgba(255,122,156,.08),rgba(157,134,255,.08));border-color:var(--line2)}
+.tut h3{font-size:15px;margin:0 0 8px;color:var(--text)}
+.tut p{color:var(--muted);line-height:1.6;margin:0 0 4px}
+.tut b{color:var(--text)}
+.tut ol,.tut ul{margin:6px 0 0;padding-left:20px;color:var(--muted);line-height:1.7}
+.tut li{margin:3px 0}
+.tut-step{display:flex;gap:16px;align-items:flex-start}
+.tut-no{flex-shrink:0;width:34px;height:34px;border-radius:11px;display:grid;place-items:center;font-weight:800;font-size:15px;color:#fff;background:linear-gradient(135deg,var(--accent),var(--violet))}
+.tut-body{flex:1;min-width:0}
+.tut-tip{margin-top:10px;padding:9px 12px;background:var(--bg2);border-left:3px solid var(--violet);border-radius:8px;font-size:12.5px}
