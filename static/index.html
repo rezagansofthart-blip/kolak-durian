@@ -352,6 +352,29 @@
   </div>
 </div>
 
+<div class="lic-banner hidden" id="updateBanner">
+  <div><b>Pembaruan tersedia</b> <span id="updateVer"></span><span class="lic-note" id="updateNote"></span></div>
+  <div class="lic-banner-act"><button class="ghost-btn" id="updateLater">Nanti</button><button class="primary-btn" id="updateNow">Unduh &amp; pasang</button></div>
+</div>
+
+<div class="modal hidden" id="licenseModal">
+  <div class="modal-card small">
+    <h3>Masukkan kode lisensi</h3>
+    <p class="muted">Kontools di komputer ini perlu kode lisensi untuk dipakai. Masukkan kode yang Anda terima.</p>
+    <input type="text" id="licenseInput" placeholder="KT-XXXX-XXXX" style="width:100%;text-transform:uppercase">
+    <p class="muted" id="licenseErr" style="color:#ff9db0"></p>
+    <div class="modal-actions"><button class="primary-btn" id="licenseSubmit">Aktifkan</button></div>
+  </div>
+</div>
+
+<div class="block-overlay hidden" id="blockOverlay">
+  <div class="block-card">
+    <div class="block-ic">⛔</div>
+    <h2 id="blockTitle">Akses dihentikan</h2>
+    <p id="blockMsg">Akses Kontools di komputer ini dihentikan oleh pemilik.</p>
+  </div>
+</div>
+
 <div class="modal hidden" id="confirmModal">
   <div class="modal-card small">
     <h3 id="confirmTitle">Yakin?</h3>

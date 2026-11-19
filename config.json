@@ -4,6 +4,7 @@
   "cdp_port": 9333,
   "chrome_path": "",
   "flow_url": "https://flow.google.com/",
+  "license_server": "https://ninzcreative.my.id/kt",
   "demo_mode": false,
   "max_parallel": 3,
   "credit_reset_time": "01:00",

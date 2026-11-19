@@ -396,3 +396,11 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:20px;heigh
 .tut-no{flex-shrink:0;width:34px;height:34px;border-radius:11px;display:grid;place-items:center;font-weight:800;font-size:15px;color:#fff;background:linear-gradient(135deg,var(--accent),var(--violet))}
 .tut-body{flex:1;min-width:0}
 .tut-tip{margin-top:10px;padding:9px 12px;background:var(--bg2);border-left:3px solid var(--violet);border-radius:8px;font-size:12.5px}
+
+/* lisensi & update */
+.lic-banner{position:sticky;top:0;z-index:40;display:flex;align-items:center;justify-content:space-between;gap:14px;padding:10px 20px;background:linear-gradient(135deg,rgba(255,122,156,.16),rgba(157,134,255,.16));border-bottom:1px solid var(--line2);font-size:13px}
+.lic-banner-act{display:flex;gap:8px}.lic-note{color:var(--muted);margin-left:8px;font-size:12px}
+.block-overlay{position:fixed;inset:0;z-index:100;background:rgba(5,7,12,.92);backdrop-filter:blur(6px);display:grid;place-items:center}
+.block-card{text-align:center;max-width:420px;padding:30px}
+.block-ic{font-size:46px;margin-bottom:10px}.block-card h2{margin:0 0 8px}.block-card p{color:var(--muted)}
+#licenseInput{background:var(--bg2);border:1px solid var(--line2);color:var(--text);border-radius:10px;padding:11px 13px;font-size:15px;outline:none;margin-bottom:6px}

@@ -12,6 +12,7 @@ from pathlib import Path
 from . import chrome
 from .merge import downscale_video, trim_video
 from .store import safe_name
+from . import license as lic
 from .flow import Cancelled, FlowError, FlowRunner, NotLoggedIn, OutOfCredits
 
 
@@ -490,6 +491,7 @@ class Worker:
             S.update_job(jid, status="done", step="Selesai", video_file=fname, finished=time.time(),
                          credits_after=pf.get("credits"), resolution_got=got, cost=real_cost)
             S.mark_step(jid, "done", "Selesai")
+            lic.report(cfg, S, jid, status="selesai", account=prof["name"])
             S.log(f"Video selesai ({got}). Sisa kredit '{prof['name']}': {pf.get('credits')}", "success", jid, prof["name"])
             if pf.get("depleted"):
                 S.log(f"Kredit '{prof['name']}' habis → akun ini dilewati sampai reset.", "warn", jid, prof["name"])
@@ -515,6 +517,7 @@ class Worker:
                 except Exception:
                     shot = None
             S.update_job(jid, status="failed", step="Gagal", error=str(e), finished=time.time(), screenshot=shot)
+            lic.report(cfg, S, jid, status="gagal", account=prof["name"])
             S.log(f"Gagal: {e}", "error", jid, prof["name"])
             keep_open = bool(cfg.get("keep_open_on_error")) and not cfg.get("headless", True)
             return "failed"

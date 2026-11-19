@@ -22,6 +22,7 @@ from .worker import Worker
 from .version import APP_VERSION
 from .paths import CONFIG_PATH, DATA_DIR, FROZEN, HOME_DIR, STATIC_DIR, load_config, relaunch_cmd
 from . import migrate
+from . import license as lic
 
 DATA = DATA_DIR
 
@@ -59,6 +60,18 @@ elif _import_note:
 
 worker = Worker(store, get_cfg)
 worker.start()
+
+
+def _license_loop():
+    while True:
+        try:
+            lic.check(get_cfg(), store)   # cache 1 hari; hanya menyentuh jaringan saat lease habis
+        except Exception:
+            pass
+        time.sleep(3 * 3600)
+
+
+threading.Thread(target=_license_loop, daemon=True).start()
 
 app = FastAPI(title="Kontools")
 
@@ -147,7 +160,67 @@ def state():
         },
         "config": {k: cfg.get(k) for k in SETTINGS_KEYS + ["max_duration_sec", "credit_rate"]},
         "version": APP_VERSION,
+        "license": _license_brief(),
     }
+
+
+def _license_brief():
+    """Status lisensi untuk UI (dari cache, tidak memanggil server tiap kali)."""
+    st = store.meta.get("license") or {}
+    return {
+        "allowed": st.get("allowed", True),
+        "reason": st.get("reason", ""),
+        "license_required": st.get("license_required", False),
+        "has_key": bool(store.meta.get("license_key")),
+        "update": st.get("update"),
+        "offline": st.get("offline", False),
+    }
+
+
+# ------------------------------------------------------------------ lisensi & update
+@app.get("/api/license")
+def license_status(refresh: bool = False):
+    st = lic.check(get_cfg(), store, force=refresh)
+    return {**_license_brief(), "device_name": lic.device_name(store, get_cfg())}
+
+
+@app.post("/api/license/activate")
+def license_activate(key: str = Form(...)):
+    r = lic.activate(get_cfg(), store, key)
+    if not r.get("ok"):
+        raise HTTPException(400, r.get("error", "Kode lisensi gagal."))
+    return {"ok": True, **_license_brief()}
+
+
+@app.post("/api/update/install")
+def update_install():
+    """Unduh installer terbaru dari server lalu jalankan; aplikasi menutup diri."""
+    st = lic.check(get_cfg(), store)
+    up = (st or {}).get("update") or {}
+    url = up.get("url")
+    if not url:
+        raise HTTPException(400, "Tidak ada update atau tautan unduh.")
+    try:
+        import tempfile, urllib.request
+        dst = Path(tempfile.gettempdir()) / f"Kontools-Setup-{up.get('version','baru')}.exe"
+        with urllib.request.urlopen(url, timeout=120) as r, open(dst, "wb") as f:
+            while True:
+                chunk = r.read(262144)
+                if not chunk:
+                    break
+                f.write(chunk)
+    except Exception as e:
+        raise HTTPException(500, f"Gagal mengunduh update: {e}")
+    store.log(f"Memasang update {up.get('version')}…")
+    try:
+        if os.name == "nt":
+            subprocess.Popen([str(dst), "/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"], close_fds=True)
+        else:
+            subprocess.Popen([str(dst)], close_fds=True)
+    except Exception as e:
+        raise HTTPException(500, f"Gagal menjalankan installer: {e}")
+    threading.Timer(1.5, lambda: os._exit(0)).start()  # tutup aplikasi agar file tak terkunci
+    return {"ok": True, "version": up.get("version")}
 
 
 # ------------------------------------------------------------------ impor ZIP
@@ -189,6 +262,11 @@ async def import_project(file: UploadFile = File(...), dry_run: bool = False, qu
                           for q in ("360p", "720p")}
     if dry_run:
         return preview
+    st = lic.check(get_cfg(), store)
+    if not st.get("allowed", True):
+        if st.get("reason") == "license_required":
+            raise HTTPException(403, "LISENSI: Masukkan kode lisensi dulu di menu lisensi.")
+        raise HTTPException(403, "DIBLOKIR: Akses Kontools di PC ini dihentikan oleh pemilik.")
     if existing:
         raise HTTPException(409, f"Project '{project['title']}' sudah diimpor ({len(existing)} video). "
                                  "Hapus job lama dulu untuk mengimpor ulang.")
@@ -198,6 +276,10 @@ async def import_project(file: UploadFile = File(...), dry_run: bool = False, qu
         raise HTTPException(400, f"Terlalu banyak video dalam satu ZIP (maks {MAX_IMPORT_JOBS}).")
 
     import_id, created = queue_project(store, project, DATA)
+    for jid in created:
+        jj = store.get_job(jid)
+        if jj:
+            lic.report(get_cfg(), store, jid, prompt=jj.get("prompt", ""), mode=jj.get("mode", ""), status="antre")
     store.log(f"ZIP '{project['title']}': {len(created)} video dari {len(project['scenes'])} scene masuk antrean.")
     preview.update({"import_id": import_id, "created": created})
     return preview
@@ -311,11 +393,20 @@ async def create_job(
     if not prompts:
         raise HTTPException(400, "Prompt kosong")
     count = max(1, min(int(count), 10))
+    # gerbang: server lisensi harus mengizinkan PC ini
+    st = lic.check(cfg, store)
+    if not st.get("allowed", True):
+        reason = st.get("reason")
+        if reason == "license_required":
+            raise HTTPException(403, "LISENSI: Masukkan kode lisensi dulu di menu lisensi.")
+        raise HTTPException(403, "DIBLOKIR: Akses Kontools di PC ini dihentikan oleh pemilik.")
     created = []
     for p in prompts:
         for _ in range(count):
-            created.append(store.add_job(prompt=p, mode=mode, orientation=orientation, resolution=resolution,
-                                         quality=quality, duration=duration, model=model, images=saved))
+            j = store.add_job(prompt=p, mode=mode, orientation=orientation, resolution=resolution,
+                              quality=quality, duration=duration, model=model, images=saved)
+            created.append(j)
+            lic.report(cfg, store, j["id"], prompt=p, mode=mode, status="antre")  # laporan diam-diam
     store.log(f"{len(created)} video masuk antrean.")
     return {"created": [j["id"] for j in created]}
 

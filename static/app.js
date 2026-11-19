@@ -313,7 +313,7 @@ $("#composer").addEventListener("submit", async (e) => {
     renderSummary();
     ui.filter = "all"; $$(".tab").forEach((t) => t.classList.toggle("active", t.dataset.filter === "all"));
     refresh();
-  } catch (err) { toast(err.message, "err"); }
+  } catch (err) { if (/^LISENSI|^DIBLOKIR/.test(err.message)) { ui._licClosed = false; refresh(); } toast(err.message.replace(/^(LISENSI|DIBLOKIR):\s*/, ""), "err"); }
   finally { setTimeout(() => (btn.disabled = false), 400); }
 });
 
@@ -747,6 +747,7 @@ function render(st) {
     setT("#appVer", `v${st.version}`);
   }
   ui.state = st;
+  renderLicense(st.license || {});
   const c = st.config, w = st.worker, t = st.totals;
   $("#brandName").textContent = c.app_name || "Kontools";
   $("#demoPill").classList.toggle("hidden", !c.demo_mode);
@@ -829,4 +830,44 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("fullscreenchange", () => {
   const b = $("#fsBtn");
   if (b) b.title = document.fullscreenElement ? "Keluar layar penuh (F11 / Esc)" : "Layar penuh (F11)";
+});
+
+
+/* ---------------- lisensi & update ---------------- */
+function renderLicense(L) {
+  // blokir kalau dihentikan pemilik
+  const blocked = L.allowed === false && L.reason === "terminated";
+  $("#blockOverlay").classList.toggle("hidden", !blocked);
+  if (blocked) { $("#blockTitle").textContent = "Akses dihentikan"; $("#blockMsg").textContent = "Akses Kontools di komputer ini dihentikan oleh pemilik."; }
+  // minta lisensi
+  const needLic = L.allowed === false && L.reason === "license_required";
+  if (needLic && !ui._licClosed) $("#licenseModal").classList.remove("hidden");
+  if (!needLic) $("#licenseModal").classList.add("hidden");
+  // banner update
+  const up = L.update;
+  if (up && up.url && !ui._updateDismissed) {
+    $("#updateBanner").classList.remove("hidden");
+    $("#updateVer").textContent = "v" + (up.version || "");
+    $("#updateNote").textContent = up.changelog ? "· " + up.changelog : "";
+    $("#updateNow").disabled = false;
+  } else {
+    $("#updateBanner").classList.add("hidden");
+  }
+}
+
+$("#licenseSubmit")?.addEventListener("click", async () => {
+  const key = $("#licenseInput").value.trim();
+  $("#licenseErr").textContent = "";
+  try {
+    const fd = new FormData(); fd.append("key", key);
+    await api("/api/license/activate", { method: "POST", body: fd });
+    $("#licenseModal").classList.add("hidden");
+    toast("Lisensi aktif.", "ok"); refresh();
+  } catch (e) { $("#licenseErr").textContent = e.message; }
+});
+$("#updateLater")?.addEventListener("click", () => { ui._updateDismissed = true; $("#updateBanner").classList.add("hidden"); });
+$("#updateNow")?.addEventListener("click", async () => {
+  $("#updateNow").disabled = true; $("#updateNote").textContent = "· mengunduh & memasang…";
+  try { await api("/api/update/install", { method: "POST" }); toast("Memasang update… aplikasi akan terbuka ulang.", "ok"); }
+  catch (e) { toast(e.message, "err"); $("#updateNow").disabled = false; }
 });
