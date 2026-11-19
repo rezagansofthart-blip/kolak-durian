@@ -9,7 +9,8 @@ import uuid
 
 from .version import APP_VERSION
 
-LEASE = 86400          # izin berlaku 1 hari
+LEASE = 86400          # cadangan offline: izin terakhir masih berlaku s/d 1 hari kalau server mati
+ONLINE_RECHECK = 120   # saat online, cek ulang ke server tiap 2 menit (supaya terminate cepat terbaca)
 TIMEOUT = 12
 
 DEFAULT_SERVER = "https://ninzcreative.my.id/kt"
@@ -46,10 +47,13 @@ def _cache(store):
 
 
 def check(cfg, store, force=False):
-    """Kembalikan status izin. Pakai cache kalau masih < 1 hari atau server mati."""
+    """Status izin. Saat online dicek ulang ke server tiap 2 menit supaya terminate cepat terbaca;
+    kalau server tak terjangkau, hasil terakhir masih dipakai s/d 1 hari (cadangan offline)."""
     cached = _cache(store)
     now = time.time()
-    if not force and cached.get("checked_at") and now - cached["checked_at"] < LEASE:
+    ca = cached.get("checked_at") or 0
+    # pakai cache tanpa menyentuh server HANYA kalau baru saja dicek online (< 2 menit)
+    if not force and ca and (now - ca) < ONLINE_RECHECK and not cached.get("offline"):
         return cached
     try:
         resp = _post(cfg, "check", {
@@ -69,10 +73,11 @@ def check(cfg, store, force=False):
             store.save_meta()
             return state
     except Exception as e:
-        if cached:
+        # server tak terjangkau → pakai hasil terakhir, berlaku s/d 1 hari sejak sukses terakhir
+        if cached and ca and (now - ca) < LEASE:
             c = dict(cached); c["offline"] = True
             return c
-        # belum pernah berhasil cek & server tak terjangkau → jangan kunci pengguna baru
+        # belum pernah sukses cek ATAU sudah > 1 hari tanpa server → jangan kunci pengguna baru
         return {"checked_at": 0, "allowed": True, "reason": "", "license_required": False, "update": None, "offline": True, "error": str(e)}
     return cached or {"allowed": True, "reason": "", "license_required": False, "update": None}
 

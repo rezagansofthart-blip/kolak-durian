@@ -65,10 +65,10 @@ worker.start()
 def _license_loop():
     while True:
         try:
-            lic.check(get_cfg(), store)   # cache 1 hari; hanya menyentuh jaringan saat lease habis
+            lic.check(get_cfg(), store, force=True)   # cek rutin supaya terminate/update terbaca walau PC menganggur
         except Exception:
             pass
-        time.sleep(3 * 3600)
+        time.sleep(300)   # tiap 5 menit (request kecil, tidak membebani server)
 
 
 threading.Thread(target=_license_loop, daemon=True).start()
