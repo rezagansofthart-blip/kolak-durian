@@ -907,7 +907,7 @@ def cleanup_orphan_profiles():
 @app.post("/api/profiles/reset-depleted")
 def reset_depleted():
     for p in store.profiles:
-        store.update_profile(p["id"], depleted=False, cooldown_until=0)
+        store.update_profile(p["id"], depleted=False)
     return {"ok": True}
 
 
