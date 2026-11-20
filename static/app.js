@@ -679,7 +679,7 @@ document.addEventListener("click", async (e) => {
       return;
     }
     if (a === "check-all") { await post("/api/profiles/check-all"); toast("Mengecek kredit semua akun…"); }
-    if (a === "reset-depleted") { await post("/api/profiles/reset-depleted"); toast("Status 'habis' direset.", "ok"); }
+    if (a === "reset-depleted") { await post("/api/profiles/reset-depleted"); toast("Status 'habis' & 'istirahat' direset — semua akun bisa dipakai lagi.", "ok"); }
     if (a === "open-folder") await post("/api/open-videos-folder");
     if (a === "fullscreen") toggleFullscreen();
     if (a === "zip-clear") { ui.zip = null; renderZip(); }
