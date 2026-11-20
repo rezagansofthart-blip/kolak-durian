@@ -110,6 +110,10 @@ Hal penting yang sering salah:
   tertinggal, Chrome baru untuk profil itu langsung berhenti. `chrome.kill_profile_chromes()` membersihkannya
   (saat aplikasi dibuka, ditutup, dan saat Chrome baru gagal). Jangan pernah mematikan semua `chrome.exe`:
   Chrome pribadi pengguna dan jendela aplikasi (profil `app_window`) harus aman.
+- **Tombol "Bersihkan"** (`/api/jobs/delete-all` → `main.clean_storage`) menghapus kartu hasil, gambar `uploads/`
+  dan `screenshots/` yang tidak dipakai job tersisa, cache Chrome tiap akun (daftar `PROFILE_CACHE_DIRS`), dan
+  folder profil akun yang sudah dihapus. **Jangan pernah** menambahkan `Network`, `Login Data`, `Local Storage`,
+  `IndexedDB`, atau `Service Worker/Database` ke daftar itu: di sanalah login Google akun tersimpan.
 - **Teks Google Flow berbeda per bahasa akun** (Indonesia/Inggris). Semua selektor dan teks tombol ada di
   `DEFAULT_UI` (`flow.py`) dan bisa berupa daftar alternatif. Selalu dukung keduanya. Contoh teks reset
   kredit yang sudah dicek langsung di Flow:

@@ -1,6 +1,7 @@
 """Server lokal (FastAPI) untuk dashboard Video Generator."""
 import json
 import os
+import shutil
 import re
 import subprocess
 import sys
@@ -527,12 +528,84 @@ def cancel_all():
     return {"ok": True}
 
 
+# Cache Chrome per akun yang aman dihapus. Login/cookie (Network, Login Data, Local Storage, IndexedDB)
+# TIDAK ada di sini, jadi akun tetap login. Chrome membuat ulang folder ini sendiri saat dibutuhkan.
+PROFILE_CACHE_DIRS = ("Default/Cache", "Default/Code Cache", "Default/GPUCache", "Default/DawnGraphiteCache",
+                      "Default/DawnWebGPUCache", "Default/Shared Dictionary/cache", "Default/Service Worker/CacheStorage",
+                      "GrShaderCache", "GraphiteDawnCache", "ShaderCache", "GPUPersistentCache")
+
+
+def _dir_size(path):
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+    return total
+
+
+def _remove(path):
+    """Hapus file/folder; kembalikan jumlah byte yang benar-benar hilang (file terkunci dilewati)."""
+    path = Path(path)
+    if not path.exists():
+        return 0
+    before = _dir_size(path) if path.is_dir() else path.stat().st_size
+    if path.is_dir():
+        shutil.rmtree(path, ignore_errors=True)
+    else:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+    after = (_dir_size(path) if path.is_dir() else path.stat().st_size) if path.exists() else 0
+    return max(0, before - after)
+
+
+def clean_storage():
+    """Bersihkan file yang tidak dipakai lagi. Yang TIDAK disentuh: login akun, video di Downloads,
+    dan file milik video yang masih antre/berjalan."""
+    from .chrome import login_running
+
+    stats = {"freed": 0, "skipped_profiles": 0, "orphans": 0}
+    active = [j for j in store.jobs if j["status"] == "queued" or j["status"] in RUNNING_STATES]
+    keep_imgs = {Path(n).name for j in store.jobs for n in (j.get("images") or [])}
+    keep_shots = {j.get("screenshot") for j in store.jobs if j.get("screenshot")}
+    for folder, keep in ((DATA / "uploads", keep_imgs), (DATA / "screenshots", keep_shots)):
+        if folder.is_dir():
+            for f in folder.iterdir():
+                if f.is_file() and f.name not in keep:
+                    stats["freed"] += _remove(f)
+    # cache akun: lewati akun yang Chrome-nya sedang dipakai (file cache-nya terkunci)
+    profiles_dir = DATA / "profiles"
+    known = {p["id"] for p in store.profiles}
+    in_use = {j.get("profile_id") for j in active if j.get("profile_id")}
+    in_use |= {pid for pid in known if login_running(pid)}
+    for p in store.profiles:
+        if p["id"] in in_use:
+            stats["skipped_profiles"] += 1
+            continue
+        base = profiles_dir / f"profile_{p['id']}"
+        for rel in PROFILE_CACHE_DIRS:
+            stats["freed"] += _remove(base / rel)
+    # folder profil sisa akun yang sudah dihapus (tidak ada di daftar akun, tidak diubah 10 menit terakhir)
+    if profiles_dir.is_dir():
+        for d in profiles_dir.iterdir():
+            pid = d.name[len("profile_"):] if d.name.startswith("profile_") else None
+            if d.is_dir() and pid and pid not in known and time.time() - d.stat().st_mtime > 600:
+                stats["freed"] += _remove(d)
+                stats["orphans"] += 1
+    store.log(f"Bersihkan: {stats['freed'] / 1048576:.0f} MB dilepas.")
+    return stats
+
+
 @app.post("/api/jobs/delete-all")
 def delete_all():
     for j in list(store.jobs):
         if j["status"] not in RUNNING_STATES and j["status"] != "queued":
             store.delete_job(j["id"])
-    return {"ok": True}
+    return {"ok": True, **clean_storage()}
 
 
 def _bring_explorer_to_front(title_hint: str, timeout: float = 5.0):

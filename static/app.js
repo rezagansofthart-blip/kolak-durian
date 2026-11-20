@@ -686,8 +686,12 @@ document.addEventListener("click", async (e) => {
       await post("/api/jobs/cancel-all"); toast("Semua dibatalkan.");
     }
     if (a === "delete-all") {
-      if (!(await confirmBox("Bersihkan daftar?", "Kartu hasil (selesai/gagal/dibatalkan) dihapus dari daftar. Video yang sudah diunduh ke Downloads tetap aman.", "Bersihkan"))) return;
-      await post("/api/jobs/delete-all"); toast("Hasil dihapus.");
+      if (!(await confirmBox("Bersihkan semua?", "Kartu hasil (selesai/gagal/dibatalkan), gambar ZIP & screenshot lama, cache semua akun, dan folder akun yang sudah dihapus akan dikosongkan. Login akun, video di Downloads, dan video yang masih antre/berjalan tetap aman.", "Bersihkan"))) return;
+      toast("Membersihkan…");
+      const r = await post("/api/jobs/delete-all");
+      const mb = (r && r.freed) ? r.freed / 1048576 : 0;
+      const size = mb >= 1024 ? (mb / 1024).toFixed(1) + " GB" : Math.round(mb) + " MB";
+      toast(`Bersih. ${size} dilepas` + (r && r.skipped_profiles ? ` (${r.skipped_profiles} akun sedang dipakai dilewati)` : "") + ".", "ok");
     }
     if (a === "quit") {
       const busy = ui.state && (ui.state.worker.busy || ui.state.worker.queued);
