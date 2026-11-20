@@ -19,7 +19,7 @@ from .flow import Cancelled, FlowError, FlowRejected, FlowRunner, NotLoggedIn, O
 MAX_SLOTS = 6
 
 
-MAX_REJECTS = 4  # berapa kali satu video boleh ditolak Flow (aktivitas tidak biasa / server penuh) sebelum gagal
+MAX_REJECTS = 4  # ulangi otomatis di akun yang sama sebanyak ini kalau Flow menolak, baru pindah ke akun lain
 
 
 class Worker:
@@ -378,6 +378,7 @@ class Worker:
         cost = self.cost_for(job["model"], job.get("duration"), job.get("quality"))
         tried = set(job.get("tried_profiles") or [])
         current = pid
+        rejects_here = {}
         while True:
             if jid in self.cancel_ids:
                 self.store.update_job(jid, status="cancelled", step="Dibatalkan", finished=time.time())
@@ -388,6 +389,17 @@ class Worker:
             self.store.update_job(jid, profile_id=prof["id"], profile_name=prof["name"], tried_profiles=list(tried),
                                   started=time.time(), error=None, steps_done=[], slot=slot + 1)
             result = self._run_on_profile(job, prof, cfg, cost, slot)
+            if result == "retry":
+                rejects = rejects_here.get(current, 0) + 1
+                rejects_here[current] = rejects
+                if rejects <= MAX_REJECTS:
+                    self.store.log(f"Ditolak Flow → mengulang otomatis di '{prof['name']}' ({rejects}/{MAX_REJECTS}).",
+                                   "warn", jid, prof["name"])
+                    self.store.update_job(jid, step=f"Mengulang otomatis ({rejects}/{MAX_REJECTS})")
+                    tried.discard(current)  # tetap di akun ini, belum dianggap gagal
+                    continue
+                self.store.log(f"'{prof['name']}' tetap ditolak Flow setelah {MAX_REJECTS}x diulang → pindah akun.", "warn", jid, prof["name"])
+                result = "switch"
             if result != "switch":
                 return
             self.store.log(f"Pindah dari '{prof['name']}' ke akun berikutnya.", "warn", jid, prof["name"])
@@ -397,13 +409,6 @@ class Worker:
                 nxt = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles))
                 if nxt:
                     self.busy_profiles[nxt["id"]] = slot
-            if not nxt and (self.store.get_job(jid) or {}).get("busy_tries", 0) > 0 and \
-                    self.store.pick_profile(cost):
-                # semua akun sudah dicoba tapi ditolak Flow: ulangi dari awal, termasuk akun yang gagal tadi
-                tried = set()
-                self.store.log("Mengulang di akun yang tadi ditolak Flow.", "info", jid)
-                self.store.update_job(jid, status="queued", step="Menunggu giliran ulang di akun tadi", tried_profiles=[])
-                return
             if not nxt:
                 if self.store.pick_profile(cost, exclude=tried):
                     # akun lain ada tapi sedang dipakai: kembali ke antrean
@@ -516,12 +521,11 @@ class Worker:
             S.log(f"Akun '{prof['name']}' belum login → dilewati.", "warn", jid, prof["name"])
             return "switch"
         except FlowRejected as e:
-            tries = (S.get_job(jid) or {}).get("busy_tries", 0) + (e.kind in ("busy", "unusual"))
-            if e.kind in ("unusual", "busy") and tries <= MAX_REJECTS:
-                # bukan salah prompt: akun ini dilewati satu putaran (video lanjut ke akun lain, otomatis, tanpa klik ulang)
-                S.log(f"{e.reason} (percobaan {tries}/{MAX_REJECTS})", "warn", jid, prof["name"])
-                S.update_job(jid, error=e.reason, busy_tries=tries)
-                return "switch"
+            if e.kind in ("unusual", "busy"):
+                # bukan salah prompt: dicoba ulang otomatis di akun ini; kalau sudah MAX_REJECTS kali, pindah akun
+                S.update_job(jid, error=e.reason)
+                S.log(e.reason, "warn", jid, prof["name"])
+                return "retry"
             S.update_job(jid, status="failed", step="Ditolak Flow" if e.kind == "policy" else "Gagal",
                          error=e.reason, finished=time.time())
             lic.report(cfg, S, jid, status="gagal", account=prof["name"])

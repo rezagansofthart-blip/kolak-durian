@@ -68,7 +68,7 @@ def classify_fail(t):
 def fail_message(kind, text):
     if kind == "unusual":
         return ("Flow mendeteksi aktivitas tidak biasa di akun ini, jadi permintaan ditolak. "
-                "Video dicoba otomatis di akun lain, lalu diulang di akun ini.")
+                "Video diulang otomatis; kalau tetap ditolak, pindah ke akun lain.")
     if kind == "busy":
         return "Server Flow sedang penuh (kredit dikembalikan oleh Flow). Coba lagi nanti."
     if kind == "policy":
