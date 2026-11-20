@@ -13,7 +13,7 @@ from . import chrome
 from .merge import downscale_video, trim_video
 from .store import safe_name
 from . import license as lic
-from .flow import Cancelled, FlowError, FlowRunner, NotLoggedIn, OutOfCredits
+from .flow import Cancelled, FlowError, FlowRejected, FlowRunner, NotLoggedIn, OutOfCredits
 
 
 MAX_SLOTS = 6
@@ -187,7 +187,7 @@ class Worker:
                         job["step"] = f"Menyiapkan ({free['name']})"
                         self.store.save()
                         return ("job", free["id"], job)
-                    if not self.store.pick_profile(cost, exclude=tried):
+                    if not self.store.pick_profile(cost, exclude=tried, ignore_cooldown=True):
                         # Tidak ada akun sama sekali (bukan sekadar sedang sibuk)
                         job["status"] = "failed"
                         job["step"] = "Tidak ada akun"
@@ -395,13 +395,15 @@ class Worker:
                 if nxt:
                     self.busy_profiles[nxt["id"]] = slot
             if not nxt:
-                if self.store.pick_profile(cost, exclude=tried):
+                if self.store.pick_profile(cost, exclude=tried, ignore_cooldown=True):
                     # akun lain ada tapi sedang dipakai: kembali ke antrean
                     self.store.update_job(jid, status="queued", step="Menunggu akun lain yang bebas", tried_profiles=list(tried))
                 else:
-                    self.store.update_job(jid, status="failed", finished=time.time(), step="Tidak ada akun",
-                                          error="Semua akun Flow habis kredit / nonaktif.")
-                    self.store.log("Semua akun Flow habis kredit / nonaktif.", "error", jid)
+                    last = (self.store.get_job(jid) or {}).get("error")
+                    msg = f"{last} Tidak ada akun lain yang bisa dipakai." if last else "Semua akun Flow habis kredit / nonaktif."
+                    self.store.update_job(jid, status="failed", finished=time.time(), step="Tidak ada akun", error=msg)
+                    lic.report(cfg, self.store, jid, status="gagal", account=prof["name"])
+                    self.store.log(msg, "error", jid)
                 return
             current = nxt["id"]
 
@@ -503,6 +505,20 @@ class Worker:
             S.update_profile(prof["id"], logged_in=False, last_checked=time.time())
             S.log(f"Akun '{prof['name']}' belum login → dilewati.", "warn", jid, prof["name"])
             return "switch"
+        except FlowRejected as e:
+            busy_tries = (S.get_job(jid) or {}).get("busy_tries", 0) + (e.kind == "busy")
+            if e.kind == "unusual" or (e.kind == "busy" and busy_tries <= 2):
+                # bukan salah prompt: pindah ke akun lain (akun yang dicurigai diistirahatkan dulu)
+                if e.kind == "unusual":
+                    S.update_profile(prof["id"], cooldown_until=time.time() + 30 * 60)
+                S.log(e.reason, "warn", jid, prof["name"])
+                S.update_job(jid, error=e.reason, busy_tries=busy_tries)
+                return "switch"
+            S.update_job(jid, status="failed", step="Ditolak Flow" if e.kind == "policy" else "Gagal",
+                         error=e.reason, finished=time.time())
+            lic.report(cfg, S, jid, status="gagal", account=prof["name"])
+            S.log(f"Gagal: {e.reason}", "error", jid, prof["name"])
+            return "failed"
         except Cancelled:
             S.update_job(jid, status="cancelled", step="Dibatalkan", finished=time.time())
             self.cancel_ids.discard(jid)

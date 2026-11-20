@@ -552,6 +552,8 @@ function accStatus(p, cost) {
   if (!p.enabled) out.push(["p-mute", "Nonaktif"]);
   else if (p.logged_in === false) out.push(["p-bad", "Belum login"]);
   else if (p.depleted) out.push(["p-bad", "Kredit habis"]);
+  else if ((p.cooldown_until || 0) * 1000 > Date.now())
+    out.push(["p-warn", `Istirahat sampai ${new Date(p.cooldown_until * 1000).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}`]);
   else if (p.credits == null) out.push(["p-warn", "Kredit belum dicek"]);
   else out.push(["p-ok", "Siap"]);
   return out.map(([c, t]) => `<span class="pill ${c}">${t}</span>`).join("");
@@ -770,7 +772,7 @@ function render(st) {
   const done = jobs.filter((j) => j.status === "done").length;
   const failed = jobs.filter((j) => j.status === "failed" || j.status === "cancelled").length;
   const active = jobs.filter((j) => j.status === "queued" || RUN.includes(j.status)).length;
-  const ready = st.profiles.filter((p) => p.enabled && !p.depleted && p.logged_in !== false && (p.credits == null || p.credits >= t.cost)).length;
+  const ready = st.profiles.filter((p) => p.enabled && !p.depleted && p.logged_in !== false && !((p.cooldown_until || 0) * 1000 > Date.now()) && (p.credits == null || p.credits >= t.cost)).length;
 
   $("#chipRunning").textContent = `${running}/${w.max_parallel}`;
   $("#liveDot").classList.toggle("on", running > 0);

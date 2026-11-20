@@ -518,7 +518,7 @@ def retry_job(jid: str):
     j = store.get_job(jid)
     if not j:
         raise HTTPException(404)
-    store.update_job(jid, status="queued", step="Menunggu antrean", error=None, steps_done=[], tried_profiles=[],
+    store.update_job(jid, status="queued", step="Menunggu antrean", error=None, steps_done=[], tried_profiles=[], busy_tries=0,
                      created=time.time(), finished=None, screenshot=None)
     return {"ok": True}
 
@@ -907,7 +907,7 @@ def cleanup_orphan_profiles():
 @app.post("/api/profiles/reset-depleted")
 def reset_depleted():
     for p in store.profiles:
-        store.update_profile(p["id"], depleted=False)
+        store.update_profile(p["id"], depleted=False, cooldown_until=0)
     return {"ok": True}
 
 

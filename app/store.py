@@ -241,12 +241,14 @@ class Store:
     def profile_dir(self, prof):
         return self.dir / "profiles" / prof["dir"]
 
-    def pick_profile(self, cost, exclude=()):
+    def pick_profile(self, cost, exclude=(), ignore_cooldown=False):
         """Profil aktif pertama (sesuai urutan) yang kreditnya cukup atau belum diketahui."""
         with self.lock:
             for p in self.profiles:
                 if not p["enabled"] or p["depleted"] or p.get("logged_in") is False or p["id"] in exclude:
                     continue
+                if not ignore_cooldown and (p.get("cooldown_until") or 0) > time.time():
+                    continue  # diistirahatkan sebentar (Flow mendeteksi aktivitas tidak biasa)
                 if p["credits"] is None or p["credits"] >= cost:
                     return p
             return None

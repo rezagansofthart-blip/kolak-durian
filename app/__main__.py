@@ -4,6 +4,7 @@ Kalau aplikasi sudah berjalan, cukup buka jendelanya lagi.
 Saat jendela aplikasi ditutup, server ikut berhenti (menunggu dulu kalau masih ada video yang diproses/antre).
 """
 import json
+import logging
 import socket
 import subprocess
 import sys
@@ -17,8 +18,29 @@ from app.paths import DATA_DIR, load_config
 # Saat dijalankan tanpa jendela hitam (pythonw / .exe), tulis output ke data/app.log
 if sys.stdout is None or sys.stderr is None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    _log = open(DATA_DIR / "app.log", "a", encoding="utf-8", buffering=1)
+    _logf = DATA_DIR / "app.log"
+    try:  # jaga app.log tetap kecil: simpan satu cadangan saja
+        if _logf.exists() and _logf.stat().st_size > 5 * 1024 * 1024:
+            _logf.replace(DATA_DIR / "app.log.1")
+    except OSError:
+        pass
+    _log = open(_logf, "a", encoding="utf-8", buffering=1)
     sys.stdout = sys.stderr = _log
+
+
+class _QuietDisconnect(logging.Filter):
+    """Windows: koneksi yang ditutup Chrome/browser memicu ConnectionResetError (WinError 10054)
+    di asyncio. Tidak berbahaya, hanya memenuhi log — dibuang."""
+
+    def filter(self, record):
+        exc = record.exc_info[1] if record.exc_info else None
+        if isinstance(exc, (ConnectionResetError, BrokenPipeError, ConnectionAbortedError)):
+            return False
+        msg = record.getMessage()
+        return "WinError 10054" not in msg and "_call_connection_lost" not in msg
+
+
+logging.getLogger("asyncio").addFilter(_QuietDisconnect())
 CFG = load_config()
 PORT = int(CFG.get("port", 8787))
 URL = f"http://127.0.0.1:{PORT}/"

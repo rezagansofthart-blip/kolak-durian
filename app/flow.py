@@ -13,6 +13,7 @@ Elemen penting (lihat config.json -> "flow_ui" untuk mengubahnya tanpa menyentuh
 - Hasil     : flow-video-tile (img.thumbnail) → tombol "Opsi lainnya" → "Download" → "720p Ukuran asli" / "1080p" / "4K"
 """
 import re
+from collections import Counter
 import time
 from urllib.parse import urlparse
 from datetime import datetime, timedelta
@@ -29,6 +30,51 @@ class Cancelled(Exception):
 
 class FlowError(Exception):
     pass
+
+
+class FlowRejected(FlowError):
+    """Flow menolak/gagal membuat video dan menampilkan alasannya di kartu.
+    kind: 'unusual' (aktivitas tidak biasa), 'busy' (server Flow penuh, kredit dikembalikan),
+    'policy' (prompt melanggar kebijakan), 'other'."""
+
+    def __init__(self, kind, reason):
+        self.kind, self.reason = kind, reason
+        super().__init__(reason)
+
+
+_ICON_WORDS = r"(?:warning|error|error_outline|info|refresh|close|more_vert|report|block|replay|redo)"
+
+
+def clean_fail_text(t):
+    """Rapikan teks kartu gagal: buang kata ikon Material (mis. 'warning') dan spasi berlebih."""
+    t = re.sub(r"\s+", " ", t or "").strip()
+    t = re.sub(rf"^(?:{_ICON_WORDS}\b\s*)+", "", t, flags=re.I)
+    t = re.sub(rf"\s(?:{_ICON_WORDS})$", "", t, flags=re.I)
+    return t.strip()
+
+
+def classify_fail(t):
+    low = (t or "").lower()
+    if "tidak biasa" in low or "unusual activity" in low:
+        return "unusual"
+    if any(k in low for k in ("banyak sekali permintaan", "high demand", "too many requests",
+                              "experiencing a high", "banyak permintaan", "sedang sibuk")):
+        return "busy"
+    if any(k in low for k in ("melanggar", "violate", "kebijakan", "polic", "tokoh berpengaruh", "prominent")):
+        return "policy"
+    return "other"
+
+
+def fail_message(kind, text):
+    if kind == "unusual":
+        return ("Flow mendeteksi aktivitas tidak biasa di akun ini, jadi permintaan ditolak. "
+                "Akun diistirahatkan 30 menit dan job dipindah ke akun lain.")
+    if kind == "busy":
+        return "Server Flow sedang penuh (kredit dikembalikan oleh Flow). Coba lagi nanti."
+    if kind == "policy":
+        return ("Prompt ditolak Flow karena dianggap melanggar kebijakan (mis. tokoh terkenal/berpengaruh). "
+                "Ubah prompt atau gambarnya lalu coba lagi.")
+    return f"Flow gagal membuat video: {text[:200]}" if text else "Flow gagal membuat video."
 
 
 class NotLoggedIn(FlowError):
@@ -836,25 +882,60 @@ class FlowRunner:
         if self.cost is not None and known_credits is not None and known_credits < self.cost:
             raise OutOfCredits()
         self.tiles_before = self._tile_count()
+        self.fails_before = self._fail_texts()
         self.click_css(self.ui["submit"], timeout=10000, what="tombol 'Mulai pembuatan'")
         time.sleep(2)
 
+    _FAIL_JS = """(css) => {
+        const out = [], seen = new Set();
+        const iconSel = 'mat-icon, .material-icons, .material-icons-outlined, .material-symbols-outlined, .material-symbols-rounded, .google-symbols';
+        for (const t of document.querySelectorAll(css)) {
+            const c = t.closest('flow-grid-tile-container') || t;
+            if (seen.has(c)) continue;
+            seen.add(c);
+            const parts = [];
+            const w = document.createTreeWalker(c, NodeFilter.SHOW_TEXT);
+            let n;
+            while ((n = w.nextNode())) {
+                const el = n.parentElement;
+                if (!el || el.closest(iconSel) || !el.getClientRects().length) continue;
+                if (/symbol|icon/i.test(getComputedStyle(el).fontFamily || '')) continue;
+                const s = n.textContent.trim();
+                if (s) parts.push(s);
+            }
+            out.push(parts.join(' '));
+        }
+        return out;
+    }"""
+
+    def _fail_texts(self):
+        """Teks kartu yang berisi pesan gagal (tanpa kata ikon)."""
+        fails = [t.lower() for t in self.ui["failed_texts"]]
+        try:
+            raw = self.p.evaluate(self._FAIL_JS, self.ui["tile"]) or []
+        except Exception:
+            return []
+        out = []
+        for t in raw:
+            t = clean_fail_text(t)
+            if t and (any(f in t.lower() for f in fails) or classify_fail(t) != "other"):
+                out.append(t)
+        return out
+
     def wait_for_video(self, timeout_sec):
         end = time.time() + timeout_sec
-        fails = [t.lower() for t in self.ui["failed_texts"]]
+        before = Counter(getattr(self, "fails_before", []))
         while time.time() < end:
             self.check()
             if self._tile_count() > self.tiles_before:
                 time.sleep(2)
                 return
-            # kartu gagal (biasanya muncul sebagai kartu dengan teks error)
-            txt = self.p.evaluate(
-                "(css) => [...document.querySelectorAll(css)].map(t=>t.closest('flow-grid-tile-container')||t).map(t=>t.innerText).join('\\n')",
-                self.ui["tile"],
-            ) or ""
-            low = txt.lower()
-            if any(f in low for f in fails):
-                raise FlowError(f"Flow gagal membuat video: {txt.strip()[:160]}")
+            # kartu gagal yang BARU muncul (kartu gagal lama di project ini diabaikan)
+            new = Counter(self._fail_texts()) - before
+            if new:
+                text = next(iter(new))
+                kind = classify_fail(text)
+                raise FlowRejected(kind, fail_message(kind, text))
             time.sleep(3)
         raise FlowError(f"Video tidak selesai dalam {timeout_sec} detik.")
 
