@@ -19,6 +19,10 @@ from .flow import Cancelled, FlowError, FlowRejected, FlowRunner, NotLoggedIn, O
 MAX_SLOTS = 6
 
 
+MAX_REJECTS = 4  # berapa kali satu video boleh ditolak Flow (aktivitas tidak biasa / server penuh) sebelum gagal
+REJECT_SKIP_SEC = 120  # akun yang menolak dilompati selama ini, lalu dipakai lagi
+
+
 class Worker:
     """Kumpulan beberapa 'slot'. Tiap slot = 1 Chrome = 1 akun Flow yang berjalan bersamaan."""
 
@@ -394,6 +398,13 @@ class Worker:
                 nxt = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles))
                 if nxt:
                     self.busy_profiles[nxt["id"]] = slot
+            if not nxt and (self.store.get_job(jid) or {}).get("busy_tries", 0) > 0 and \
+                    self.store.pick_profile(cost, ignore_cooldown=True):
+                # semua akun sudah dicoba tapi ditolak Flow: ulangi dari awal, termasuk akun yang gagal tadi
+                tried = set()
+                self.store.log("Mengulang di akun yang tadi ditolak Flow.", "info", jid)
+                self.store.update_job(jid, status="queued", step="Menunggu giliran ulang di akun tadi", tried_profiles=[])
+                return
             if not nxt:
                 if self.store.pick_profile(cost, exclude=tried, ignore_cooldown=True):
                     # akun lain ada tapi sedang dipakai: kembali ke antrean
@@ -506,13 +517,12 @@ class Worker:
             S.log(f"Akun '{prof['name']}' belum login → dilewati.", "warn", jid, prof["name"])
             return "switch"
         except FlowRejected as e:
-            busy_tries = (S.get_job(jid) or {}).get("busy_tries", 0) + (e.kind == "busy")
-            if e.kind == "unusual" or (e.kind == "busy" and busy_tries <= 2):
-                # bukan salah prompt: pindah ke akun lain (akun yang dicurigai diistirahatkan dulu)
-                if e.kind == "unusual":
-                    S.update_profile(prof["id"], cooldown_until=time.time() + 30 * 60)
-                S.log(e.reason, "warn", jid, prof["name"])
-                S.update_job(jid, error=e.reason, busy_tries=busy_tries)
+            tries = (S.get_job(jid) or {}).get("busy_tries", 0) + (e.kind in ("busy", "unusual"))
+            if e.kind in ("unusual", "busy") and tries <= MAX_REJECTS:
+                # bukan salah prompt: lompati akun ini sebentar, pakai akun lain, nanti diulang di akun ini
+                S.update_profile(prof["id"], cooldown_until=time.time() + REJECT_SKIP_SEC)
+                S.log(f"{e.reason} (percobaan {tries}/{MAX_REJECTS})", "warn", jid, prof["name"])
+                S.update_job(jid, error=e.reason, busy_tries=tries)
                 return "switch"
             S.update_job(jid, status="failed", step="Ditolak Flow" if e.kind == "policy" else "Gagal",
                          error=e.reason, finished=time.time())
