@@ -612,10 +612,10 @@ $("#accList").addEventListener("click", async (e) => {
     if (act === "up" || act === "down") { await post(`/api/profiles/${id}/move/${act}`); }
     if (act === "delete") {
       const ans = await confirmBox("Hapus akun?",
-        `Akun "${p.name}"${p.email ? ` (${p.email})` : ""} dihapus dari daftar Kolak Durian. Akun Google-nya sendiri tidak terhapus.`,
-        "Hapus", "Hapus juga data login di PC ini (folder profil Chrome). Untuk memakai akun ini lagi harus login ulang.");
+        `Akun "${p.name}"${p.email ? ` (${p.email})` : ""} dihapus dari daftar Kolak Durian, beserta data login-nya di PC ini. Untuk memakai akun ini lagi harus tambah akun & login ulang. Akun Google-nya sendiri tidak terhapus.`,
+        "Hapus");
       if (!ans) return;
-      const r = await api(`/api/profiles/${id}?purge=${ans.checked ? "true" : "false"}`, { method: "DELETE" });
+      const r = await api(`/api/profiles/${id}`, { method: "DELETE" });
       toast(r.message || "Akun dihapus.", r.purge_failed ? "err" : "ok");
     }
     refresh();

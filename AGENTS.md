@@ -114,6 +114,11 @@ Hal penting yang sering salah:
   dan `screenshots/` yang tidak dipakai job tersisa, cache Chrome tiap akun (daftar `PROFILE_CACHE_DIRS`), dan
   folder profil akun yang sudah dihapus. **Jangan pernah** menambahkan `Network`, `Login Data`, `Local Storage`,
   `IndexedDB`, atau `Service Worker/Database` ke daftar itu: di sanalah login Google akun tersimpan.
+- **Hapus akun selalu menghapus folder profilnya** (`delete_profile` → `_delete_profile_folder`). Kalau Chrome masih
+  mengunci file, nama foldernya dicatat di `meta.json` (`pending_profile_delete`) dan dihapus oleh
+  `cleanup_orphan_profiles()`, yang juga berjalan saat aplikasi dibuka dan saat "Bersihkan". Folder profil yang
+  tidak punya akun (lebih dari 10 menit) dianggap sisa. Jangan kembalikan opsi "simpan data login": itu yang dulu
+  membuat folder sisa menumpuk.
 - **Teks Google Flow berbeda per bahasa akun** (Indonesia/Inggris). Semua selektor dan teks tombol ada di
   `DEFAULT_UI` (`flow.py`) dan bisa berupa daftar alternatif. Selalu dukung keduanya. Contoh teks reset
   kredit yang sudah dicek langsung di Flow:

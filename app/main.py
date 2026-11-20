@@ -64,6 +64,17 @@ worker = Worker(store, get_cfg)
 worker.start()
 
 
+def _startup_cleanup():
+    time.sleep(8)
+    try:
+        cleanup_orphan_profiles()
+    except Exception as e:
+        store.log(f"Pembersihan folder profil sisa gagal: {e}", "warn")
+
+
+threading.Thread(target=_startup_cleanup, daemon=True).start()
+
+
 def _license_loop():
     while True:
         try:
@@ -578,24 +589,19 @@ def clean_storage():
                 if f.is_file() and f.name not in keep:
                     stats["freed"] += _remove(f)
     # cache akun: lewati akun yang Chrome-nya sedang dipakai (file cache-nya terkunci)
-    profiles_dir = DATA / "profiles"
-    known = {p["id"] for p in store.profiles}
     in_use = {j.get("profile_id") for j in active if j.get("profile_id")}
-    in_use |= {pid for pid in known if login_running(pid)}
+    in_use |= {p["id"] for p in store.profiles if login_running(p["id"])}
     for p in store.profiles:
         if p["id"] in in_use:
             stats["skipped_profiles"] += 1
             continue
-        base = profiles_dir / f"profile_{p['id']}"
+        base = store.profile_dir(p)
         for rel in PROFILE_CACHE_DIRS:
             stats["freed"] += _remove(base / rel)
-    # folder profil sisa akun yang sudah dihapus (tidak ada di daftar akun, tidak diubah 10 menit terakhir)
-    if profiles_dir.is_dir():
-        for d in profiles_dir.iterdir():
-            pid = d.name[len("profile_"):] if d.name.startswith("profile_") else None
-            if d.is_dir() and pid and pid not in known and time.time() - d.stat().st_mtime > 600:
-                stats["freed"] += _remove(d)
-                stats["orphans"] += 1
+    # folder profil sisa akun yang sudah dihapus
+    n, freed = cleanup_orphan_profiles()
+    stats["orphans"] += n
+    stats["freed"] += freed
     store.log(f"Bersihkan: {stats['freed'] / 1048576:.0f} MB dilepas.")
     return stats
 
@@ -814,42 +820,88 @@ def move_profile(pid: str, direction: str):
 
 
 @app.delete("/api/profiles/{pid}")
-def delete_profile(pid: str, purge: bool = False):
+def delete_profile(pid: str, purge: bool = True):
+    """Hapus akun beserta folder profil Chrome-nya (data login di PC ini), supaya tidak ada folder sisa.
+    `purge` dipertahankan hanya untuk kompatibilitas; folder selalu dihapus."""
     prof = store.get_profile(pid)
     if not prof:
         raise HTTPException(404)
     if pid in worker.busy_profiles:
         raise HTTPException(400, "Akun sedang dipakai. Tunggu sampai selesai.")
     chrome.close_login(pid)
+    folder = store.profile_dir(prof)
     with store.lock:
         store.profiles = [p for p in store.profiles if p["id"] != pid]
         store.save()
-    if not purge:
-        store.log(f"Akun '{prof['name']}' dihapus dari aplikasi (folder profil tetap disimpan).")
-        return {"ok": True, "message": f"Akun '{prof['name']}' dihapus. Data login tetap disimpan."}
-    # hapus juga data login: folder profil Chrome akun ini
-    import shutil
-
-    folder = store.profile_dir(prof)
-    root = (DATA / "profiles").resolve()
-    if not prof.get("dir") or folder.resolve().parent != root:
-        raise HTTPException(400, "Folder profil tidak valid.")
-    err = None
-    for _ in range(10):  # Chrome butuh beberapa detik untuk melepas file-nya
-        try:
-            if folder.exists():
-                shutil.rmtree(folder)
-            err = None
-            break
-        except OSError as e:
-            err = e
-            time.sleep(1)
-    if err:
-        store.log(f"Akun '{prof['name']}' dihapus, tapi data login gagal dihapus: {err}", "warn")
-        return {"ok": True, "purge_failed": True,
-                "message": f"Akun dihapus, tapi data login belum bisa dihapus (Chrome masih memakainya). Folder: {folder}"}
+    if not _delete_profile_folder(folder):
+        _queue_profile_folder(folder)   # dicoba lagi saat "Bersihkan" & saat aplikasi dibuka
+        store.log(f"Akun '{prof['name']}' dihapus; folder profilnya dihapus nanti (masih dipakai Chrome).", "warn")
+        return {"ok": True, "message": f"Akun '{prof['name']}' dihapus. Data login-nya akan dihapus otomatis sebentar lagi."}
     store.log(f"Akun '{prof['name']}' dan data login-nya dihapus.")
     return {"ok": True, "message": f"Akun '{prof['name']}' dan data login-nya dihapus."}
+
+
+def _profile_folder_ok(folder):
+    """Pengaman: hanya folder langsung di bawah data/profiles yang boleh dihapus."""
+    try:
+        return Path(folder).resolve().parent == (DATA / "profiles").resolve() and Path(folder).name.startswith("profile_")
+    except Exception:
+        return False
+
+
+def _delete_profile_folder(folder, tries=8):
+    """Tutup Chrome yang memakai profil ini, lalu hapus foldernya. True kalau folder sudah tidak ada."""
+    folder = Path(folder)
+    if not folder.exists():
+        return True
+    if not _profile_folder_ok(folder):
+        return False
+    from .chrome import kill_profile_chromes
+
+    kill_profile_chromes(folder)
+    for _ in range(tries):  # Chrome butuh beberapa detik untuk melepas file-nya
+        shutil.rmtree(folder, ignore_errors=True)
+        if not folder.exists():
+            return True
+        time.sleep(1)
+    return False
+
+
+def _queue_profile_folder(folder):
+    pending = set(store.meta.get("pending_profile_delete") or [])
+    pending.add(Path(folder).name)
+    store.meta["pending_profile_delete"] = sorted(pending)
+    store.save_meta()
+
+
+def cleanup_orphan_profiles():
+    """Hapus folder profil yang tidak punya akun lagi: yang tertunda dihapus, dan sisa akun lama.
+    Folder yang baru dibuat (<10 menit) dilewati supaya tidak bentrok dengan akun yang sedang ditambahkan.
+    Mengembalikan (jumlah folder, byte dilepas)."""
+    root = DATA / "profiles"
+    if not root.is_dir():
+        return 0, 0
+    known = {p.get("dir") for p in store.profiles}
+    pending = set(store.meta.get("pending_profile_delete") or [])
+    n = freed = 0
+    left = []
+    for d in root.iterdir():
+        if not d.is_dir() or not d.name.startswith("profile_") or d.name in known:
+            continue
+        if d.name not in pending and time.time() - d.stat().st_mtime < 600:
+            continue
+        size = _dir_size(d)
+        if _delete_profile_folder(d, tries=3):
+            n += 1
+            freed += size
+        else:
+            left.append(d.name)
+    if pending or left:
+        store.meta["pending_profile_delete"] = sorted(set(left))
+        store.save_meta()
+    if n:
+        store.log(f"{n} folder profil sisa akun yang sudah dihapus dibersihkan.")
+    return n, freed
 
 
 @app.post("/api/profiles/reset-depleted")
