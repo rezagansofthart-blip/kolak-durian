@@ -893,6 +893,7 @@ class FlowRunner:
             const c = t.closest('flow-grid-tile-container') || t;
             if (seen.has(c)) continue;
             seen.add(c);
+            if (c.querySelector('img[src], video[src]')) continue;  // kartu video yang berhasil
             const parts = [];
             const w = document.createTreeWalker(c, NodeFilter.SHOW_TEXT);
             let n;
