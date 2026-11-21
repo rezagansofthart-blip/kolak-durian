@@ -1,17 +1,16 @@
 """Worker antrean: memproses job satu per satu dan memutar profil Chrome saat kredit habis."""
 import queue
 import random
-import shutil
 import threading
 import time
 import traceback
+import uuid
 from urllib.parse import urlparse
 from datetime import datetime, timedelta
-from pathlib import Path
 
 from . import chrome
 from .merge import downscale_video, trim_video
-from .store import safe_name
+from .store import RUNNING_STATES, safe_name
 from . import license as lic
 from .flow import Cancelled, FlowError, FlowRejected, FlowRunner, NotLoggedIn, OutOfCredits
 
@@ -22,17 +21,38 @@ MAX_SLOTS = 6
 MAX_REJECTS = 4  # ulangi otomatis di akun yang sama sebanyak ini kalau Flow menolak, baru pindah ke akun lain
 
 
+def can_redownload(job):
+    """Job lama dianggap siap bila sudah mencapai langkah unduh."""
+    ready = job.get("flow_video_ready", "download" in (job.get("steps_done") or []))
+    return job["status"] == "failed" and bool(job.get("profile_id") and ready and not job.get("demo"))
+
+
+def _video_path(directory, job):
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    return directory / "videos" / f"KolakDurian_{stamp}_{safe_name(job['prompt'])}_{uuid.uuid4().hex}.mp4"
+
+
+def _remove_unpublished_video(output):
+    if output is not None:
+        try:
+            output.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 class Worker:
     """Kumpulan beberapa 'slot'. Tiap slot = 1 Chrome = 1 akun Flow yang berjalan bersamaan."""
 
     def __init__(self, store, get_cfg):
         self.store = store
         self.get_cfg = get_cfg
-        self.tasks = queue.Queue()  # tugas profil: cek kredit
+        self.tasks = queue.Queue()  # cek kredit dan unduh ulang
         self.cancel_ids = set()
         self.claim_lock = threading.Lock()
+        self.pause_dispatch = threading.Event()
         self.busy_profiles = {}  # id profil -> nomor slot
         self.running = {}  # nomor slot -> id job / tugas
+        self.pending_redownloads = {}  # id job -> penanda permintaan yang belum diambil slot
         self.watch_logins = {}  # profil yang sedang login -> dicek otomatis saat jendela ditutup
         self.auto_checking = set()
         self.pending_checks = set()
@@ -48,10 +68,15 @@ class Worker:
 
     @property
     def current_job(self):
-        return next((v for v in self.running.values() if v and not v.startswith("task:")), None)
+        return next(iter(self.running_jobs()), None)
 
     def running_jobs(self):
-        return [v for v in self.running.values() if v and not v.startswith("task:")]
+        with self.store.lock:
+            return [v for v in self.running.values() if not v.startswith("task:")]
+
+    def job_active(self, jid):
+        with self.store.lock:
+            return jid in self.running.values()
 
     def max_parallel(self):
         return max(1, min(MAX_SLOTS, int(self.get_cfg().get("max_parallel", 3))))
@@ -91,21 +116,54 @@ class Worker:
             self.store.save_meta()
 
     def cancel(self, jid):
-        self.cancel_ids.add(jid)
+        with self.store.lock:
+            job = self.store.get_job(jid)
+            if not job:
+                return
+            if job["status"] == "queued" or self.pending_redownloads.pop(jid, None) is not None:
+                self._finish_cancelled(jid)
+            elif job["status"] in RUNNING_STATES and self.job_active(jid):
+                self.cancel_ids.add(jid)
+                if job["step"] != "Membatalkan…":
+                    self.store.update_job(jid, step="Membatalkan…")
+
+    def _is_cancelled(self, jid):
+        with self.store.lock:
+            return jid in self.cancel_ids
+
+    def _finish_cancelled(self, jid):
+        self.store.update_job(jid, status="cancelled", step="Dibatalkan", error=None, finished=time.time())
+
+    def _finish_job(self, jid, **fields):
+        """Simpan hasil atau pembatalan sebagai satu perubahan status."""
+        with self.store.lock:
+            if self._is_cancelled(jid):
+                self._finish_cancelled(jid)
+                return False
+            return self.store.update_job(jid, **fields) is not None
 
     def queue_credit_check(self, pid):
-        if pid in self.pending_checks:
-            return  # sudah ada di antrean / sedang dicek
-        self.pending_checks.add(pid)
-        self.tasks.put(("check", pid))
+        with self.store.lock:
+            if pid in self.pending_checks:
+                return  # sudah ada di antrean / sedang dicek
+            self.pending_checks.add(pid)
+            self.tasks.put(("check", pid))
 
     def queue_redownload(self, jid, pid):
         """Antrekan 'Unduh ulang': ambil video yang sudah jadi di Flow tanpa generate (tanpa kredit)."""
-        self.store.update_job(jid, status="downloading", step="Menunggu akun untuk unduh ulang", error=None)
-        self.tasks.put(("redownload", pid, jid))
+        with self.store.lock:
+            if jid in self.pending_redownloads or not self.store.get_job(jid):
+                return False
+            ticket = object()
+            self.store.update_job(jid, status="downloading", step="Menunggu akun untuk unduh ulang", error=None,
+                                  finished=None)
+            self.pending_redownloads[jid] = ticket
+            self.tasks.put(("redownload", pid, jid, ticket))
+            return True
 
     def busy(self):
-        return any(self.running.values())
+        with self.store.lock:
+            return bool(self.running or self.auto_checking)
 
     def port_for(self, slot):
         return int(self.get_cfg().get("cdp_port", 9333)) + slot
@@ -163,47 +221,56 @@ class Worker:
 
     def _claim(self, slot):
         """Ambil 1 tugas/job + kunci akunnya secara atomik supaya 2 slot tidak memakai akun yang sama."""
-        with self.claim_lock:
-            # 1) cek kredit
+        with self.claim_lock, self.store.lock:
+            if self.pause_dispatch.is_set():
+                return None
+            # 1) cek kredit atau unduh ulang
             try:
-                item = self.tasks.get_nowait()  # ("check", pid) atau ("redownload", pid, jid)
-                pid = item[1]
-                if pid in self.busy_profiles:
-                    self.tasks.put(item)  # akun sedang dipakai, coba lagi nanti
-                else:
-                    self.busy_profiles[pid] = slot
-                    return ("task", pid, item)
+                item = self.tasks.get_nowait()
             except queue.Empty:
-                pass
+                item = None
+            if item is not None:
+                kind, pid, *details = item
+                jid = f"task:{pid}"
+                if kind == "redownload":
+                    jid, ticket = details
+                    if self.pending_redownloads.get(jid) is not ticket:
+                        item = None  # sudah dibatalkan saat menunggu
+                if item is not None:
+                    if pid in self.busy_profiles:
+                        self.tasks.put(item)
+                    else:
+                        self.pending_redownloads.pop(jid, None)
+                        self.busy_profiles[pid] = slot
+                        self.running[slot] = jid
+                        return ("task", pid, item)
             # 2) job video
-            with self.store.lock:
-                queued = sorted((j for j in self.store.jobs if j["status"] == "queued"), key=lambda j: j["created"])
-                for job in queued:
-                    if job["id"] in self.cancel_ids:
-                        continue
-                    cost = self.cost_for(job["model"], job.get("duration"), job.get("quality"))
-                    tried = set(job.get("tried_profiles") or [])
-                    free = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles))
-                    if free:
-                        self.busy_profiles[free["id"]] = slot
-                        job["status"] = "opening"
-                        job["step"] = f"Menyiapkan ({free['name']})"
-                        self.store.save()
-                        return ("job", free["id"], job)
-                    if not self.store.pick_profile(cost, exclude=tried):
-                        # Tidak ada akun sama sekali (bukan sekadar sedang sibuk)
-                        job["status"] = "failed"
-                        job["step"] = "Tidak ada akun"
-                        job["finished"] = time.time()
-                        job["error"] = "Tidak ada akun Flow aktif yang kreditnya cukup. Tambah akun atau isi ulang kredit."
-                        self.store.save()
-                        self.store.log("Semua akun Flow habis kredit / nonaktif.", "error", job["id"])
-                    # kalau akun hanya sedang sibuk: biarkan job menunggu
+            queued = sorted((j for j in self.store.jobs if j["status"] == "queued"), key=lambda j: j["created"])
+            for job in queued:
+                jid = job["id"]
+                if self.job_active(jid):
+                    continue
+                cost = self.cost_for(job["model"], job.get("duration"), job.get("quality"))
+                tried = set(job.get("tried_profiles") or [])
+                free = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles))
+                if free:
+                    self.busy_profiles[free["id"]] = slot
+                    self.running[slot] = jid
+                    self.store.update_job(jid, status="opening", step=f"Menyiapkan ({free['name']})")
+                    return ("job", free["id"], job)
+                if not self.store.pick_profile(cost, exclude=tried):
+                    # Tidak ada akun sama sekali (bukan sekadar sedang sibuk)
+                    self.store.update_job(jid, status="failed", step="Tidak ada akun", finished=time.time(),
+                                          error="Tidak ada akun Flow aktif yang kreditnya cukup. Tambah akun atau isi ulang kredit.")
+                    self.store.log("Tidak ada akun Flow aktif dengan kredit cukup untuk video ini.", "error", jid)
                     break
+                # Jika akun job ini masih sibuk, slot tetap bisa mengerjakan job berikutnya.
         return None
 
     def _release_slot(self, slot):
-        with self.claim_lock:
+        with self.claim_lock, self.store.lock:
+            jid = self.running.pop(slot, None)
+            self.cancel_ids.discard(jid)
             for k, v in list(self.busy_profiles.items()):
                 if v == slot:
                     self.busy_profiles.pop(k, None)
@@ -221,25 +288,28 @@ class Worker:
                     continue
                 kind, pid, job = claimed
                 if kind == "task" and job[0] == "redownload":
-                    self.running[slot] = job[2]
                     self._redownload(job[2], pid, slot)
                 elif kind == "task":
-                    self.running[slot] = f"task:{pid}"
                     try:
                         self._check_profile(pid, slot)
                     finally:
-                        self.pending_checks.discard(pid)
-                        p = self.store.get_profile(pid)
-                        if p and p.get("status") == "checking":
-                            self.store.update_profile(pid, status="idle")
+                        with self.store.lock:
+                            self.pending_checks.discard(pid)
+                            p = self.store.get_profile(pid)
+                            if p and p.get("status") == "checking":
+                                self.store.update_profile(pid, status="idle")
                 else:
-                    self.running[slot] = job["id"]
                     self._process(job, pid, slot)
             except Exception as e:  # jangan biarkan slot mati
+                with self.store.lock:
+                    jid = self.running.get(slot)
+                    if jid and not jid.startswith("task:"):
+                        job = self.store.get_job(jid)
+                        if job and job["status"] in RUNNING_STATES:
+                            self._finish_job(jid, status="failed", step="Gagal", error=str(e), finished=time.time())
                 self.store.log(f"Kesalahan worker: {e}", "error")
                 traceback.print_exc()
             finally:
-                self.running[slot] = None
                 self._release_slot(slot)
 
     def _watch_login_windows(self):
@@ -256,7 +326,7 @@ class Worker:
 
     def _maybe_auto_login(self, pid):
         """Kalau tab login sudah berada di Flow, cek (di thread terpisah) apakah sudah masuk."""
-        if pid in self.auto_checking:
+        if self.pause_dispatch.is_set() or pid in self.auto_checking:
             return
         last = self.auto_last.get(pid, 0)
         if time.time() - last < 4:
@@ -266,8 +336,11 @@ class Worker:
         urls = chrome.login_page_urls(pid)
         if not any(any(h in u for h in flow_hosts) for u in urls):
             return
-        self.auto_checking.add(pid)
-        threading.Thread(target=self._auto_login_check, args=(pid,), daemon=True).start()
+        with self.store.lock:
+            if self.pause_dispatch.is_set():
+                return
+            self.auto_checking.add(pid)
+            threading.Thread(target=self._auto_login_check, args=(pid,), daemon=True).start()
 
     def _auto_login_check(self, pid):
         pw = None
@@ -315,7 +388,8 @@ class Worker:
                     pw.stop()
                 except Exception:
                     pass
-            self.auto_checking.discard(pid)
+            with self.store.lock:
+                self.auto_checking.discard(pid)
 
     # ------------------------------------------------------------ cek kredit
     def _check_profile(self, pid, slot=0):
@@ -380,14 +454,18 @@ class Worker:
         current = pid
         rejects_here = {}
         while True:
-            if jid in self.cancel_ids:
-                self.store.update_job(jid, status="cancelled", step="Dibatalkan", finished=time.time())
-                self.cancel_ids.discard(jid)
+            if self._is_cancelled(jid):
+                self._finish_cancelled(jid)
                 return
             prof = self.store.get_profile(current)
+            if not prof:
+                self._finish_job(jid, status="failed", step="Tidak ada akun",
+                                 error="Akun Flow untuk job ini sudah dihapus.", finished=time.time())
+                return
             tried.add(current)
             self.store.update_job(jid, profile_id=prof["id"], profile_name=prof["name"], tried_profiles=list(tried),
-                                  started=time.time(), error=None, steps_done=[], slot=slot + 1)
+                                  started=time.time(), error=None, steps_done=[], slot=slot + 1,
+                                  project_url=None, flow_video_ready=False)
             result = self._run_on_profile(job, prof, cfg, cost, slot)
             if result == "retry":
                 rejects = rejects_here.get(current, 0) + 1
@@ -412,32 +490,36 @@ class Worker:
             if not nxt:
                 if self.store.pick_profile(cost, exclude=tried):
                     # akun lain ada tapi sedang dipakai: kembali ke antrean
-                    self.store.update_job(jid, status="queued", step="Menunggu akun lain yang bebas", tried_profiles=list(tried))
+                    self._finish_job(jid, status="queued", step="Menunggu akun lain yang bebas", tried_profiles=list(tried))
                 else:
                     last = (self.store.get_job(jid) or {}).get("error")
-                    msg = f"{last} Tidak ada akun lain yang bisa dipakai." if last else "Semua akun Flow habis kredit / nonaktif."
-                    self.store.update_job(jid, status="failed", finished=time.time(), step="Tidak ada akun", error=msg)
-                    lic.report(cfg, self.store, jid, status="gagal", account=prof["name"])
-                    self.store.log(msg, "error", jid)
+                    msg = (f"{last} Tidak ada akun lain yang bisa dipakai." if last
+                           else "Tidak ada akun Flow aktif dengan kredit cukup untuk video ini.")
+                    if self._finish_job(jid, status="failed", finished=time.time(), step="Tidak ada akun", error=msg):
+                        lic.report(cfg, self.store, jid, status="gagal", account=prof["name"])
+                        self.store.log(msg, "error", jid)
                 return
             current = nxt["id"]
 
     def _run_on_profile(self, job, prof, cfg, cost, slot):
         jid = job["id"]
         S = self.store
-        cancelled = lambda: jid in self.cancel_ids
         if cfg.get("demo_mode"):
             return self._demo(job, prof, cost)
         if chrome.login_running(prof["id"]):
             chrome.close_login(prof["id"])
             time.sleep(1)
         sess = None
+        output = None
+        published = False
+        before = None
         keep_open = False
         try:
             S.mark_step(jid, "open", f"Membuka Chrome ({prof['name']})", "opening")
             S.log(f"Membuka Chrome profil '{prof['name']}'", job_id=jid, profile=prof["name"])
             sess = chrome.ChromeSession(cfg, S.profile_dir(prof), S.log, self.port_for(slot))
-            r = FlowRunner(sess.page, cfg, lambda m, lvl="info": S.log(m, lvl, jid, prof["name"]), cancelled)
+            r = FlowRunner(sess.page, cfg, lambda m, lvl="info": S.log(m, lvl, jid, prof["name"]),
+                           lambda: self._is_cancelled(jid))
             r.open_flow()
 
             S.mark_step(jid, "credits_before", "Cek kredit awal", "preparing")
@@ -472,14 +554,16 @@ class Worker:
             S.mark_step(jid, "generate", "Flow sedang membuat video…", "generating")
             r.submit(known_credits=before)
             r.wait_for_video(cfg.get("generation_timeout_sec", 900))
+            S.update_job(jid, flow_video_ready=True)
 
             S.mark_step(jid, "download", f"Mengunduh video ({'360p' if job.get('quality') == '360p' else job['resolution']})", "downloading")
-            fname = f"KolakDurian_{time.strftime('%Y%m%d_%H%M%S')}_{safe_name(job['prompt'])}.mp4"
-            got = r.download(S.dir / "videos" / fname, job["resolution"], job.get("quality", "720p"))
+            output = _video_path(S.dir, job)
+            got = r.download(output, job["resolution"], job.get("quality", "720p"))
+            r.check()
             if job["resolution"].lower() == "360p" and got != "360p":
                 # user pilih unduhan 360p untuk video 720p → kecilkan agar file ringan
                 try:
-                    downscale_video(S.dir / "videos" / fname, 360, cfg)
+                    downscale_video(output, 360, cfg)
                     got = "360p"
                     S.log("Video dikecilkan ke 360p sesuai pilihan unduhan.", job_id=jid)
                 except Exception as e:
@@ -487,11 +571,12 @@ class Worker:
             if r.duration_used and want < r.duration_used:
                 # Flow membuat video lebih panjang (min. 3 dtk / pilihan model) → potong sesuai permintaan
                 try:
-                    trim_video(S.dir / "videos" / fname, want, cfg)
+                    trim_video(output, want, cfg)
                     S.log(f"Video dipotong jadi {want} dtk (Flow membuat {r.duration_used} dtk).", job_id=jid)
                 except Exception as e:
                     S.log(f"Video tidak bisa dipotong ke {want} dtk: {e}", "warn", jid)
 
+            r.check()
             S.mark_step(jid, "credits_after", "Cek sisa kredit", "checking")
             after, reset = r.read_account()
             real_cost = r.cost or cost
@@ -505,16 +590,20 @@ class Worker:
             if pf.get("credits") is not None:
                 pf["depleted"] = pf["credits"] < self.min_cost()
             S.update_profile(prof["id"], **pf)
-            S.update_job(jid, status="done", step="Selesai", video_file=fname, finished=time.time(),
-                         credits_after=pf.get("credits"), resolution_got=got, cost=real_cost)
-            S.mark_step(jid, "done", "Selesai")
+            published = self._finish_job(jid, status="done", step="Selesai", video_file=output.name, finished=time.time(),
+                                         credits_after=pf.get("credits"), resolution_got=got, cost=real_cost,
+                                         steps_done=[*job["steps_done"], "done"])
+            if not published:
+                return "cancelled"
             lic.report(cfg, S, jid, status="selesai", account=prof["name"])
             S.log(f"Video selesai ({got}). Sisa kredit '{prof['name']}': {pf.get('credits')}", "success", jid, prof["name"])
             if pf.get("depleted"):
                 S.log(f"Kredit '{prof['name']}' habis → akun ini dilewati sampai reset.", "warn", jid, prof["name"])
             return "ok"
         except OutOfCredits:
-            S.update_profile(prof["id"], depleted=True, credits=0, last_checked=time.time())
+            # Flow bisa menolak job mahal walau saldo masih cukup untuk job lain.
+            if before is not None:
+                S.update_profile(prof["id"], credits=before, depleted=before < self.min_cost())
             return "switch"
         except NotLoggedIn:
             S.update_profile(prof["id"], logged_in=False, last_checked=time.time())
@@ -526,14 +615,14 @@ class Worker:
                 S.update_job(jid, error=e.reason)
                 S.log(e.reason, "warn", jid, prof["name"])
                 return "retry"
-            S.update_job(jid, status="failed", step="Ditolak Flow" if e.kind == "policy" else "Gagal",
-                         error=e.reason, finished=time.time())
-            lic.report(cfg, S, jid, status="gagal", account=prof["name"])
-            S.log(f"Gagal: {e.reason}", "error", jid, prof["name"])
-            return "failed"
+            if self._finish_job(jid, status="failed", step="Ditolak Flow" if e.kind == "policy" else "Gagal",
+                                error=e.reason, finished=time.time()):
+                lic.report(cfg, S, jid, status="gagal", account=prof["name"])
+                S.log(f"Gagal: {e.reason}", "error", jid, prof["name"])
+                return "failed"
+            return "cancelled"
         except Cancelled:
-            S.update_job(jid, status="cancelled", step="Dibatalkan", finished=time.time())
-            self.cancel_ids.discard(jid)
+            self._finish_cancelled(jid)
             S.log("Job dibatalkan.", "warn", jid)
             return "cancelled"
         except Exception as e:
@@ -544,12 +633,15 @@ class Worker:
                     sess.page.screenshot(path=str(S.dir / "screenshots" / shot))
                 except Exception:
                     shot = None
-            S.update_job(jid, status="failed", step="Gagal", error=str(e), finished=time.time(), screenshot=shot)
+            if not self._finish_job(jid, status="failed", step="Gagal", error=str(e), finished=time.time(), screenshot=shot):
+                return "cancelled"
             lic.report(cfg, S, jid, status="gagal", account=prof["name"])
             S.log(f"Gagal: {e}", "error", jid, prof["name"])
             keep_open = bool(cfg.get("keep_open_on_error")) and not cfg.get("headless", True)
             return "failed"
         finally:
+            if not published:
+                _remove_unpublished_video(output)
             if sess:
                 if keep_open:
                     sess.detach()
@@ -562,34 +654,46 @@ class Worker:
         """Buka project job di Flow lalu unduh video-nya lagi. Tidak generate → tidak memakai kredit."""
         S = self.store
         job, prof, cfg = S.get_job(jid), S.get_profile(pid), self.get_cfg()
-        if not job or not prof:
+        if not job:
+            return
+        if not prof:
+            self._finish_job(jid, status="failed", step="Gagal", error="Akun yang membuat video ini sudah dihapus.",
+                             finished=time.time())
+            return
+        if self._is_cancelled(jid):
+            self._finish_cancelled(jid)
             return
         if chrome.login_running(pid):
             chrome.close_login(pid)
             time.sleep(1)
         sess = None
+        output = None
+        published = False
         try:
             S.update_job(jid, status="downloading", step=f"Unduh ulang dari Flow ({prof['name']})")
             S.log(f"Unduh ulang dari Flow '{prof['name']}' (tanpa generate).", job_id=jid, profile=prof["name"])
             sess = chrome.ChromeSession(cfg, S.profile_dir(prof), S.log, self.port_for(slot))
-            r = FlowRunner(sess.page, cfg, lambda m, lvl="info": S.log(m, lvl, jid, prof["name"]), lambda: False)
+            r = FlowRunner(sess.page, cfg, lambda m, lvl="info": S.log(m, lvl, jid, prof["name"]),
+                           lambda: self._is_cancelled(jid))
             r.open_flow()
             url = job.get("project_url")
             if not url or "/project/" not in url:
                 # job lama: cari project dari waktu mulai; lewati project milik job lain di akun ini
-                used = {urlparse(j["project_url"]).path for j in S.jobs
-                        if j.get("project_url") and j.get("profile_id") == pid and j["id"] != jid}
+                with S.lock:
+                    used = {urlparse(j["project_url"]).path for j in S.jobs
+                            if j.get("project_url") and j.get("profile_id") == pid and j["id"] != jid}
                 url = r.find_project(job.get("started") or job["created"], exclude=used)
                 if not url:
                     raise FlowError("Project video ini tidak ditemukan di daftar project Flow akun ini.")
                 S.update_job(jid, project_url=url)
             r.open_project(url)
-            fname = f"KolakDurian_{time.strftime('%Y%m%d_%H%M%S')}_{safe_name(job['prompt'])}.mp4"
-            got = r.download(S.dir / "videos" / fname, job["resolution"], job.get("quality", "720p"))
+            output = _video_path(S.dir, job)
+            got = r.download(output, job["resolution"], job.get("quality", "720p"))
+            r.check()
             if job["resolution"].lower() == "360p" and got != "360p":
                 # user pilih unduhan 360p untuk video 720p → kecilkan agar file ringan
                 try:
-                    downscale_video(S.dir / "videos" / fname, 360, cfg)
+                    downscale_video(output, 360, cfg)
                     got = "360p"
                     S.log("Video dikecilkan ke 360p sesuai pilihan unduhan.", job_id=jid)
                 except Exception as e:
@@ -597,19 +701,23 @@ class Worker:
             want = int(job["duration"])
             if want < 3:
                 try:
-                    trim_video(S.dir / "videos" / fname, want, cfg)
+                    trim_video(output, want, cfg)
                 except Exception as e:
                     S.log(f"Video tidak bisa dipotong ke {want} dtk: {e}", "warn", jid)
-            S.update_job(jid, status="done", step="Selesai", video_file=fname, finished=time.time(), error=None,
-                         screenshot=None, resolution_got=got,
-                         cost=job.get("cost") or self.cost_for(job["model"], want, job.get("quality")))
-            S.mark_step(jid, "download", "Mengunduh video")
-            S.mark_step(jid, "done", "Selesai")
-            S.log(f"Unduh ulang berhasil ({got}).", "success", jid, prof["name"])
+            published = self._finish_job(jid, status="done", step="Selesai", video_file=output.name, finished=time.time(),
+                                         error=None, downloaded_path=None, screenshot=None, resolution_got=got,
+                                         steps_done=list(dict.fromkeys([*job["steps_done"], "download", "done"])),
+                                         cost=job.get("cost") or self.cost_for(job["model"], want, job.get("quality")))
+            if published:
+                S.log(f"Unduh ulang berhasil ({got}).", "success", jid, prof["name"])
+        except Cancelled:
+            self._finish_cancelled(jid)
         except Exception as e:
-            S.update_job(jid, status="failed", step="Gagal", error=f"Unduh ulang gagal: {e}", finished=time.time())
-            S.log(f"Unduh ulang gagal: {e}", "error", jid, prof["name"])
+            if self._finish_job(jid, status="failed", step="Gagal", error=f"Unduh ulang gagal: {e}", finished=time.time()):
+                S.log(f"Unduh ulang gagal: {e}", "error", jid, prof["name"])
         finally:
+            if not published:
+                _remove_unpublished_video(output)
             if sess:
                 sess.close()
 
@@ -630,21 +738,22 @@ class Worker:
         ]
         credits = prof["credits"] if prof["credits"] is not None else 1000
         if credits < cost:
-            S.update_profile(prof["id"], depleted=True, credits=credits)
+            S.update_profile(prof["id"], depleted=credits < self.min_cost(), credits=credits)
             return "switch"
         for key, label, status, dur in steps:
             if key == "upload" and not job.get("images"):
                 continue
-            if jid in self.cancel_ids:
-                S.update_job(jid, status="cancelled", step="Dibatalkan", finished=time.time())
-                self.cancel_ids.discard(jid)
+            if self._is_cancelled(jid):
+                self._finish_cancelled(jid)
                 return "cancelled"
             S.mark_step(jid, key, label, status)
             time.sleep(dur)
         credits -= cost
-        S.update_profile(prof["id"], credits=credits, depleted=credits < cost, last_checked=time.time(),
-                         videos_made=prof.get("videos_made", 0) + 1, logged_in=True)
-        S.update_job(jid, status="done", step="Selesai (demo)", finished=time.time(), demo=True, credits_after=credits)
-        S.mark_step(jid, "done", "Selesai (demo)")
+        with S.lock:
+            if not self._finish_job(jid, status="done", step="Selesai (demo)", finished=time.time(), demo=True,
+                                    credits_after=credits, steps_done=[*job["steps_done"], "done"]):
+                return "cancelled"
+            S.update_profile(prof["id"], credits=credits, depleted=credits < self.min_cost(), last_checked=time.time(),
+                             videos_made=prof.get("videos_made", 0) + 1, logged_in=True)
         S.log(f"[Demo] Video selesai. Sisa kredit '{prof['name']}': {credits}", "success", jid, prof["name"])
         return "ok"

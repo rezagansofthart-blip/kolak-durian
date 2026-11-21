@@ -7,8 +7,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BAD_NAMES = {"jobs.json", "profiles.json", "meta.json", "merges.json", "app.log", "Cookies", "Login Data", "Local State"}
-BAD_DIRS = {"profiles", "app_window", "videos", "uploads", "screenshots", ".venv"}
+BAD_NAMES = {"jobs.json", "profiles.json", "meta.json", "merges.json", "app.log", "Cookies", "Login Data", "Local State",
+             "ai-connections.bin", "ai-connections.tmp"}
+BAD_DIRS = {"profiles", "app_window", "ai_chrome", "videos", "uploads", "screenshots", ".venv"}
 BAD_EXT = {".mp4", ".log"}
 
 problems = []

@@ -7,6 +7,7 @@ import uuid
 from pathlib import Path
 
 RUNNING_STATES = {"opening", "preparing", "generating", "downloading", "checking"}
+MAX_PROJECT_SCENES = 100
 
 
 def now():
@@ -29,6 +30,17 @@ def safe_name(text, limit=40):
     return (first[:limit].rstrip(" .") or "video")
 
 
+def scene_order(job):
+    value = job.get("scene_order")
+    if value is None:
+        match = re.search(r"\d+", str(job.get("scene_id") or ""))
+        value = match.group() if match else None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 class Store:
     def __init__(self, data_dir: Path):
         self.dir = data_dir
@@ -49,7 +61,38 @@ class Store:
             if j.get("status") in RUNNING_STATES:
                 j["status"] = "failed"
                 j["error"] = "Terputus karena aplikasi ditutup saat proses berjalan."
+        self._backfill_scene_counts()
+        interrupted = False
+        for merge in self.merges:
+            if merge.get("status") == "running":
+                merge.update(status="failed", finished=now(),
+                             error="Penggabungan terputus karena aplikasi ditutup.")
+                interrupted = True
+        if interrupted:
+            self.save_merges()
         self.save()
+
+    def _backfill_scene_counts(self):
+        """Simpan jumlah scene dari riwayat lama sebelum kartunya bisa dihapus."""
+        imported, observed, merged = {}, {}, {}
+        for job in self.jobs:
+            project = job.get("project_id")
+            order = scene_order(job) if project else None
+            if order and 1 <= order <= MAX_PROJECT_SCENES:
+                observed[project] = max(observed.get(project, 0), order)
+            count = job.get("project_scene_count")
+            if project and isinstance(count, int) and 1 <= count <= MAX_PROJECT_SCENES:
+                imported[project] = max(imported.get(project, 0), count)
+        for merge in self.merges:
+            project, count = merge.get("project_id"), merge.get("scenes")
+            if project and isinstance(count, int) and 1 <= count <= MAX_PROJECT_SCENES:
+                merged[project] = max(merged.get(project, 0), count)
+        for job in self.jobs:
+            project = job.get("project_id")
+            if project and not job.get("project_scene_count"):
+                count = imported.get(project) or max(observed.get(project, 0), merged.get(project, 0))
+                if count:
+                    job["project_scene_count"] = count
 
     # ---------- file ----------
     def _load(self, name, default):
@@ -112,6 +155,11 @@ class Store:
                 m.update(fields)
                 self.save_merges()
             return m
+
+    def running_merge_uses(self, jid):
+        with self.lock:
+            return any(m.get("status") == "running" and
+                       any(row[0] == jid for row in (m.get("inputs") or [])) for m in self.merges)
 
     # ---------- log ----------
     def log(self, msg, level="info", job_id=None, profile=None):
@@ -197,7 +245,11 @@ class Store:
             # Hapus salinan internal saja; video yang sudah diunduh ke Downloads tetap aman.
             if j.get("video_file"):
                 f = self.dir / "videos" / Path(j["video_file"]).name
-                if f.is_file():
+                # Data versi lama bisa punya dua kartu yang menunjuk file yang sama.
+                shared = any(other["id"] != jid and other.get("video_file") and
+                             (self.dir / "videos" / Path(other["video_file"]).name) == f
+                             for other in self.jobs)
+                if f.is_file() and not shared:
                     try:
                         f.unlink()
                     except Exception:

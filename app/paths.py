@@ -11,9 +11,13 @@ import sys
 from pathlib import Path
 
 FROZEN = bool(getattr(sys, "frozen", False))
+APP_NAME = "Kolak Durian"
 RES_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 
-if FROZEN:
+_test_home = os.environ.get("KD_BUILD_TEST_HOME") if os.environ.get("KD_BUILD_TEST") == "1" else None
+if _test_home:
+    HOME_DIR = Path(_test_home).resolve()
+elif FROZEN:
     HOME_DIR = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / ".local" / "share")) / "Kontools"  # nama folder data TETAP "Kontools" supaya akun & video pengguna lama tidak hilang
 else:
     HOME_DIR = Path(__file__).resolve().parent.parent
@@ -24,9 +28,8 @@ DEFAULT_CONFIG_PATH = RES_DIR / "config.json"
 STATIC_DIR = RES_DIR / "static"
 
 
-# Nilai milik program (batas & tarif yang divalidasi di Flow): selalu dari versi terpasang,
-# tidak boleh tertimpa config lama milik user.
-PROGRAM_KEYS = ("max_duration_sec", "credit_rate")
+# Nama aplikasi, batas, dan tarif selalu mengikuti versi program terpasang.
+PROGRAM_KEYS = ("app_name", "max_duration_sec", "credit_rate")
 
 
 def load_config():
@@ -34,6 +37,7 @@ def load_config():
     HOME_DIR.mkdir(parents=True, exist_ok=True)
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     defaults = json.loads(DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
+    defaults["app_name"] = APP_NAME
     if CONFIG_PATH == DEFAULT_CONFIG_PATH:
         return defaults
     user = {}
@@ -42,8 +46,8 @@ def load_config():
             user = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
         except Exception:
             user = {}
-    if user.get("app_name") in (None, "", "Kontools"):   # nama lama → ikut nama baru (Kolak Durian)
-        user.pop("app_name", None)
+    if not isinstance(user, dict):
+        user = {}
     merged = {**defaults, **user, **{k: defaults[k] for k in PROGRAM_KEYS if k in defaults}}
     if not CONFIG_PATH.exists() or merged != user:
         CONFIG_PATH.write_text(json.dumps(merged, indent=2, ensure_ascii=False), encoding="utf-8")

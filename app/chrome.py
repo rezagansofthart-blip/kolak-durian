@@ -37,6 +37,23 @@ def find_chrome(cfg):
     raise RuntimeError("Google Chrome tidak ditemukan. Isi 'chrome_path' di Pengaturan.")
 
 
+def open_managed_ai(url, cfg, profile_dir, *, minimized=False):
+    """Buka Chrome biasa memakai profil AI Kolak Durian yang terpisah."""
+    configured = cfg.get("chrome_path")
+    chrome_cfg = cfg if configured and Path(configured).name.lower() == "chrome.exe" else {}
+    browser = find_chrome(chrome_cfg)
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    args = [browser, f"--user-data-dir={profile_dir}", "--no-first-run",
+            "--no-default-browser-check", "--disable-background-mode", "--new-tab", url]
+    startup = None
+    if minimized and sys.platform.startswith("win"):
+        startup = subprocess.STARTUPINFO()
+        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startup.wShowWindow = 7  # SW_SHOWMINNOACTIVE
+    subprocess.Popen(args, startupinfo=startup, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def _base_args(profile_dir):
     return [
         f"--user-data-dir={profile_dir}",

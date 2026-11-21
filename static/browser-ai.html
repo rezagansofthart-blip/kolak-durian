@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Draf AI · Kolak Durian</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script defer src="/static/browser-ai.js"></script>
+</head>
+<body class="ai-handoff">
+  <main class="modal-card" aria-labelledby="handoffTitle">
+    <h1 id="handoffTitle">Draf AI</h1>
+    <p class="muted" id="handoffStatus" role="status">Mencari ekstensi Kolak Durian di profil Chrome ini…</p>
+    <section class="hidden" id="handoffSetup">
+      <ol class="ai-install-steps">
+        <li>Buka <code>chrome://extensions</code> di profil Chrome ini.</li>
+        <li>Aktifkan <b>Mode developer</b> dan pilih <b>Muat yang belum dibongkar</b> (<b>Load unpacked</b>).</li>
+        <li>Pilih folder ekstensi, lalu klik <b>Muat ulang</b> di bawah. Siapkan kembali draf dari editor jika diminta.</li>
+      </ol>
+      <div class="modal-actions">
+        <button type="button" class="ghost-btn" id="handoffFolder">Buka folder ekstensi</button>
+        <button type="button" class="primary-btn" id="handoffReload">Muat ulang</button>
+      </div>
+    </section>
+    <div class="modal-actions">
+      <button type="button" class="primary-btn hidden" id="handoffRetry">Siapkan ulang draf</button>
+      <button type="button" class="ghost-btn hidden" id="handoffCopy">Salin prompt</button>
+    </div>
+    <div class="modal-actions" id="handoffDownloads"></div>
+    <p class="form-error" id="handoffError" role="alert"></p>
+  </main>
+</body>
+</html>

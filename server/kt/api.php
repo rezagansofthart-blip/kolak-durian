@@ -14,6 +14,7 @@ if ($device_id === '' || !preg_match('/^[a-f0-9]{8,64}$/i', $device_id)) {
     json_out(['ok' => false, 'error' => 'device_id tidak valid'], 400);
 }
 
+$lock = lock_store();
 $now = time();
 $s = settings();
 $devices  = load_json('devices', []);
@@ -22,7 +23,7 @@ $licenses = load_json('licenses', []);
 // catat / perbarui perangkat
 $d = $devices[$device_id] ?? ['first_seen' => $now, 'terminated' => false, 'license' => ''];
 $d['name'] = $name !== '' ? $name : ($d['name'] ?? '');
-$d['version'] = $version;
+$d['version'] = $version !== '' ? $version : ($d['version'] ?? '');
 $d['ip'] = client_ip();
 $d['last_seen'] = $now;
 
@@ -32,7 +33,7 @@ if ($action === 'license') {
     if ($key === '' || !isset($licenses[$key])) json_out(['ok' => false, 'error' => 'Kode lisensi tidak ditemukan.'], 200);
     $lic = $licenses[$key];
     if (!empty($lic['disabled'])) json_out(['ok' => false, 'error' => 'Kode lisensi dinonaktifkan.'], 200);
-    $bound = $lic['devices'] ?? [];
+    $bound = bound_devices($lic, $devices, $key);
     if (!in_array($device_id, $bound, true)) {
         $max = (int)($lic['max_devices'] ?? 1);
         if ($max > 0 && count($bound) >= $max) json_out(['ok' => false, 'error' => 'Kode ini sudah penuh dipakai di perangkat lain.'], 200);
@@ -43,6 +44,8 @@ if ($action === 'license') {
     $d['license'] = $key;
     $devices[$device_id] = $d;
     save_json('devices', $devices);
+    // Lepas slot lama setelah perangkat tersimpan dengan kode yang baru.
+    prune_license_devices($licenses, $devices);
     json_out(['ok' => true, 'message' => 'Lisensi aktif.']);
 }
 
@@ -72,38 +75,49 @@ if ($action === 'report') {
         }
     }
     if (!$found) array_unshift($list, $entry);
-    $keep_days = (int)($s['report_retention_days'] ?? 30);
-    $cutoff = $now - $keep_days * 86400;
-    $list = array_values(array_filter($list, fn($r) => ($r['ts'] ?? 0) >= $cutoff));  // auto-hapus yang lama
+    usort($list, fn($a, $b) => ($b['ts'] ?? 0) <=> ($a['ts'] ?? 0));
     $reports[$device_id] = array_slice($list, 0, 50);  // simpan 50 terakhir per PC
     // perbarui last_seen juga
     $d['last_seen'] = $now; $devices[$device_id] = $d; save_json('devices', $devices);
-    save_json('reports', $reports);
+    save_json('reports', retained_reports($reports, $s, $now));
     json_out(['ok' => true]);
 }
 
 // --- action: check (dipanggil saat buka app, berkala, & sebelum Generate) ---
-$mode = $s['license_mode'] ?? (!empty($s['license_required']) ? 'all' : 'off');
-$need_license = ($mode === 'all') || ($mode === 'per_device' && !empty($d['require_license']));
-$allowed = true; $reason = '';
-if (!empty($d['terminated'])) {
-    $allowed = false; $reason = 'terminated';
-} elseif ($need_license) {
-    $key = $d['license'] ?? '';
-    $valid = $key !== '' && isset($licenses[$key]) && empty($licenses[$key]['disabled'])
-             && in_array($device_id, $licenses[$key]['devices'] ?? [], true);
-    if (!$valid) { $allowed = false; $reason = 'license_required'; }
+[$reason, $need_license] = device_access($s, $d, $licenses, $device_id);
+$allowed = $reason === '';
+if ($allowed && $action === 'check') {
+    $activityDay = (new DateTimeImmutable('@' . $now))
+        ->setTimezone(new DateTimeZone('Asia/Makassar'))->format('Y-m-d');
+    $lastActivityDay = (string)($d['last_active_day'] ?? '');
+    if ($activityDay > $lastActivityDay) {
+        $d['active_days'] = max(0, (int)($d['active_days'] ?? 0)) + 1;
+        $d['active_since'] ??= $activityDay;
+        $d['last_active_day'] = $activityDay;
+    }
+    $d['last_active_at'] = max($now, (int)($d['last_active_at'] ?? 0));
 }
 
 $devices[$device_id] = $d;
 save_json('devices', $devices);
+// Cek berkala juga menghapus laporan perangkat yang berhenti mengirim.
+$report_mtime = is_file(store_path('reports')) ? filemtime(store_path('reports')) : false;
+if ($report_mtime !== false && $report_mtime <= $now - 300) {
+    try {
+        clean_reports($s, $now);
+    } catch (JsonException | RuntimeException $e) {
+        error_log('Kolak Durian: riwayat prompt tidak bisa dibersihkan.');
+    }
+}
 
 // info update (hanya kirim tautan unduh kalau perangkat diizinkan)
 // Versi terbaru dibaca dari file installer yang benar-benar ADA di folder dl/ (dashboard / File Manager).
 $inst = installer_info($s);
-$latest = $inst['version'] ?? ($s['latest_version'] ?: '0.0.0');
+$latest = $inst['version'] ?? (update_version((string)$s['latest_version']) ?? '0.0.0');
+$current = update_version($d['version']) ?? '0.0.0';
+$minimum = minimum_update_version((string)$s['min_version'], $inst['version'] ?? null);
 $update = null;
-if (version_compare($version ?: '0.0.0', $latest, '<')) {
+if (version_compare($current, $latest, '<')) {
     $url = null;
     if ($allowed && $inst && !empty($s['dl_token'])) {
         $base = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off' ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? '');
@@ -111,8 +125,9 @@ if (version_compare($version ?: '0.0.0', $latest, '<')) {
         $url  = $base . $dir . '/download.php?v=' . rawurlencode($latest) . '&id=' . rawurlencode($device_id);
     }
     $update = ['version' => $latest, 'changelog' => $s['changelog'] ?? '', 'url' => $url,
-               'mandatory' => version_compare($version ?: '0.0.0', $s['min_version'] ?? '0.0.0', '<')];
+               'mandatory' => $url !== null && $minimum !== null && version_compare($current, $minimum, '<')];
 }
+unlock_store($lock);
 
 json_out([
     'ok' => true,

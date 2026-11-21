@@ -86,17 +86,24 @@ def running_version():
 
 
 def stop_old_server():
+    import urllib.error
     import urllib.request
 
     try:
-        urllib.request.urlopen(urllib.request.Request(URL + "api/quit", data=b"{}", method="POST",
-                                                      headers={"Content-Type": "application/json"}), timeout=3)
-    except Exception:
+        request = urllib.request.Request(URL + "api/quit", data=b"{}", method="POST",
+                                         headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=3):
+            pass
+    except urllib.error.HTTPError as exc:
+        if exc.code == 409:  # Versi lama masih memakai port untuk tugas Editor Video.
+            return not port_open()
+    except OSError:
         pass
     for _ in range(50):
         if not port_open():
-            return
+            return True
         time.sleep(0.2)
+    return not port_open()
 
 
 def main():
@@ -108,10 +115,19 @@ def main():
     if port_open():
         from app.version import APP_VERSION
 
-        if running_version() == APP_VERSION:  # versi yang sama sudah berjalan → cukup buka jendelanya
+        old_version = running_version()
+        if old_version == APP_VERSION:  # versi yang sama sudah berjalan → cukup buka jendelanya
             open_window()
             return
-        stop_old_server()  # versi lama masih berjalan di latar belakang → hentikan, lalu jalankan versi baru
+        if old_version is None:
+            if port_open():
+                print(f"[Kolak Durian] Port {PORT} masih dipakai dan versi aplikasi tidak dapat diperiksa.")
+                return
+        elif not stop_old_server():
+            print("[Kolak Durian] Versi sebelumnya masih berjalan. Tunggu tugasnya selesai sebelum mulai ulang.")
+            if "--no-window" not in sys.argv:
+                open_window()
+            return
     # Chrome akun yang tertinggal dari sesi sebelumnya (aplikasi ditutup paksa / tombol power) memegang
     # profilnya → generate gagal & jendela login tak terlihat. Server baru mulai = semuanya pasti sisa.
     from app.chrome import kill_profile_chromes
@@ -138,7 +154,7 @@ def main():
     # - tidak ada jendela login akun yang masih terbuka,
     # - tidak ada video yang diproses / mengantre.
     from app import chrome as chrome_mod
-    from app.main import LAST_SEEN, store
+    from app.main import LAST_SEEN, _merge_or_update_active, store
 
     win = WINDOW.get("proc")
     while True:
@@ -147,7 +163,8 @@ def main():
         no_ping = time.time() - LAST_SEEN["t"] > (600 if win is None else 45)
         logins_open = any(chrome_mod.login_running(pid) for pid in list(chrome_mod.LOGIN_PROCS))
         pending = any(j["status"] == "queued" for j in store.jobs)
-        if not window_open and no_ping and not logins_open and not worker.busy() and not pending:
+        if (not window_open and no_ping and not logins_open and not worker.busy() and not pending
+                and not _merge_or_update_active()):
             break
     server.should_exit = True
     chrome_mod.kill_profile_chromes(DATA_DIR / "profiles")  # jangan tinggalkan Chrome akun di latar belakang

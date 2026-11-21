@@ -52,10 +52,11 @@ Filename: "{app}\KolakDurian.exe"; Description: "Buka Kolak Durian sekarang"; Fl
 ; jadi buka versi baru di sini supaya Kolak Durian langsung terbuka lagi setelah update.
 Filename: "{app}\KolakDurian.exe"; Flags: nowait; Check: WizardSilent
 
-[UninstallRun]
-Filename: "{cmd}"; Parameters: "/C taskkill /IM KolakDurian.exe /F & taskkill /IM Kontools.exe /F"; Flags: runhidden; RunOnceId: "StopKolakDurian"
-
 [Code]
+var
+  RemoveLocalData: Boolean;
+  RemoveExportedVideos: Boolean;
+
 function ChromeInstalled(): Boolean;
 begin
   Result :=
@@ -69,7 +70,8 @@ function RunPS(const Script: String): Integer;
 var
   ResultCode: Integer;
 begin
-  if Exec('powershell.exe', '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' + Script + '"',
+  if Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+          '-NoProfile -NonInteractive -Command "' + Script + '"',
           '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
     Result := ResultCode
   else
@@ -79,6 +81,115 @@ end;
 function AppRunning(): Boolean;
 begin
   Result := RunPS('if (Get-Process -Name KolakDurian,Kontools -ErrorAction SilentlyContinue) { exit 1 } else { exit 0 }') = 1;
+end;
+
+function StopInstalledApp(IncludeAiProfiles: Boolean): Boolean;
+var
+  InstallDir, DataDir, AiProfiles: String;
+begin
+  InstallDir := ExpandConstant('{app}');
+  DataDir := ExpandConstant('{localappdata}\Kontools\data');
+  { Kutip apostrof dalam path PowerShell. WMI juga dapat membaca path proses x64 dari Setup x86. }
+  StringChangeEx(InstallDir, '''', '''''', True);
+  StringChangeEx(DataDir, '''', '''''', True);
+  AiProfiles := '';
+  if IncludeAiProfiles then
+    AiProfiles := ' -or $profile.StartsWith($ai,[StringComparison]::OrdinalIgnoreCase)';
+  Result := RunPS(
+    '$ErrorActionPreference=''Stop''; ' +
+    '$dir=[IO.Path]::GetFullPath(''' + InstallDir + ''').TrimEnd(''\''); ' +
+    '$data=[IO.Path]::GetFullPath(''' + DataDir + '''); ' +
+    '$profiles=(Join-Path $data ''profiles'')+''\''; $ai=(Join-Path $data ''ai_chrome'')+''\''; $window=Join-Path $data ''app_window''; ' +
+    '$items=Get-CimInstance Win32_Process; ' +
+    '$running=@($items | Where-Object { $_.Name -in @(''KolakDurian.exe'',''Kontools.exe'') -and ' +
+    '$_.ExecutablePath -and ([IO.Path]::GetDirectoryName($_.ExecutablePath).TrimEnd(''\'') -eq $dir) }); ' +
+    '$running+=@($items | Where-Object { ' +
+    'if ($_.Name -ne ''chrome.exe'' -or -not $_.CommandLine) { return $false }; ' +
+    '$prefix=''--user-data-dir=''; ' +
+    '$arg=[regex]::Matches($_.CommandLine,''(?:[^\s\x22]+|\x22[^\x22]*\x22)+'') | ' +
+    'ForEach-Object { $_.Value.Replace([string][char]34,[string]::Empty) } | ' +
+    'Where-Object { $_.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) } | Select-Object -Last 1; ' +
+    'if (-not $arg) { return $false }; $arg=$arg.Substring($prefix.Length); ' +
+    'if (-not [IO.Path]::IsPathRooted($arg)) { return $false }; ' +
+    'try { $profile=[IO.Path]::GetFullPath($arg).TrimEnd(''\'') } catch { return $false }; ' +
+    '($profile -eq $window) -or $profile.StartsWith($profiles,[StringComparison]::OrdinalIgnoreCase)' + AiProfiles + ' }); ' +
+    'foreach ($entry in $running) { ' +
+    '$p=Get-Process -Id $entry.ProcessId -ErrorAction SilentlyContinue; ' +
+    'if ($null -eq $p -or $p.HasExited -or ($p.ProcessName+''.exe'') -ne $entry.Name) { continue }; ' +
+    'try { $p.Kill() } catch { if (-not $p.HasExited) { exit 1 } }; ' +
+    'if (-not $p.WaitForExit(5000)) { exit 1 } }; ' +
+    'if ($running.Count -gt 0) { Start-Sleep -Milliseconds 600 }; exit 0') = 0;
+end;
+
+function InitializeUninstall(): Boolean;
+var
+  Choice: Integer;
+begin
+  RemoveLocalData := False;
+  RemoveExportedVideos := False;
+  Result := True;
+  if UninstallSilent() or (not DirExists(ExpandConstant('{localappdata}\Kontools'))) then
+    exit;
+
+  Choice := TaskDialogMsgBox('Data Kolak Durian saat uninstall',
+    'Hapus data lokal untuk menghapus pengaturan, data lisensi lokal, riwayat, video internal, ' +
+    'serta profil Chrome Kolak Durian beserta sesi login dan cache-nya.' + #13#10#13#10 +
+    'Pilih Simpan data jika ingin memakainya lagi setelah instal ulang.',
+    mbConfirmation, MB_YESNOCANCEL, ['Simpan data', 'Hapus data lokal', 'Batalkan uninstall'], 0);
+  if Choice = IDYES then
+    exit;
+  Result := False;
+  if Choice <> IDNO then
+    exit;
+
+  Choice := TaskDialogMsgBox('Hapus juga video yang sudah diunduh?',
+    'Pilihan ini hanya menghapus file video yang masih bisa dicocokkan dengan catatan Kolak Durian ' +
+    'di Downloads atau folder unduhan pilihanmu.',
+    mbConfirmation, MB_YESNOCANCEL, ['Simpan salinan video', 'Hapus salinan video', 'Batalkan uninstall'], 0);
+  Result := (Choice = IDYES) or (Choice = IDNO);
+  RemoveLocalData := Result;
+  RemoveExportedVideos := Choice = IDNO;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  ProgramClosed: Boolean;
+  Params: String;
+  ExitCode: Integer;
+begin
+  if CurUninstallStep <> usUninstall then
+    exit;
+
+  ProgramClosed := StopInstalledApp(RemoveLocalData);
+  if not RemoveLocalData then
+    exit;
+
+  Params := '--uninstall-local-data';
+  if RemoveExportedVideos then
+    Params := Params + ' --include-exported-videos';
+
+  if ProgramClosed then
+  begin
+    if Exec(ExpandConstant('{app}\KolakDurian.exe'), Params, ExpandConstant('{app}'),
+            SW_HIDE, ewWaitUntilTerminated, ExitCode) then
+    begin
+      if ExitCode = 0 then
+      begin
+        Log('Pembersihan data lokal Kolak Durian selesai.');
+        exit;
+      end;
+      Log(Format('Pembersihan data lokal Kolak Durian gagal (kode %d).', [ExitCode]));
+    end
+    else
+      Log('Program pembersih data lokal Kolak Durian tidak dapat dijalankan.');
+  end
+  else
+    Log('Kolak Durian tidak dapat ditutup sebelum pembersihan data.');
+
+  SuppressibleMsgBox(
+    'Penghapusan data belum selesai. Sebagian data mungkin masih ada di folder data Kolak Durian' +
+    ' atau di folder unduhan pilihanmu. Tutup Kolak Durian dan jendela Chrome yang dibukanya sebelum memeriksa file yang tersisa.',
+    mbError, MB_OK, IDOK);
 end;
 
 { Tutup aplikasi lama sebelum file disalin.
@@ -93,7 +204,8 @@ begin
         'while ((Get-Process -Name $n -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $end)) { Start-Sleep -Milliseconds 500 }; ' +
         'Get-Process -Name $n -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; ' +
         'Get-CimInstance Win32_Process | ' +
-        'Where-Object { ($_.Name -eq ''chrome.exe'') -and $_.CommandLine -and $_.CommandLine.ToLower().Contains(''\kontools\data\'') } | ' +
+        'Where-Object { ($_.Name -eq ''chrome.exe'') -and $_.CommandLine -and $_.CommandLine.ToLower().Contains(''\kontools\data\'') ' +
+        '-and -not $_.CommandLine.ToLower().Contains(''\kontools\data\ai_chrome\'') } | ' +
         'ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 800');
 end;
 

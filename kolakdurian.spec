@@ -1,8 +1,8 @@
 # PyInstaller spec – membangun Kolak Durian jadi folder program berisi KolakDurian.exe
-# Jalankan:  pyinstaller kontools.spec --noconfirm
+# Jalankan:  pyinstaller kolakdurian.spec --noconfirm
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
-datas = [("static", "static"), ("config.json", ".")]
+datas = [("static", "static"), ("chrome-extension", "chrome-extension"), ("config.json", ".")]
 binaries = []
 hiddenimports = collect_submodules("app") + collect_submodules("uvicorn") + ["multipart", "python_multipart"]
 
@@ -15,7 +15,7 @@ for pkg in ("playwright", "imageio_ffmpeg"):
     hiddenimports += h
 
 a = Analysis(
-    ["kontools.py"],
+    ["kolakdurian.py"],
     pathex=["."],
     datas=datas,
     binaries=binaries,
