@@ -1,28 +1,35 @@
 """Server lokal (FastAPI) untuk dashboard Video Generator."""
+import filecmp
 import json
 import os
 import shutil
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import chrome
-from .import_zip import ZipImportError, parse_zip, queue_project
-from .merge import MergeError, ffmpeg_bin, plan_project, run_merge
-from .store import RUNNING_STATES, Store, video_dir
-from .worker import Worker
+from .browser_draft import BROWSER_DRAFT_PROVIDERS, BrowserDrafts, PROVIDERS, RESULTS
+from .editor import VideoEditor
+from .import_zip import MAX_PROMPT_BYTES, ZipImportError, parse_zip, queue_project
+from .merge import MergeError, ffmpeg_bin, merge_projects, plan_project, run_merge
+from .scene_ai import AIError, prepare_reference_images, revision_request, scene_reference_names
+from .store import RUNNING_STATES, Store, scene_order, video_dir
+from .uninstall import export_fingerprint, record_export
+from .updater import download_installer, launch_installer, read_update_error
+from .worker import Worker, can_redownload
 
 from .version import APP_VERSION
-from .paths import CONFIG_PATH, DATA_DIR, FROZEN, HOME_DIR, STATIC_DIR, load_config, relaunch_cmd
+from .paths import CONFIG_PATH, DATA_DIR, FROZEN, HOME_DIR, PROGRAM_KEYS, RES_DIR, STATIC_DIR, load_config, relaunch_cmd
 from . import migrate
 from . import license as lic
 
@@ -44,9 +51,9 @@ def save_cfg(new):
         CONFIG_PATH.write_text(json.dumps(new, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
-# Versi installer: kalau belum ada akun, bawa otomatis akun & riwayat dari Kontools lama (versi folder/.bat)
+# Versi installer membawa akun dan riwayat dari versi portabel jika belum ada akun.
 _import_note = None
-if FROZEN:
+if FROZEN and os.environ.get("KD_BUILD_TEST") != "1":
     try:
         _import_note = migrate.auto_import_if_fresh(DATA, CONFIG_PATH)
         if _import_note:
@@ -55,10 +62,11 @@ if FROZEN:
         _import_note = ("error", str(e))
 
 store = Store(DATA)
+browser_drafts = BrowserDrafts()
 if _import_note and _import_note[0] == "error":
-    store.log(f"Impor otomatis dari Kontools lama gagal: {_import_note[1]}", "warn")
+    store.log("Impor otomatis dari Kolak Durian versi lama gagal. Coba menu impor di Pengaturan.", "warn")
 elif _import_note:
-    store.log(f"{_import_note[1]} akun dibawa otomatis dari Kontools lama ({_import_note[0]}). Tidak perlu login ulang.", "success")
+    store.log(f"{_import_note[1]} akun dibawa otomatis dari Kolak Durian versi lama.", "success")
 
 worker = Worker(store, get_cfg)
 worker.start()
@@ -111,11 +119,11 @@ SETTINGS_KEYS = [
 def find_video(name: str):
     """Cari file video: folder internal data/videos dulu, lalu folder Downloads."""
     name = Path(name).name
-    for d in (DATA / "videos", video_dir(get_cfg())):
-        f = d / name
-        if f.is_file():
-            return f
-    return None
+    internal = DATA / "videos" / name
+    if internal.is_file():
+        return internal
+    downloaded = video_dir(get_cfg()) / name
+    return downloaded if downloaded.is_file() else None
 
 
 @app.get("/videos/{name}")
@@ -148,16 +156,23 @@ def state():
     LAST_SEEN["t"] = time.time()
     cfg = get_cfg()
     with store.lock:
-        jobs = sorted(store.jobs, key=lambda j: j["created"], reverse=True)
+        profile_ids = {p["id"] for p in store.profiles}
+        jobs = sorted((dict(j, can_redownload=can_redownload(j) and j.get("profile_id") in profile_ids)
+                       for j in store.jobs), key=lambda j: j["created"], reverse=True)
+        merges = sorted((dict(m) for m in store.merges), key=lambda m: m["created"], reverse=True)
+        running = set(worker.running_jobs())
+        running_profiles = {j.get("profile_id") for j in jobs if j["id"] in running}
         profiles = [dict(p, login_open=chrome.login_running(p["id"]), watching=p["id"] in worker.watch_logins,
-                         in_use=p["id"] in worker.busy_profiles and p["id"] in [store.get_job(j).get("profile_id") for j in worker.running_jobs() if store.get_job(j)]) for p in store.profiles]
+                         in_use=p["id"] in worker.busy_profiles and p["id"] in running_profiles)
+                    for p in store.profiles]
         logs = store.logs[-200:]
     known = [p["credits"] for p in profiles if p["enabled"] and p["credits"] is not None]
     cost = worker.cost_for(cfg["default_model"], None, cfg.get("default_quality"))
     active = store.pick_profile(cost)
     return {
         "costs": dict(worker.store.meta.get("costs") or {}),
-        "merges": sorted(store.merges, key=lambda m: m["created"], reverse=True)[:20],
+        "merges": merges[:20],
+        "merge_projects": merge_projects(jobs, merges),
         "jobs": jobs,
         "profiles": profiles,
         "logs": logs,
@@ -169,7 +184,7 @@ def state():
         },
         "totals": {
             "credits": sum(known) if known else None,
-            "videos_left": sum(c // cost for c in known) if known else None,
+            "videos_left": sum(c // cost for c in known) if known and cost > 0 else None,
             "active_profile": active["name"] if active else None,
             "cost": cost,
             "next_reset": worker.next_reset().timestamp(),
@@ -192,6 +207,19 @@ def _license_brief():
         "offline": st.get("offline", False),
         "progress": dict(UPDATE),
     }
+
+
+def _check_generation_access(cfg):
+    if worker.pause_dispatch.is_set():
+        raise HTTPException(409, "Pembaruan sedang dipasang. Coba lagi setelah selesai.")
+    status = lic.check(cfg, store)
+    if not status.get("allowed", True):
+        if status.get("reason") == "license_required":
+            raise HTTPException(403, "LISENSI: Masukkan kode lisensi dulu di menu lisensi.")
+        raise HTTPException(403, "DIBLOKIR: Akses Kolak Durian di PC ini dihentikan oleh pemilik.")
+    offer = status.get("update") or {}
+    if offer.get("mandatory") is True and offer.get("url"):
+        raise HTTPException(426, "Pasang pembaruan wajib sebelum membuat atau mengambil video.")
 
 
 def _report_job(cfg, j, status="antre"):
@@ -222,9 +250,10 @@ def license_activate(key: str = Form(...)):
 
 
 # Status pembaruan untuk UI (progres unduh). Satu pembaruan pada satu waktu.
-UPDATE = {"state": "idle", "version": None, "done": 0, "total": 0, "error": ""}
+_UPDATE_RESULT = DATA / "update-error.json"
+UPDATE = {"state": "idle", "version": None, "done": 0, "total": 0, "error": "",
+          **read_update_error(_UPDATE_RESULT)}
 _update_lock = threading.Lock()
-MIN_INSTALLER_BYTES = 1_000_000  # installer asli jauh lebih besar; file kecil = halaman error, bukan installer
 
 
 def _close_app_window():
@@ -240,72 +269,68 @@ def _close_app_window():
 
 
 def _run_update(up):
-    """Unduh installer (dengan progres), jalankan diam-diam, lalu tutup versi ini.
-    Installer membuka versi baru sendiri setelah selesai (lihat [Run] di installer/kontools.iss)."""
-    import tempfile
-    import urllib.request
+    """Jaga status unduh, lalu serahkan pemasangan dan pemulihan ke monitor Windows."""
+    version = str(up.get("version") or "")
+    folder = None
 
-    version = str(up.get("version") or "baru")
-    dst = Path(tempfile.gettempdir()) / f"KolakDurian-Setup-{version}.exe"
-    part = dst.with_name(dst.name + ".part")
+    def progress(done, total):
+        with _update_lock:
+            UPDATE.update(done=done, total=total)
+
     try:
-        req = urllib.request.Request(up["url"], headers={"User-Agent": f"KolakDurian/{APP_VERSION}"})
-        with urllib.request.urlopen(req, timeout=60) as r, open(part, "wb") as f:
-            UPDATE["total"] = int(r.headers.get("Content-Length") or 0)
-            while True:
-                chunk = r.read(262144)
-                if not chunk:
-                    break
-                f.write(chunk)
-                UPDATE["done"] += len(chunk)
-        size = part.stat().st_size
-        if UPDATE["total"] and size != UPDATE["total"]:
-            raise ValueError(f"unduhan tidak lengkap ({size} dari {UPDATE['total']} byte)")
-        if size < MIN_INSTALLER_BYTES:
-            raise ValueError("file yang diunduh bukan installer (terlalu kecil); cek tautan update di server")
-        os.replace(part, dst)
-        UPDATE["state"] = "installing"
-        store.log(f"Memasang update {version}… Kolak Durian akan terbuka ulang otomatis.")
-        flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0  # DETACHED | NEW_PROCESS_GROUP
-        subprocess.Popen([str(dst), "/SILENT", "/NORESTART", "/CLOSEAPPLICATIONS"] if os.name == "nt" else [str(dst)],
-                         close_fds=True, creationflags=flags)
+        root = DATA / "updates"
+        root.mkdir(exist_ok=True)
+        folder = Path(tempfile.mkdtemp(prefix="setup-", dir=root))
+        installer = download_installer(up, folder, APP_VERSION, progress)
+        with _update_lock:
+            UPDATE["state"] = "installing"
+        store.log(f"Memasang update {version}… Kolak Durian akan terbuka kembali.")
+        launch_installer(installer, version, _UPDATE_RESULT, relaunch_cmd("--wait-free"), HOME_DIR)
     except Exception as e:
-        UPDATE.update(state="error", error=str(e))
-        store.log(f"Update {version} gagal: {e}", "error")
-        try:
-            part.unlink()
-        except OSError:
-            pass
+        error = str(e) or "Pembaruan gagal."
+        with store.lock, _update_lock:
+            UPDATE.update(state="error", error=error)
+            worker.pause_dispatch.clear()
+        store.log(f"Update {version} gagal: {error}", "error")
+        if folder is not None:
+            shutil.rmtree(folder, ignore_errors=True)
         return
 
-    def bye():
-        time.sleep(2.5)          # beri waktu UI menampilkan "memasang…"
-        _close_app_window()      # jendela lama ikut tertutup
-        from .chrome import kill_profile_chromes
-
-        kill_profile_chromes(DATA / "profiles")  # Chrome akun juga, supaya versi baru tidak bentrok
-        os._exit(0)              # lepaskan file program supaya installer bisa menimpanya
-
-    threading.Thread(target=bye, daemon=True).start()
+    try:
+        _close_app_window()
+        chrome.kill_profile_chromes(DATA / "profiles")
+    finally:
+        os._exit(0)
 
 
 @app.post("/api/update/install")
 def update_install():
     """Mulai unduh & pasang update di latar belakang. Progres: GET /api/update/progress."""
-    if worker.busy():
-        raise HTTPException(400, "Masih ada video yang diproses. Pasang update setelah selesai.")
-    if any(m.get("status") == "running" for m in store.merges):
-        raise HTTPException(400, "Video sedang digabung. Pasang update setelah penggabungan selesai.")
-    st = lic.check(get_cfg(), store)
-    up = (st or {}).get("update") or {}
-    if not up.get("url"):
-        raise HTTPException(400, "Tidak ada update atau tautan unduh.")
+    if os.name != "nt":
+        raise HTTPException(400, "Pemasangan otomatis hanya tersedia di Windows.")
     with _update_lock:
         if UPDATE["state"] in ("downloading", "installing"):
             return {"ok": True, **UPDATE}
+    st = lic.check(get_cfg(), store, force=True)
+    up = (st or {}).get("update") or {}
+    if not st.get("allowed", True) or not up.get("url"):
+        raise HTTPException(400, "Tidak ada update atau tautan unduh.")
+    with store.lock, _update_lock:
+        if UPDATE["state"] in ("downloading", "installing"):
+            return {"ok": True, **UPDATE}
+        if worker.busy():
+            raise HTTPException(400, "Masih ada video atau akun yang diproses. Pasang update setelah selesai.")
+        if editor.busy() or any(m.get("status") == "running" for m in store.merges):
+            raise HTTPException(400, "Pasang update setelah proses Editor Video dan penggabungan selesai.")
+        _UPDATE_RESULT.unlink(missing_ok=True)
+        worker.pause_dispatch.set()
         UPDATE.update(state="downloading", version=up.get("version"), done=0, total=0, error="")
-    threading.Thread(target=_run_update, args=(up,), daemon=True).start()
-    return {"ok": True, **UPDATE}
+        try:
+            threading.Thread(target=_run_update, args=(up,), daemon=True).start()
+        except RuntimeError:
+            worker.pause_dispatch.clear()
+            UPDATE.update(state="error", error="Proses pembaruan tidak dapat dimulai.")
+        return {"ok": True, **UPDATE}
 
 
 @app.get("/api/update/progress")
@@ -352,11 +377,7 @@ async def import_project(file: UploadFile = File(...), dry_run: bool = False, qu
                           for q in ("360p", "720p")}
     if dry_run:
         return preview
-    st = lic.check(get_cfg(), store)
-    if not st.get("allowed", True):
-        if st.get("reason") == "license_required":
-            raise HTTPException(403, "LISENSI: Masukkan kode lisensi dulu di menu lisensi.")
-        raise HTTPException(403, "DIBLOKIR: Akses Kolak Durian di PC ini dihentikan oleh pemilik.")
+    _check_generation_access(cfg)
     if existing:
         raise HTTPException(409, f"Project '{project['title']}' sudah diimpor ({len(existing)} video). "
                                  "Hapus job lama dulu untuk mengimpor ulang.")
@@ -379,30 +400,36 @@ async def import_project(file: UploadFile = File(...), dry_run: bool = False, qu
 @app.post("/api/merge")
 def start_merge(payload: dict = Body(default={})):
     project_id = str(payload.get("project_id") or "").strip()
-    if not project_id:
-        done = [j for j in store.jobs if j.get("status") == "done" and j.get("project_id")]
-        projects = {j["project_id"] for j in done}
-        if len(projects) != 1:
-            raise HTTPException(400, "Pilih project yang mau digabung." if projects else "Belum ada video selesai.")
-        project_id = projects.pop()
-    if any(m.get("project_id") == project_id and m.get("status") == "running" for m in store.merges):
-        raise HTTPException(409, "Project ini sedang digabung.")
-    try:
-        plan = plan_project(store, get_cfg(), DATA, project_id)
-    except MergeError as e:
-        raise HTTPException(400, str(e))
-    latest_scene = max((j.get("finished") or j.get("created") or 0) for j in store.jobs
-                       if j.get("project_id") == project_id and j.get("scene_order") is not None)
-    for m in sorted(store.merges, key=lambda x: x.get("finished") or 0, reverse=True):
-        if (m.get("project_id") == project_id and m.get("status") == "done" and m.get("file")
-                and (m.get("finished") or 0) >= latest_scene
-                and (DATA / "videos" / Path(m["file"]).name).is_file()):
-            return {**m, "reused": True}
-    merge = store.add_merge(project_id=project_id, title=plan["title"], scenes=len(plan["scenes"]),
-                            started=time.time())
-    threading.Thread(target=run_merge, args=(store, get_cfg(), DATA, merge["id"], plan), daemon=True).start()
+    cfg = get_cfg()
+    with store.lock:
+        if worker.pause_dispatch.is_set():
+            raise HTTPException(409, "Pembaruan sedang berlangsung.")
+        if not project_id:
+            ready = [p["project_id"] for p in merge_projects(store.jobs, store.merges) if p["ready"]]
+            if len(ready) != 1:
+                raise HTTPException(400, "Pilih project yang mau digabung." if ready
+                                    else "Belum ada project dengan semua scene selesai.")
+            project_id = ready[0]
+        if any(m.get("project_id") == project_id and m.get("status") == "running" for m in store.merges):
+            raise HTTPException(409, "Project ini sedang digabung.")
+        try:
+            plan = plan_project(store, cfg, DATA, project_id)
+        except (MergeError, OSError) as e:
+            raise HTTPException(400, str(e)) from e
+        inputs = [[scene["job_id"], scene["path"].name] for scene in plan["scenes"]]
+        for m in sorted(store.merges, key=lambda x: x.get("finished") or 0, reverse=True):
+            if (m.get("project_id") == project_id and m.get("status") == "done" and m.get("file")
+                    and m.get("inputs") == inputs and (DATA / "videos" / Path(m["file"]).name).is_file()):
+                return {**m, "reused": True}
+        merge = store.add_merge(project_id=project_id, title=plan["title"], scenes=len(plan["scenes"]),
+                                inputs=inputs, started=time.time())
+        try:
+            threading.Thread(target=run_merge, args=(store, cfg, DATA, merge["id"], plan), daemon=True).start()
+        except RuntimeError as e:
+            store.update_merge(merge["id"], status="failed", finished=time.time(), error="Penggabungan tidak dapat dimulai.")
+            raise HTTPException(500, "Penggabungan tidak dapat dimulai.") from e
     store.log(f"Menggabungkan {len(plan['scenes'])} scene '{plan['title']}'…")
-    return merge
+    return dict(merge)
 
 
 @app.post("/api/merges/{mid}/download")
@@ -414,27 +441,28 @@ def download_merge(mid: str):
     src = DATA / "videos" / Path(merge["file"]).name
     if not src.is_file():
         raise HTTPException(404, "File gabungan tidak ditemukan.")
-    dest = _save_to_downloads(src, merge.get("downloaded_path"))
-    store.update_merge(mid, downloaded_path=str(dest))
+    with _download_lock:
+        dest = _save_to_downloads(src, merge)
+        store.update_merge(mid, downloaded_path=str(dest), downloaded_source=src.name)
     store.log(f"Video gabungan diunduh ke {dest}")
     return {"ok": True, "name": dest.name, "path": str(dest)}
 
 
 @app.delete("/api/merges/{mid}")
 def delete_merge(mid: str):
-    merge = store.get_merge(mid)
-    if not merge:
-        raise HTTPException(404)
-    if merge.get("status") == "running":
-        raise HTTPException(409, "Merge sedang berjalan.")
     with store.lock:
+        merge = store.get_merge(mid)
+        if not merge:
+            raise HTTPException(404)
+        if merge.get("status") == "running":
+            raise HTTPException(409, "Penggabungan sedang berjalan.")
         store.merges = [m for m in store.merges if m["id"] != mid]
         store.save_merges()
-    if merge.get("file"):
-        try:
-            (DATA / "videos" / Path(merge["file"]).name).unlink(missing_ok=True)
-        except OSError:
-            pass
+        if merge.get("file") and not any(m.get("file") == merge["file"] for m in store.merges):
+            try:
+                (DATA / "videos" / Path(merge["file"]).name).unlink(missing_ok=True)
+            except OSError:
+                pass
     store.log(f"Gabungan '{merge.get('title')}' dihapus.")
     return {"ok": True}
 
@@ -454,6 +482,7 @@ async def create_job(
     images: List[UploadFile] = File(default=[]),
 ):
     cfg = get_cfg()
+    _check_generation_access(cfg)
     if mode not in ("text", "frames", "ingredients"):
         raise HTTPException(400, "Mode tidak dikenal")
     duration = max(1, min(int(duration), int(cfg.get("max_duration_sec", 15))))
@@ -483,13 +512,6 @@ async def create_job(
     if not prompts:
         raise HTTPException(400, "Prompt kosong")
     count = max(1, min(int(count), 10))
-    # gerbang: server lisensi harus mengizinkan PC ini
-    st = lic.check(cfg, store)
-    if not st.get("allowed", True):
-        reason = st.get("reason")
-        if reason == "license_required":
-            raise HTTPException(403, "LISENSI: Masukkan kode lisensi dulu di menu lisensi.")
-        raise HTTPException(403, "DIBLOKIR: Akses Kolak Durian di PC ini dihentikan oleh pemilik.")
     created = []
     for p in prompts:
         for _ in range(count):
@@ -503,39 +525,290 @@ async def create_job(
 
 @app.post("/api/jobs/{jid}/cancel")
 def cancel_job(jid: str):
-    j = store.get_job(jid)
-    if not j:
-        raise HTTPException(404)
-    if j["status"] == "queued":
-        store.update_job(jid, status="cancelled", step="Dibatalkan", finished=time.time())
-    elif j["status"] in RUNNING_STATES:
+    with store.lock:
+        if not store.get_job(jid):
+            raise HTTPException(404)
         worker.cancel(jid)
     return {"ok": True}
 
 
 @app.post("/api/jobs/{jid}/retry")
-def retry_job(jid: str):
-    j = store.get_job(jid)
-    if not j:
-        raise HTTPException(404)
-    store.update_job(jid, status="queued", step="Menunggu antrean", error=None, steps_done=[], tried_profiles=[],
-                     created=time.time(), finished=None, screenshot=None)
+def retry_job(jid: str, payload: Optional[dict] = Body(default=None)):
+    _check_generation_access(get_cfg())
+    with store.lock:
+        j = store.get_job(jid)
+        if not j:
+            raise HTTPException(404)
+        if j["status"] not in {"done", "failed", "cancelled"} or worker.job_active(jid):
+            raise HTTPException(409, "Tunggu sampai proses video selesai.")
+        if store.running_merge_uses(jid) or editor.uses_job(jid):
+            raise HTTPException(409, "Video sedang dipakai dalam penggabungan atau Editor Video.")
+        if j.get("manual_scene"):
+            raise HTTPException(409, "Lepas klip manual dari proyek sebelum generate ulang.")
+        replacement = payload.get("prompt", j.get("prompt_draft")) if payload is not None else j.get("prompt_draft")
+        prompt = scene_prompt_text(replacement) if replacement is not None else j.get("prompt")
+        history = list(j.get("prompt_history") or [])
+        if prompt != j.get("prompt") and j.get("prompt"):
+            history.append(j["prompt"])
+        store.update_job(jid, prompt=prompt, prompt_draft=None, prompt_history=history[-10:],
+                         original_prompt=j.get("original_prompt") or j.get("prompt"),
+                         status="queued", step="Menunggu antrean", error=None, steps_done=[],
+                         tried_profiles=[], created=time.time(), started=None, finished=None, screenshot=None,
+                         flow_video_ready=False, project_url=None, profile_id=None, profile_name=None,
+                         video_file=None, downloaded_path=None, downloaded_source=None, credits_after=None, demo=False)
+    return {"ok": True}
+
+
+def scene_prompt_text(value):
+    if not isinstance(value, str) or not value.strip() or len(value.encode("utf-8", errors="replace")) > MAX_PROMPT_BYTES:
+        raise HTTPException(422, "Isi prompt dengan teks maksimal 200 KB.")
+    return value.strip()
+
+
+def require_local_ai(request: Request):
+    host = request.url.hostname
+    origin = request.headers.get("origin")
+    if (host not in {"127.0.0.1", "localhost"} or
+            (origin and origin != f"{request.url.scheme}://{request.url.netloc}") or
+            request.headers.get("sec-fetch-site", "none") not in {"same-origin", "none"}):
+        raise HTTPException(403, "Fitur ini hanya tersedia dari jendela Kolak Durian.")
+
+
+editor = VideoEditor(store, DATA, get_cfg, _check_generation_access,
+                     worker.pause_dispatch.is_set, require_local_ai)
+app.include_router(editor.router)
+
+
+def ai_provider(value):
+    if not isinstance(value, str) or value not in PROVIDERS:
+        raise HTTPException(422, "Pilih layanan AI yang tersedia.")
+    return value
+
+
+def launch_managed_ai(provider, url, cfg, *, minimized=False):
+    try:
+        chrome.open_managed_ai(url, cfg, DATA / "ai_chrome" / provider, minimized=minimized)
+    except (RuntimeError, OSError) as exc:
+        raise HTTPException(503, f"Chrome gagal dibuka. {exc}") from None
+
+
+def browser_ai_url(cfg, fragment):
+    return f"http://127.0.0.1:{int(cfg.get('port', 8787))}/browser-ai#{fragment}"
+
+
+@app.post("/api/browser-ai/login")
+def browser_ai_login(payload: dict, request: Request):
+    require_local_ai(request)
+    provider = ai_provider(payload.get("provider"))
+    launch_managed_ai(provider, PROVIDERS[provider], get_cfg())
+    return {"ok": True}
+
+
+@app.post("/api/browser-ai/extension-folder")
+def browser_ai_extension_folder(request: Request):
+    require_local_ai(request)
+    folder = RES_DIR / "chrome-extension"
+    if sys.platform != "win32" or not (folder / "manifest.json").is_file():
+        raise HTTPException(404, "Folder ekstensi Kolak Durian tidak tersedia.")
+    try:
+        subprocess.Popen(["explorer.exe", str(folder)])
+    except OSError:
+        raise HTTPException(503, "Folder ekstensi gagal dibuka.") from None
+    return {"ok": True}
+
+
+@app.get("/browser-ai")
+def browser_ai_handoff(request: Request):
+    require_local_ai(request)
+    return FileResponse(STATIC_DIR / "browser-ai.html", headers={
+        "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": (
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+            "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        ),
+    })
+
+
+def valid_browser_ai_ticket(token):
+    return isinstance(token, str) and re.fullmatch(r"[A-Za-z0-9_-]{43}", token) is not None
+
+
+@app.post("/api/browser-ai/take")
+def take_browser_ai_draft(payload: dict, request: Request):
+    require_local_ai(request)
+    token = payload.get("token")
+    draft = browser_drafts.take(token) if valid_browser_ai_ticket(token) else None
+    if not draft:
+        raise HTTPException(410, "Draf sudah dibuka atau kedaluwarsa. Siapkan ulang dari editor scene.")
+    return draft
+
+
+@app.get("/api/browser-ai/status/{ticket}")
+def browser_ai_status(ticket: str, request: Request):
+    require_local_ai(request)
+    return browser_drafts.status(ticket)
+
+
+@app.post("/api/browser-ai/report")
+def browser_ai_report(payload: dict, request: Request):
+    require_local_ai(request)
+    token = payload.get("token")
+    result = payload.get("status")
+    if not valid_browser_ai_ticket(token):
+        raise HTTPException(410, "Draf kedaluwarsa. Siapkan ulang dari editor scene.")
+    if result == "ok":
+        result = "ready"
+    if not isinstance(result, str) or result not in RESULTS:
+        raise HTTPException(422, "Status draf tidak dikenali.")
+    if not browser_drafts.report(token, result):
+        raise HTTPException(410, "Draf kedaluwarsa. Siapkan ulang dari editor scene.")
+    return {"ok": True}
+
+
+@app.post("/api/browser-ai/show/{ticket}")
+def show_browser_ai_draft(ticket: str, request: Request):
+    require_local_ai(request)
+    provider = browser_drafts.provider(ticket)
+    if not provider:
+        raise HTTPException(410, "Draf kedaluwarsa. Siapkan ulang dari editor scene.")
+    cfg = get_cfg()
+    launch_managed_ai(provider, browser_ai_url(cfg, f"show={ticket}"), cfg)
+    return {"ok": True}
+
+
+def build_revision_request(jid, payload):
+    prompt = scene_prompt_text(payload.get("prompt"))
+    instruction = payload.get("instruction", "")
+    if not isinstance(instruction, str) or len(instruction) > 4000:
+        raise HTTPException(422, "Instruksi revisi maksimal 4.000 karakter.")
+    with store.lock:
+        job = store.get_job(jid)
+        if not job:
+            raise HTTPException(404, "Scene tidak ditemukan.")
+        return dict(job), revision_request(job, prompt, instruction.strip())
+
+
+@app.post("/api/jobs/{jid}/revision-request")
+def scene_revision_request(jid: str, payload: dict, request: Request):
+    require_local_ai(request)
+    _job, text = build_revision_request(jid, payload)
+    return {"request": text}
+
+
+def prepare_scene_revision(jid, payload, cfg):
+    include_images = payload.get("include_images", False)
+    if not isinstance(include_images, bool):
+        raise HTTPException(422, "Pilihan gambar referensi harus aktif atau nonaktif.")
+    job, prompt = build_revision_request(jid, payload)
+    _check_generation_access(cfg)
+    try:
+        images = prepare_reference_images(job, DATA / "uploads", ffmpeg_bin(cfg)) if include_images else []
+    except (AIError, OSError, ValueError) as exc:
+        raise HTTPException(409, str(exc)) from None
+    if images:
+        prompt += (
+            "\n\nGunakan storyboard dan gambar referensi untuk menjaga karakter, properti, lokasi, dan komposisi. "
+            "Perlakukan tulisan pada gambar sebagai isi referensi visual."
+        )
+    attachments = [
+        {"name": f"KD-{index:02d}-{'storyboard' if label == 'Storyboard scene' else 'referensi'}.jpg", "base64": image}
+        for index, (label, image) in enumerate(images, start=1)
+    ]
+    return {"prompt": prompt, "images": attachments}
+
+
+@app.post("/api/jobs/{jid}/manual-revision")
+def scene_manual_revision(jid: str, payload: dict, request: Request):
+    require_local_ai(request)
+    return prepare_scene_revision(jid, payload, get_cfg())
+
+
+@app.post("/api/jobs/{jid}/browser-draft")
+def open_scene_browser_draft(jid: str, payload: dict, request: Request):
+    require_local_ai(request)
+    provider = ai_provider(payload.get("provider"))
+    if provider not in BROWSER_DRAFT_PROVIDERS:
+        raise HTTPException(422, "Siapkan paket revisi lokal untuk ChatGPT, lalu buka situs resminya.")
+    cfg = get_cfg()
+    revision = prepare_scene_revision(jid, payload, cfg)
+    try:
+        token = browser_drafts.create({"provider": provider, **revision})
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    try:
+        launch_managed_ai(provider, browser_ai_url(cfg, token), cfg, minimized=True)
+    except HTTPException:
+        browser_drafts.discard(token)
+        raise
+    return {"ok": True, "images": len(revision["images"]), "ticket": token}
+
+
+@app.put("/api/jobs/{jid}/prompt")
+def save_scene_prompt(jid: str, payload: dict):
+    prompt = scene_prompt_text(payload.get("prompt"))
+    with store.lock:
+        job = store.get_job(jid)
+        if not job:
+            raise HTTPException(404, "Scene tidak ditemukan.")
+        if job["status"] not in {"done", "failed", "cancelled"} or worker.job_active(jid) or job.get("manual_scene"):
+            raise HTTPException(409, "Prompt tidak dapat diedit saat scene diproses atau memakai klip manual.")
+        store.update_job(jid, prompt_draft=prompt)
+    return {"ok": True}
+
+
+@app.put("/api/jobs/{jid}/scene")
+def assign_scene_clip(jid: str, payload: dict):
+    project_id = payload.get("project_id")
+    order = payload.get("scene_order")
+    with store.lock:
+        clip = store.get_job(jid)
+        if not clip:
+            raise HTTPException(404, "Video tidak ditemukan.")
+        if clip["status"] != "done" or not clip.get("video_file") or worker.job_active(jid):
+            raise HTTPException(409, "Pilih video yang sudah selesai.")
+        if clip.get("project_id") and not clip.get("manual_scene"):
+            raise HTTPException(409, "Video ini sudah menjadi bagian dari impor ZIP.")
+        if store.running_merge_uses(jid) or editor.uses_job(jid):
+            raise HTTPException(409, "Video sedang dipakai dalam penggabungan atau Editor Video.")
+        if project_id is None and clip.get("manual_scene"):
+            store.update_job(jid, project_id=None, project_title=None, scene_id=None, scene_order=None,
+                             project_scene_count=None, manual_scene=False)
+            return {"ok": True}
+        if clip.get("manual_scene") or not isinstance(project_id, str) or type(order) is not int:
+            raise HTTPException(422, "Pilih proyek dan nomor scene yang kosong.")
+        project = next((p for p in merge_projects(store.jobs, store.merges) if p["project_id"] == project_id), None)
+        if not project or project["merging"] or order not in project["missing_scenes"]:
+            raise HTTPException(409, "Scene ini sudah terisi atau proyek sedang digabung. Pilih slot lain.")
+        if not find_video(clip["video_file"]):
+            raise HTTPException(404, "File video tidak ditemukan.")
+        existing = [j for j in store.jobs if j.get("project_id") == project_id and scene_order(j) == order]
+        if any(j.get("status") in RUNNING_STATES or j.get("status") == "queued" or worker.job_active(j["id"])
+               for j in existing):
+            raise HTTPException(409, "Batalkan atau tunggu proses scene tersebut sebelum memakai klip manual.")
+        original = existing[0] if existing else {}
+        store.update_job(jid, project_id=project_id, project_title=project["title"],
+                         scene_id=original.get("scene_id") or f"scene_{order:02}", scene_order=order,
+                         project_scene_count=project["scene_count"], manual_scene=True)
     return {"ok": True}
 
 
 @app.delete("/api/jobs/{jid}")
 def delete_job(jid: str):
-    j = store.get_job(jid)
-    if j and j["status"] in RUNNING_STATES:
-        raise HTTPException(400, "Batalkan dulu job yang sedang berjalan.")
-    store.delete_job(jid)
+    with store.lock:
+        j = store.get_job(jid)
+        if j and (j["status"] in RUNNING_STATES or worker.job_active(jid)):
+            raise HTTPException(409, "Batalkan dulu job yang sedang berjalan.")
+        if store.running_merge_uses(jid) or editor.uses_job(jid):
+            raise HTTPException(409, "Video sedang dipakai dalam penggabungan atau Editor Video.")
+        store.delete_job(jid)
     return {"ok": True}
 
 
 @app.post("/api/jobs/cancel-all")
 def cancel_all():
-    for jid in store.cancel_jobs(RUNNING_STATES):  # antrean dibatalkan sekaligus, satu kali simpan
-        worker.cancel(jid)                          # yang sedang berjalan dihentikan worker secepatnya
+    with store.lock:
+        for jid in store.cancel_jobs(RUNNING_STATES):
+            worker.cancel(jid)
     return {"ok": True}
 
 
@@ -581,7 +854,7 @@ def clean_storage():
 
     stats = {"freed": 0, "skipped_profiles": 0, "orphans": 0}
     active = [j for j in store.jobs if j["status"] == "queued" or j["status"] in RUNNING_STATES]
-    keep_imgs = {Path(n).name for j in store.jobs for n in (j.get("images") or [])}
+    keep_imgs = {Path(n).name for j in store.jobs for n in scene_reference_names(j)}
     keep_shots = {j.get("screenshot") for j in store.jobs if j.get("screenshot")}
     for folder, keep in ((DATA / "uploads", keep_imgs), (DATA / "screenshots", keep_shots)):
         if folder.is_dir():
@@ -608,9 +881,13 @@ def clean_storage():
 
 @app.post("/api/jobs/delete-all")
 def delete_all():
-    for j in list(store.jobs):
-        if j["status"] not in RUNNING_STATES and j["status"] != "queued":
-            store.delete_job(j["id"])
+    with store.lock:
+        for j in list(store.jobs):
+            jid = j["id"]
+            if (j["status"] not in RUNNING_STATES and j["status"] != "queued"
+                    and not worker.job_active(jid) and not store.running_merge_uses(jid)
+                    and not editor.uses_job(jid)):
+                store.delete_job(jid)
     return {"ok": True, **clean_storage()}
 
 
@@ -667,35 +944,97 @@ def _open_in_explorer(path: Path):
         subprocess.Popen(["xdg-open", str(path if path.is_dir() else path.parent)])
 
 
-def _save_to_downloads(src: Path, prev: Optional[str] = None) -> Path:
+_download_lock = threading.Lock()
+
+
+def _previous_download(src: Path, record: dict):
+    saved = record.get("downloaded_path")
+    if not saved:
+        return None
+    previous = Path(saved)
+    if not previous.is_file():
+        return None
+    if record.get("downloaded_source") == src.name:
+        return previous
+    # Riwayat lama hanya punya lokasi unduhan. Cocokkan isinya sebelum dipakai lagi.
+    if not record.get("downloaded_source"):
+        try:
+            if filecmp.cmp(src, previous, shallow=False):
+                return previous
+        except OSError:
+            pass
+    return None
+
+
+def _save_to_downloads(src: Path, record: dict, *, filename: str | None = None) -> Path:
     """Salin video ke folder Downloads tanpa duplikat; pakai salinan sebelumnya kalau masih ada."""
     import shutil
 
     dest_dir = video_dir(get_cfg())
     if src.parent.resolve() == dest_dir.resolve():
         return src  # sudah ada di Downloads
-    if prev and Path(prev).is_file():
-        return Path(prev)
-    dest = dest_dir / src.name
+    previous = _previous_download(src, record)
+    if previous and previous.parent.resolve() == dest_dir.resolve():
+        return previous
+    target_name = Path(filename or src.name).name
+    dest = dest_dir / target_name
+    stem, suffix = dest.stem, dest.suffix
     n = 2
-    while dest.exists():
-        dest = dest_dir / f"{src.stem} ({n}){src.suffix}"
-        n += 1
-    shutil.copy2(src, dest)
+    tmp = dest.with_name(f".{uuid.uuid4().hex}.part")
+    try:
+        shutil.copy2(src, tmp)
+        try:
+            fingerprint = export_fingerprint(tmp.absolute())
+        except (OSError, ValueError):
+            fingerprint = None
+            store.log("Riwayat salinan video tidak dapat dicatat.", "warn")
+        while True:
+            try:
+                if os.name == "nt":
+                    tmp.rename(dest)   # Di Windows rename menolak tujuan yang sudah ada.
+                else:
+                    os.link(tmp, dest)
+                break
+            except FileExistsError:
+                dest = dest_dir / f"{stem} ({n}){suffix}"
+                n += 1
+        try:
+            record_export(DATA, dest.absolute(), fingerprint)
+        except (OSError, ValueError):
+            store.log("Riwayat salinan video tidak dapat dicatat.", "warn")
+    finally:
+        tmp.unlink(missing_ok=True)
     return dest
+
+
+@app.post("/api/video-editor/{project_key}/download/{ticket}")
+def download_editor_video(project_key: str, ticket: str, request: Request):
+    require_local_ai(request)
+    try:
+        with _download_lock:
+            dest = editor.save_export_copy(project_key, ticket, _save_to_downloads)
+    except OSError:
+        raise HTTPException(500, "Video gagal disalin. Periksa folder video dan ruang penyimpanan.") from None
+    store.log(f"Video dari Editor Video diunduh ke {dest}")
+    return {"ok": True, "name": dest.name, "path": str(dest)}
 
 
 @app.post("/api/jobs/{jid}/redownload")
 def redownload_job(jid: str):
     """'Unduh ulang': video sudah jadi di Flow tapi gagal diunduh → ambil lagi tanpa generate (tanpa kredit)."""
-    j = store.get_job(jid)
-    if not j:
-        raise HTTPException(404)
-    if j["status"] != "failed" or "generate" not in (j.get("steps_done") or []) or not j.get("profile_id"):
-        raise HTTPException(400, "Unduh ulang hanya untuk video yang sudah dibuat di Flow tapi gagal diunduh.")
-    if not store.get_profile(j["profile_id"]):
-        raise HTTPException(400, "Akun yang membuat video ini sudah dihapus.")
-    worker.queue_redownload(jid, j["profile_id"])
+    _check_generation_access(get_cfg())
+    with store.lock:
+        j = store.get_job(jid)
+        if not j:
+            raise HTTPException(404)
+        if not can_redownload(j) or worker.job_active(jid):
+            raise HTTPException(400, "Unduh ulang tersedia setelah video selesai dibuat di Flow.")
+        if editor.uses_job(jid):
+            raise HTTPException(409, "Video sedang dipakai di Editor Video.")
+        if not store.get_profile(j["profile_id"]):
+            raise HTTPException(400, "Akun yang membuat video ini sudah dihapus.")
+        if not worker.queue_redownload(jid, j["profile_id"]):
+            raise HTTPException(409, "Video sudah ada dalam antrean unduh ulang.")
     store.log("Unduh ulang masuk antrean (tanpa generate, tanpa kredit).", job_id=jid)
     return {"ok": True}
 
@@ -703,29 +1042,37 @@ def redownload_job(jid: str):
 @app.post("/api/jobs/{jid}/download")
 def download_job(jid: str):
     """Tombol 'Unduh': salin video ke folder Downloads (tanpa jendela 'Simpan sebagai')."""
-    j = store.get_job(jid)
-    if not j or not j.get("video_file"):
-        raise HTTPException(404)
-    src = find_video(j["video_file"])
-    if not src:
-        raise HTTPException(404, "File video tidak ditemukan.")
-    dest = _save_to_downloads(src, j.get("downloaded_path"))
-    if str(dest) != j.get("downloaded_path"):
-        store.update_job(jid, downloaded_path=str(dest))
+    with _download_lock:
+        with store.lock:
+            j = dict(store.get_job(jid) or {})
+        if j.get("status") != "done" or not j.get("video_file"):
+            raise HTTPException(404, "Video belum tersedia.")
+        src = find_video(j["video_file"])
+        if not src:
+            raise HTTPException(404, "File video tidak ditemukan.")
+        dest = _save_to_downloads(src, j)
+        with store.lock:
+            current = store.get_job(jid)
+            if current and current.get("video_file") == j["video_file"]:
+                store.update_job(jid, downloaded_path=str(dest), downloaded_source=src.name)
     store.log(f"Video diunduh ke {dest}", job_id=jid)
     return {"ok": True, "name": dest.name, "path": str(dest)}
 
 
 @app.post("/api/jobs/{jid}/reveal")
 def reveal(jid: str):
-    j = store.get_job(jid)
-    if not j or not j.get("video_file"):
-        raise HTTPException(404)
-    prev = j.get("downloaded_path")
-    f = Path(prev) if prev and Path(prev).is_file() else find_video(j["video_file"])
+    with store.lock:
+        j = dict(store.get_job(jid) or {})
+    if j.get("status") != "done" or not j.get("video_file"):
+        raise HTTPException(404, "Video belum tersedia.")
+    f = find_video(j["video_file"])
+    if not f and j.get("downloaded_source") == Path(j["video_file"]).name and j.get("downloaded_path"):
+        previous = Path(j["downloaded_path"])
+        if previous.is_file():
+            f = previous
     if not f:
         raise HTTPException(404, "File video tidak ditemukan.")
-    _open_in_explorer(f)
+    _open_in_explorer(_previous_download(f, j) or f)
     return {"ok": True}
 
 
@@ -922,14 +1269,14 @@ def get_settings():
 def put_settings(payload: dict = Body(...)):
     cfg = get_cfg()
     for k, v in payload.items():
-        if k in SETTINGS_KEYS:
+        if k in SETTINGS_KEYS and k not in PROGRAM_KEYS:
             cfg[k] = v
     save_cfg(cfg)
     store.log("Pengaturan disimpan.")
     return {k: cfg.get(k) for k in SETTINGS_KEYS}
 
 
-# ------------------------------------------------------------------ impor dari Kontools lama
+# ------------------------------------------------------------------ impor data versi portabel
 @app.get("/api/import-old")
 def import_candidates():
     c = migrate.find_old_data_dirs(exclude=DATA)
@@ -938,23 +1285,33 @@ def import_candidates():
 
 @app.post("/api/import-old")
 def import_old_now(payload: dict = Body(default={})):
-    if worker.busy():
-        raise HTTPException(400, "Masih ada proses berjalan. Coba lagi setelah selesai.")
     cands = migrate.find_old_data_dirs(exclude=DATA)
-    src = Path(payload["path"]) if payload.get("path") else (cands[0] if cands else None)
-    if not src or not (src / "profiles.json").exists():
-        raise HTTPException(404, "Kontools lama tidak ditemukan di Downloads, Desktop, atau Documents.")
-    n = migrate.import_old(src, DATA, src.parent / "config.json", CONFIG_PATH)
-    store.log(f"{n} akun diimpor dari {src}. Kolak Durian dimulai ulang…", "success")
-    restart_app()
+    requested = payload.get("path")
+    src = next((candidate for candidate in cands if not requested or str(candidate) == requested), None)
+    if src is None:
+        raise HTTPException(404, "Kolak Durian versi lama tidak ditemukan di Downloads, Desktop, atau Documents.")
+    with store.lock:
+        if worker.busy() or _merge_or_update_active():
+            raise HTTPException(409, "Masih ada proses berjalan. Coba lagi setelah selesai.")
+        worker.pause_dispatch.set()
+        try:
+            n = migrate.import_old(src, DATA, src.parent / "config.json", CONFIG_PATH)
+            _launch_restart()
+        except OSError:
+            worker.pause_dispatch.clear()
+            raise HTTPException(500, "Impor data atau mulai ulang Kolak Durian gagal.") from None
+    store.log(f"{n} akun diimpor dari Kolak Durian versi lama. Aplikasi dimulai ulang…", "success")
     return {"ok": True, "accounts": n, "from": str(src)}
 
 
 # ------------------------------------------------------------------ mulai ulang (memuat kode terbaru)
-@app.post("/api/restart")
-def restart_app():
-    if worker.busy():
-        raise HTTPException(400, "Masih ada video yang diproses. Coba lagi setelah selesai.")
+def _merge_or_update_active():
+    with store.lock:
+        return (worker.pause_dispatch.is_set() or editor.busy()
+                or any(m.get("status") == "running" for m in store.merges))
+
+
+def _launch_restart():
     flags = 0x00000008 | 0x00000200 if sys.platform.startswith("win") else 0  # DETACHED | NEW_PROCESS_GROUP
     cwd = HOME_DIR if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent
     subprocess.Popen(relaunch_cmd("--wait-free", "--no-window"), cwd=str(cwd), creationflags=flags)
@@ -964,12 +1321,30 @@ def restart_app():
         os._exit(0)
 
     threading.Thread(target=bye, daemon=True).start()
+
+
+@app.post("/api/restart")
+def restart_app():
+    with store.lock:
+        if worker.busy() or _merge_or_update_active():
+            raise HTTPException(409, "Masih ada video atau pembaruan yang diproses. Coba lagi setelah selesai.")
+        worker.pause_dispatch.set()
+        try:
+            _launch_restart()
+        except OSError:
+            worker.pause_dispatch.clear()
+            raise HTTPException(500, "Kolak Durian tidak dapat dimulai ulang.") from None
     return {"ok": True}
 
 
 # ------------------------------------------------------------------ keluar
 @app.post("/api/quit")
 def quit_app():
+    with store.lock:
+        if editor.busy():
+            raise HTTPException(409, "Tunggu proses Editor Video selesai sebelum menutup Kolak Durian.")
+        worker.pause_dispatch.set()
+
     def bye():
         time.sleep(0.5)
         from .chrome import kill_profile_chromes

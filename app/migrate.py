@@ -1,4 +1,4 @@
-"""Impor otomatis data dari Kontools lama (versi folder / .bat) ke versi installer.
+"""Impor otomatis data dari Kolak Durian versi portabel ke versi installer.
 
 Yang dibawa: daftar akun + profil Chrome-nya (sesi login), riwayat video, video internal, pengaturan.
 Cache Chrome yang besar dan tidak penting dilewati supaya cepat.
@@ -25,13 +25,14 @@ def _ignore(_dir, names):
 
 def _accounts(data_dir: Path):
     try:
-        return json.loads((data_dir / "profiles.json").read_text(encoding="utf-8")) or []
+        profiles = json.loads((data_dir / "profiles.json").read_text(encoding="utf-8"))
+        return profiles if isinstance(profiles, list) else []
     except Exception:
         return []
 
 
 def find_old_data_dirs(exclude: Path):
-    """Cari folder data Kontools lama: <lokasi>/**/Kontools*/(Kontools/)data/profiles.json (kedalaman terbatas)."""
+    """Cari data versi portabel di lokasi umum dengan kedalaman terbatas."""
     home = Path.home()
     roots = [home / "Downloads", home / "Desktop", home / "Documents", home]
     found = []
@@ -49,9 +50,11 @@ def find_old_data_dirs(exclude: Path):
                         continue
                     seen.add(key)
                     app_dir = d.parent
-                    # pastikan ini memang Kontools (punya folder app/ dengan flow.py, atau config Kontools)
-                    is_kontools = (app_dir / "app" / "flow.py").exists() or "kontools" in str(app_dir).lower()
-                    if is_kontools and _accounts(d):
+                    folder_name = "".join(c for c in app_dir.name.lower() if c.isalnum())
+                    is_portable = ((app_dir / "app" / "flow.py").is_file()
+                                   or "kontools" in str(app_dir).lower()
+                                   or (folder_name.startswith("kolakdurian") and (app_dir / "config.json").is_file()))
+                    if is_portable and _accounts(d):
                         found.append(d)
             except Exception:
                 continue
@@ -88,6 +91,8 @@ def import_old(src: Path, dest: Path, old_config: Path = None, dest_config: Path
         meta = json.loads(meta_f.read_text(encoding="utf-8")) if meta_f.exists() else {}
     except Exception:
         meta = {}
+    if not isinstance(meta, dict):
+        meta = {}
     meta["imported_from"] = str(src)
     meta["imported_at"] = time.time()
     meta_f.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -95,7 +100,7 @@ def import_old(src: Path, dest: Path, old_config: Path = None, dest_config: Path
 
 
 def auto_import_if_fresh(dest: Path, dest_config: Path):
-    """Dipanggil saat start versi installer: kalau belum ada akun, bawa otomatis dari Kontools lama."""
+    """Bawa akun dari versi portabel ketika instalasi belum memiliki akun."""
     if _accounts(dest):
         return None
     try:
@@ -114,6 +119,8 @@ def auto_import_if_fresh(dest: Path, dest_config: Path):
     try:
         meta = json.loads(meta_f.read_text(encoding="utf-8")) if meta_f.exists() else {}
     except Exception:
+        meta = {}
+    if not isinstance(meta, dict):
         meta = {}
     meta["auto_import_done"] = True
     dest.mkdir(parents=True, exist_ok=True)

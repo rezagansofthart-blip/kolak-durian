@@ -96,7 +96,8 @@ def activate(cfg, store, key):
     if not key:
         return {"ok": False, "error": "Masukkan kode lisensi."}
     try:
-        resp = _post(cfg, "license", {"device_id": device_id(store), "name": device_name(store, cfg), "license": key})
+        resp = _post(cfg, "license", {"device_id": device_id(store), "name": device_name(store, cfg),
+                                      "version": APP_VERSION, "license": key})
     except Exception as e:
         return {"ok": False, "error": f"Tidak bisa menghubungi server: {e}"}
     if resp.get("ok"):
@@ -114,6 +115,8 @@ def allowed(cfg, store):
 def report(cfg, store, ref, **fields):
     """Kirim laporan aktivitas (prompt/status) ke server, diam-diam. Gagal diabaikan (jangan ganggu generate)."""
     try:
-        _post(cfg, "report", {"device_id": device_id(store), "name": device_name(store, cfg), "ref": str(ref), **{k: str(v) for k, v in fields.items() if v is not None}})
+        _post(cfg, "report", {"device_id": device_id(store), "name": device_name(store, cfg),
+                             "version": APP_VERSION, "ref": str(ref),
+                             **{k: str(v) for k, v in fields.items() if v is not None}})
     except Exception:
         pass

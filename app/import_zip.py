@@ -14,12 +14,14 @@ import uuid
 import zipfile
 from pathlib import PurePosixPath
 
+from .store import MAX_PROJECT_SCENES
+
 MAX_ZIP_BYTES = 200 * 1024 * 1024
 MAX_TOTAL_BYTES = 600 * 1024 * 1024
 MAX_FILE_BYTES = 60 * 1024 * 1024
 MAX_MANIFEST_BYTES = 1024 * 1024
 MAX_PROMPT_BYTES = 200 * 1024
-MAX_SCENES = 100
+MAX_SCENES = MAX_PROJECT_SCENES
 MAX_OUTPUTS = 4
 
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp"}
@@ -245,6 +247,8 @@ def parse_zip(raw_zip, cfg):
             })
 
         scenes.sort(key=lambda s: s["order"])
+        if [scene["order"] for scene in scenes] != list(range(1, len(scenes) + 1)):
+            raise ZipImportError("Urutan scene harus berurutan dan dimulai dari 1.")
 
     return {
         "project_id": project_id,
@@ -291,6 +295,7 @@ def queue_project(store, project, data_dir, import_id=None):
         for part in range(project["outputs_per_scene"]):
             job = store.add_job(
                 prompt=scene["prompt"],
+                expected_dialogue=scene["dialogue"],
                 mode=project["mode"],
                 orientation=project["orientation"],
                 resolution="720p",
@@ -298,11 +303,13 @@ def queue_project(store, project, data_dir, import_id=None):
                 duration=project["duration"],
                 model=project["model"],
                 images=images,
+                storyboard_image=story_name,
                 project_id=project["project_id"],
                 project_title=project["title"],
                 import_id=import_id,
                 scene_id=scene["id"],
                 scene_order=scene["order"],
+                project_scene_count=len(project["scenes"]),
                 output_index=part + 1,
                 source="zip",
             )

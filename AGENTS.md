@@ -140,7 +140,7 @@ Tanpa Windows dan tanpa akun Google pun sebagian besar bisa diuji.
 
 ```bash
 pip install -r requirements.txt
-python -m py_compile app/*.py kontools.py        # sintaks Python
+python -m py_compile app/*.py kolakdurian.py     # sintaks Python
 node --check static/app.js                         # sintaks JavaScript
 python tools/check_fresh.py                        # tidak ada data pribadi
 ```

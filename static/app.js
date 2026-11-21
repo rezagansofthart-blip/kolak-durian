@@ -1,7 +1,10 @@
 /* Kolak Durian – front-end */
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
-const setT = (sel, v) => { const e = document.querySelector(sel); if (e) e.textContent = v; };
+const setT = (sel, v) => {
+  const element = document.querySelector(sel);
+  if (element && element.textContent !== String(v)) element.textContent = v;
+};
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 const ICONS = {
@@ -28,9 +31,9 @@ const ICONS = {
 };
 
 const MODES = {
-  text: { name: "Text to Video", desc: "Video dari teks prompt saja.", slots: [] },
-  frames: { name: "Frames to Video", desc: "Mulai (dan opsional akhiri) dari gambar yang kamu pilih.", slots: ["Frame awal", "Frame akhir"] },
-  ingredients: { name: "Ingredients to Video", desc: "Gabungkan hingga 3 gambar referensi (karakter, objek, gaya).", slots: ["Bahan 1", "Bahan 2", "Bahan 3"] },
+  text: { name: "Teks ke video", label: "Teks", desc: "Video dari prompt teks.", slots: [] },
+  frames: { name: "Frame ke video", label: "Frame", desc: "Pilih gambar awal dan, jika perlu, gambar akhir.", slots: ["Frame awal", "Frame akhir"] },
+  ingredients: { name: "Referensi ke video", label: "Referensi", desc: "Gunakan hingga tiga gambar karakter, objek, atau gaya.", slots: ["Bahan 1", "Bahan 2", "Bahan 3"] },
 };
 const STEP_KEYS = ["open", "credits_before", "project", "mode", "prompt", "generate", "download", "credits_after"];
 const RUN = ["opening", "preparing", "generating", "downloading", "checking"];
@@ -38,7 +41,7 @@ const RUN = ["opening", "preparing", "generating", "downloading", "checking"];
 const ui = {
   mode: "text", orientation: "landscape", resolution: "720p", quality: "720p", count: 1,
   files: {}, // slot index -> File
-  filter: "all", page: "generator", state: null, cardSig: {}, settingsLoaded: false,
+  filter: "all", page: "generator", state: null, cardSig: {}, previews: [],
 };
 
 /* ---------------- api ---------------- */
@@ -50,6 +53,7 @@ async function api(path, opts = {}) {
   return data;
 }
 const post = (p, body) => api(p, { method: "POST", headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : "{}" });
+const put = (p, body) => api(p, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
 function toast(msg, kind = "") {
   const t = document.createElement("div");
@@ -76,13 +80,22 @@ function confirmBox(title, text, yes = "Ya, lanjut", checkLabel = "") {
 }
 
 /* ---------------- navigation ---------------- */
-const TITLES = { generator: "Studio", accounts: "Akun", activity: "Aktivitas", tutorial: "Tutorial", settings: "Pengaturan" };
+const TITLES = { generator: "Studio video", editor: "Editor Video", accounts: "Kelola akun", activity: "Aktivitas", tutorial: "Panduan penggunaan", settings: "Pengaturan" };
 function go(page) {
+  const previousPage = ui.page;
   ui.page = page;
-  $$(".nav-item").forEach((n) => n.classList.toggle("active", n.dataset.page === page));
+  $$(".nav-item").forEach((n) => {
+    const active = n.dataset.page === page;
+    n.classList.toggle("active", active);
+    if (active) n.setAttribute("aria-current", "page");
+    else n.removeAttribute("aria-current");
+  });
   $$(".page").forEach((p) => p.classList.toggle("active", p.id === `page-${page}`));
   $("#pageTitle").textContent = TITLES[page];
-  if (page === "settings") loadSettings();
+  if (page === "settings") {
+    loadSettings().catch((err) => toast(err.message, "err"));
+  }
+  if (previousPage !== page) window.dispatchEvent(new CustomEvent("kd-page-change", { detail: page }));
   if (ui.state) render(ui.state);
 }
 $$(".nav-item").forEach((n) => n.addEventListener("click", () => go(n.dataset.page)));
@@ -90,27 +103,43 @@ $$(".nav-item").forEach((n) => n.addEventListener("click", () => go(n.dataset.pa
 /* ---------------- composer ---------------- */
 function renderModeMenu() {
   $("#modeMenu").innerHTML = Object.entries(MODES).map(([k, m]) => `
-    <button type="button" class="mode-opt ${k === ui.mode ? "on" : ""}" data-mode="${k}">
+    <button type="button" class="mode-opt ${k === ui.mode ? "on" : ""}" data-mode="${k}" aria-pressed="${k === ui.mode}">
       <span class="mode-ico">${ICONS[k]}</span><span><b>${m.name}</b><small>${m.desc}</small></span>
     </button>`).join("");
   $("#modeIco").innerHTML = ICONS[ui.mode];
   $("#modeName").textContent = MODES[ui.mode].name;
 }
-$("#modeBtn").addEventListener("click", (e) => { e.stopPropagation(); $("#modeMenu").classList.toggle("open"); });
-document.addEventListener("click", () => $("#modeMenu").classList.remove("open"));
+function showModeMenu(open) {
+  $("#modeMenu").classList.toggle("open", open);
+  $("#modeBtn").setAttribute("aria-expanded", String(open));
+}
+$("#modeBtn").addEventListener("click", (e) => {
+  e.stopPropagation();
+  showModeMenu(!$("#modeMenu").classList.contains("open"));
+});
+document.addEventListener("click", (e) => { if (!e.target.closest(".mode-picker")) showModeMenu(false); });
+$(".mode-picker").addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && $("#modeMenu").classList.contains("open")) {
+    showModeMenu(false);
+    $("#modeBtn").focus();
+  }
+});
 $("#modeMenu").addEventListener("click", (e) => {
   const b = e.target.closest("[data-mode]");
   if (!b) return;
-  ui.mode = b.dataset.mode;
-  ui.files = {};
+  if (ui.mode !== b.dataset.mode) {
+    ui.mode = b.dataset.mode;
+    ui.files = {};
+  }
   renderModeMenu(); renderSlots(); renderSummary();
+  showModeMenu(false);
+  $("#modeBtn").focus();
 });
 
 $$(".seg").forEach((seg) => seg.addEventListener("click", (e) => {
   const b = e.target.closest("button");
   if (!b) return;
-  $$("button", seg).forEach((x) => x.classList.toggle("on", x === b));
-  ui[seg.dataset.name] = b.dataset.val;
+  setSeg(seg.dataset.name, b.dataset.val);
   renderSummary();
 }));
 
@@ -122,9 +151,11 @@ $$("[data-step]").forEach((b) => b.addEventListener("click", () => {
 
 const dur = $("#durRange");
 function updDur() {
-  const p = ((dur.value - dur.min) / (dur.max - dur.min)) * 100;
+  const p = ((dur.value - dur.min) / Math.max(1, dur.max - dur.min)) * 100;
   dur.style.setProperty("--p", p + "%");
   $("#durVal").textContent = `${dur.value} detik`;
+  $("#durMax").textContent = `${dur.max} dtk`;
+  dur.setAttribute("aria-valuetext", `${dur.value} detik`);
   $("#durVal").title = dur.value < 3 ? "Flow minimal 3 detik: video dibuat 3 detik lalu dipotong otomatis" : "";
   renderSummary();
 }
@@ -137,6 +168,8 @@ $("#modelSel").addEventListener("change", renderSummary);
 /* slots */
 let pickSlot = 0;
 function renderSlots() {
+  ui.previews.forEach((url) => URL.revokeObjectURL(url));
+  ui.previews = [];
   const m = MODES[ui.mode];
   $("#attachBox").classList.toggle("hidden", !m.slots.length);
   $("#attachTitle").textContent = ui.mode === "frames" ? "Frame gambar" : "Bahan / referensi";
@@ -146,16 +179,25 @@ function renderSlots() {
   $("#slots").innerHTML = m.slots.map((label, i) => {
     const f = ui.files[i];
     if (f) {
-      return `<div class="slot" data-slot="${i}"><img src="${URL.createObjectURL(f)}"><span class="tag">${label}</span><button type="button" class="rm" data-rm="${i}">✕</button></div>`;
+      const url = URL.createObjectURL(f);
+      ui.previews.push(url);
+      return `<div class="slot" data-slot="${i}"><button class="slot-pick" type="button" aria-label="Ganti ${label}"><img src="${url}" alt=""><span class="tag">${label}</span></button><button type="button" class="rm" data-rm="${i}" aria-label="Hapus ${label}">✕</button></div>`;
     }
-    return `<div class="slot" data-slot="${i}">
+    return `<div class="slot" data-slot="${i}"><button class="slot-pick" type="button">
       <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>
-      <span>${label}${ui.mode === "frames" && i === 1 ? " (opsional)" : ""}</span></div>`;
+      <span>${label}${ui.mode === "frames" && i === 1 ? " (opsional)" : ""}</span></button></div>`;
   }).join("");
 }
 $("#slots").addEventListener("click", (e) => {
   const rm = e.target.closest("[data-rm]");
-  if (rm) { e.stopPropagation(); delete ui.files[rm.dataset.rm]; renderSlots(); renderSummary(); return; }
+  if (rm) {
+    e.stopPropagation();
+    delete ui.files[rm.dataset.rm];
+    renderSlots();
+    renderSummary();
+    $(`[data-slot="${rm.dataset.rm}"] .slot-pick`)?.focus();
+    return;
+  }
   const s = e.target.closest("[data-slot]");
   if (!s) return;
   pickSlot = Number(s.dataset.slot);
@@ -205,39 +247,45 @@ async function importZip(f) {
   const btn = $("#zipBtn");
   const fd = new FormData();
   fd.append("file", f);
+  const request = (ui.zipRequest || 0) + 1;
+  ui.zipRequest = request;
   btn.disabled = true;
   try {
     const p = await api("/api/imports?dry_run=true", { method: "POST", body: fd });
-    if (p.existing_jobs) { toast(`Project “${p.title}” sudah diimpor (${p.existing_jobs} video). Hapus job lama dulu untuk mengimpor ulang.`, "err"); return; }
+    if (ui.zipRequest !== request) return;
+    if (p.existing_jobs) { toast(`Proyek “${p.title}” sudah diimpor (${p.existing_jobs} video). Hapus kartu video lama sebelum mengimpor ulang.`, "err"); return; }
     ui.zip = { file: f, preview: p };
     setSeg("quality", p.quality);
     renderZip();
     toast(`ZIP “${p.title}” siap. Pilih 360p / 720p lalu tekan Generate.`, "ok");
   } catch (err) {
-    toast(err.message, "err");
+    if (ui.zipRequest === request) toast(err.message, "err");
   } finally {
-    btn.disabled = false;
+    if (ui.zipRequest === request) btn.disabled = false;
   }
 }
 function setSeg(name, val) {
   const seg = $(`.seg[data-name="${name}"]`);
   const b = seg && $(`button[data-val="${val}"]`, seg);
   if (!b) return;
-  $$("button", seg).forEach((x) => x.classList.toggle("on", x === b));
+  $$("button", seg).forEach((x) => {
+    x.classList.toggle("on", x === b);
+    x.setAttribute("aria-pressed", String(x === b));
+  });
   ui[name] = val;
 }
 function renderZip() {
   const p = ui.zip?.preview;
   $("#zipDrop").classList.toggle("loaded", !!p);
   $("#zipClear").classList.toggle("hidden", !p);
-  $("#zipBtn").textContent = p ? "Ganti ZIP" : "Upload ZIP";
+  $("#zipBtn").textContent = p ? "Ganti ZIP" : "Pilih ZIP";
   $("#composer").classList.toggle("zip-mode", !!p);
   // yang diambil dari ZIP diredupkan; hanya "Kualitas generate" dan tombol Generate yang dipakai
-  [".mode-picker", ".prompt-box", "#attachBox", ...$$("#composer .opt").filter((o) => !$('.seg[data-name="quality"]', o)).map((o) => o)]
-    .forEach((x) => (typeof x === "string" ? $$(x) : [x]).forEach((el) => el.classList.toggle("zip-off", !!p)));
+  [$(".mode-picker"), $(".prompt-field"), $("#attachBox"), ...$$("#composer .opt").filter((o) => !$('.seg[data-name="quality"]', o))]
+    .forEach((el) => { el.classList.toggle("zip-off", !!p); el.inert = !!p; });
   $("#zipText").innerHTML = p
-    ? `<b>ZIP siap: ${esc(p.title)}</b><span>${p.videos} video · ${esc(p.aspect_ratio)} · ${p.duration} dtk · ${esc(p.model)} (dari ZIP). Pilih 360p / 720p di atas lalu tekan Generate.</span>`
-    : `<b>Impor project Story Creator</b><span>Upload / tarik file ZIP ke sini, pilih 360p / 720p, lalu tekan Generate.</span>`;
+    ? `<b>${esc(p.title)}</b><span>${p.videos} video · ${esc(p.aspect_ratio)} · ${p.duration} dtk. Siap masuk antrean.</span>`
+    : "<b>Proyek Story Creator</b><span>Pilih atau seret arsip ZIP.</span>";
   renderSummary();
 }
 ["dragover", "dragleave", "drop"].forEach((ev) => $("#slots").addEventListener(ev, (e) => {
@@ -270,17 +318,11 @@ function costPer() {
 }
 function renderSummary() {
   const z = ui.zip?.preview;
-  $(".gen-label").lastChild.textContent = z ? `Generate ${z.videos} scene` : "Generate";
+  $("#genLabel").textContent = z ? `Generate ${z.videos} video` : "Generate";
   if (z) { $("#genCost").textContent = z.credits[ui.quality] ?? "?"; return; }
   const n = promptCount() * ui.count;
   const cost = costPer();
   $("#genCost").textContent = n > 1 ? `${cost} × ${n}` : cost;
-  setT("#costLabel", `${cost} kredit / video`);
-  if (!$("#summary")) return;
-  $("#summary").innerHTML = [
-    MODES[ui.mode].name, ui.orientation === "landscape" ? "16:9" : "9:16", `${ui.quality} generate`, `${ui.resolution} unduh`, `${dur.value}s`,
-    $("#modelSel").value || "Model", n > 1 ? `${n} video` : "1 video",
-  ].map((x) => `<span>${esc(x)}</span>`).join("");
 }
 
 $("#composer").addEventListener("submit", async (e) => {
@@ -288,7 +330,7 @@ $("#composer").addEventListener("submit", async (e) => {
   if (ui.zip) return generateZip();
   const prompt = $("#prompt").value.trim();
   if (!prompt) { toast("Tulis prompt dulu ya.", "err"); $("#prompt").focus(); return; }
-  if (ui.mode === "ingredients" && !Object.keys(ui.files).length) { toast("Mode Ingredients butuh minimal 1 gambar.", "err"); return; }
+  if (ui.mode === "ingredients" && !Object.keys(ui.files).length) { toast("Pilih minimal satu gambar referensi.", "err"); return; }
   if (ui.mode === "frames" && !ui.files[0]) { toast("Pilih gambar frame awal dulu.", "err"); return; }
   if (ui.state && !ui.state.profiles.length && !ui.state.config.demo_mode) {
     toast("Belum ada akun Flow. Tambahkan akun dulu.", "err"); openAdd(); return;
@@ -311,9 +353,12 @@ $("#composer").addEventListener("submit", async (e) => {
     toast(`${r.created.length} video masuk antrean.`, "ok");
     $("#prompt").value = ""; $("#charCount").textContent = "0";
     renderSummary();
-    ui.filter = "all"; $$(".tab").forEach((t) => t.classList.toggle("active", t.dataset.filter === "all"));
+    setFilter("all");
     refresh();
-  } catch (err) { if (/^LISENSI|^DIBLOKIR/.test(err.message)) { ui._licClosed = false; refresh(); } toast(err.message.replace(/^(LISENSI|DIBLOKIR):\s*/, ""), "err"); }
+  } catch (err) {
+    if (/^(LISENSI|DIBLOKIR):/.test(err.message)) refresh();
+    toast(err.message.replace(/^(LISENSI|DIBLOKIR):\s*/, ""), "err");
+  }
   finally { setTimeout(() => (btn.disabled = false), 400); }
 });
 
@@ -327,20 +372,25 @@ async function generateZip() {
     toast(`${r.videos} video dari “${r.title}” masuk antrean (${r.quality}).`, "ok");
     ui.zip = null;
     renderZip();
-    ui.filter = "all"; $$(".tab").forEach((t) => t.classList.toggle("active", t.dataset.filter === "all"));
+    setFilter("all");
     refresh();
   } catch (err) { toast(err.message, "err"); }
   finally { setTimeout(() => (btn.disabled = false), 400); }
 }
 
 /* ---------------- results ---------------- */
+function setFilter(filter) {
+  ui.filter = filter;
+  $$(".tab").forEach((tab) => {
+    const active = tab.dataset.filter === filter;
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-pressed", String(active));
+  });
+  if (ui.state) renderResults(ui.state);
+}
 $("#filterTabs").addEventListener("click", (e) => {
-  const t = e.target.closest(".tab");
-  if (!t) return;
-  ui.filter = t.dataset.filter;
-  $$(".tab").forEach((x) => x.classList.toggle("active", x === t));
-  ui.cardSig = {};
-  renderResults(ui.state);
+  const tab = e.target.closest(".tab");
+  if (tab) setFilter(tab.dataset.filter);
 });
 
 function fmtDur(sec) {
@@ -389,7 +439,8 @@ function cardHTML(j) {
 
   const meta = [
     j.project_title ? `${j.project_title}${j.scene_id ? ` · ${j.scene_id}` : ""}` : null,
-    MODES[j.mode]?.name.replace(" to Video", ""), ratio, `${j.duration}s`, j.quality && j.quality !== "720p" ? `${j.quality} gen` : null, (j.resolution_got || (j.quality === "360p" ? "360p" : j.resolution)).toUpperCase().replace("P", "p"), j.model_used || j.model, j.cost ? `${j.cost} kredit` : null,
+    j.manual_scene ? "Klip manual" : null, j.prompt_draft ? "Ada draf prompt" : null,
+    MODES[j.mode]?.label, ratio, `${j.duration} dtk`, j.quality && j.quality !== "720p" ? `${j.quality} gen` : null, (j.resolution_got || (j.quality === "360p" ? "360p" : j.resolution) || "").toUpperCase().replace("P", "p"), j.model_used || j.model, j.cost ? `${j.cost} kredit` : null,
   ].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join("")
     + (j.profile_name ? `<span class="acc-chip">● ${esc(j.profile_name)}</span>` : "")
     + (j.credits_after != null ? `<span>sisa ${j.credits_after}</span>` : "");
@@ -399,9 +450,13 @@ function cardHTML(j) {
     actions += `<button class="dl-btn" title="Simpan ke folder Downloads" data-job-act="download" data-id="${j.id}">${ICONS.dl}Unduh</button>`;
     actions += `<button class="icon-btn" title="Buka di folder" data-job-act="reveal" data-id="${j.id}">${ICONS.folder}</button>`;
   }
-  const madeInFlow = j.status === "failed" && (j.steps_done || []).includes("generate") && j.profile_id;
-  if (madeInFlow) actions += `<button class="dl-btn" title="Video sudah jadi di Flow: unduh lagi tanpa generate (tanpa kredit)" data-job-act="redownload" data-id="${j.id}">${ICONS.dl}Unduh ulang</button>`;
-  if (["failed", "cancelled", "done"].includes(j.status)) actions += `<button class="icon-btn" title="Generate ulang (memakai kredit lagi)" data-job-act="retry" data-id="${j.id}">${ICONS.retry}</button>`;
+  if (j.can_redownload === true) actions += `<button class="dl-btn" title="Video sudah jadi di Flow: unduh lagi tanpa generate (tanpa kredit)" data-job-act="redownload" data-id="${j.id}">${ICONS.dl}Unduh ulang</button>`;
+  if (j.status === "done" && j.video_file && !j.project_id && ui.state?.merge_projects?.some((p) => p.missing_scenes?.length)) actions += `<button class="dl-btn" data-job-act="assign" data-id="${j.id}">Gunakan sebagai scene</button>`;
+  if (j.manual_scene) actions += `<button class="dl-btn" data-job-act="unassign" data-id="${j.id}">Lepas dari proyek</button>`;
+  else if (["failed", "cancelled", "done"].includes(j.status)) {
+    actions += `<button class="dl-btn" data-job-act="edit" data-id="${j.id}">Edit prompt</button>`;
+    actions += `<button class="icon-btn" title="Generate ulang (memakai kredit lagi)" data-job-act="retry" data-id="${j.id}">${ICONS.retry}</button>`;
+  }
   actions += `<button class="icon-btn" title="Salin prompt" data-job-act="copy" data-id="${j.id}">${ICONS.copy}</button>`;
   if (running || j.status === "queued") actions += `<button class="icon-btn danger" title="Batalkan" data-job-act="cancel" data-id="${j.id}">${ICONS.stop}</button>`;
   else actions += `<button class="icon-btn danger" title="Hapus" data-job-act="delete" data-id="${j.id}">${ICONS.trash}</button>`;
@@ -449,13 +504,17 @@ function renderMerges(st) {
   const box = $("#mergeList");
   if (!box) return;
   const merges = st.merges || [];
+  const signature = JSON.stringify(merges);
+  if (ui.mergeCards === signature) return;
+  ui.mergeCards = signature;
   box.classList.toggle("hidden", merges.length === 0);
   box.innerHTML = merges.map((m) => {
     let actions = "";
     if (m.status === "running") {
       actions = `<div class="spinner"></div><span class="merge-status">Menggabungkan…</span>`;
     } else if (m.status === "failed") {
-      actions = `<span class="merge-status" title="${esc(m.error || "")}">Gagal menggabungkan</span>`;
+      actions = `<span class="merge-status" title="${esc(m.error || "")}">Gagal menggabungkan</span>
+        <button class="icon-btn danger" title="Hapus gabungan yang gagal" data-merge-act="delete" data-id="${m.id}">${ICONS.trash}</button>`;
     } else {
       actions = `<button class="icon-btn" title="Putar gabungan" data-merge-act="play" data-id="${m.id}">${ICONS.expand}</button>
         <button class="dl-btn" title="Simpan ke folder Downloads" data-merge-act="download" data-id="${m.id}">${ICONS.dl}Unduh</button>
@@ -488,6 +547,66 @@ $("#mergeList").addEventListener("click", async (e) => {
   }
 });
 
+function renderMergePicker(st) {
+  const projects = st?.merge_projects || [];
+  const picker = $("#mergeProject");
+  const signature = JSON.stringify(projects);
+  if (ui.mergeChoices !== signature) {
+    const selected = picker.value;
+    const ready = projects.filter((project) => project.ready);
+    const options = [new Option("Pilih proyek", "")];
+    options[0].disabled = true;
+    for (const project of projects) {
+      const size = project.scene_count ? `${project.scene_count} scene` : "Urutan scene tidak tersedia";
+      const status = project.merging ? " · Sedang digabung"
+        : project.ready ? ""
+        : project.scene_count && Number.isInteger(project.completed_scenes) ? ` · ${project.completed_scenes} selesai` : " · Belum siap";
+      const label = `${project.title} · ${size}${status}`;
+      const option = new Option(label, project.project_id);
+      option.disabled = !project.ready;
+      options.push(option);
+    }
+    picker.replaceChildren(...options);
+    picker.value = ready.some((project) => project.project_id === selected) ? selected
+      : ready.length === 1 ? ready[0].project_id : "";
+    $("#mergeChoice").classList.toggle("hidden", !projects.length);
+    const missing = projects.length === 1 ? projects[0].missing_scenes || [] : [];
+    const missingLabel = missing.slice(0, 8).map((n) => String(n).padStart(2, "0")).join(", ");
+    $("#mergeHint").textContent = ready.length ? "Scene proyek yang dipilih akan disusun sesuai urutan."
+      : missing.length ? `Scene belum terisi: ${missingLabel}${missing.length > 8 ? ` dan ${missing.length - 8} lainnya` : ""}. Coba ulang scene atau pilih Gunakan sebagai scene pada klip manual.`
+      : projects.length ? "Selesaikan semua scene atau tunggu penggabungan yang sedang berjalan."
+      : "Impor proyek Story Creator dan buat videonya sebelum menggabungkan scene.";
+    ui.mergeChoices = signature;
+  }
+  $("#mergeSubmit").disabled = ui.merging === true || !projects.some((project) => project.ready && project.project_id === picker.value);
+  picker.disabled = ui.merging === true;
+}
+
+$("#mergeProject").addEventListener("change", () => {
+  $("#mergeError").textContent = "";
+  renderMergePicker(ui.state);
+});
+$("#mergeCancel").addEventListener("click", () => $("#mergeDialog").close());
+$("#mergeForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const projectId = $("#mergeProject").value;
+  if ($("#mergeSubmit").disabled || !projectId) return;
+  ui.merging = true;
+  $("#mergeError").textContent = "";
+  renderMergePicker(ui.state);
+  try {
+    const result = await post("/api/merge", { project_id: projectId });
+    $("#mergeDialog").close();
+    toast(result.reused ? `Gabungan “${result.title}” sudah siap.` : `Menggabungkan ${result.scenes} scene “${result.title}”…`, "ok");
+    refresh();
+  } catch (err) {
+    $("#mergeError").textContent = err.message;
+  } finally {
+    ui.merging = false;
+    renderMergePicker(ui.state);
+  }
+});
+
 function renderResults(st) {
   const box = $("#results");
   const rank = (j) => (RUN.includes(j.status) ? 0 : j.status === "queued" ? 1 : 2);
@@ -500,10 +619,24 @@ function renderResults(st) {
     return b.created - a.created;
   });
   $("#emptyState").classList.toggle("hidden", jobs.length > 0 || (st.merges || []).length > 0);
+  if (!jobs.length) {
+    const empty = {
+      all: ["Belum ada video", "Mulai dengan sebuah prompt atau impor proyek Story Creator."],
+      active: ["Antrean kosong", "Video yang menunggu atau diproses akan tampil di sini."],
+      done: ["Belum ada video selesai", "Video yang siap diputar atau diunduh akan tampil di sini."],
+      failed: ["Tak ada video gagal", "Video yang gagal atau dibatalkan akan tampil di sini."],
+    }[ui.filter];
+    setT("#emptyTitle", empty[0]);
+    setT("#emptyMessage", empty[1]);
+    $("#emptyAction").classList.toggle("hidden", ui.filter !== "all" || !!ui.zip);
+  }
   const ids = new Set(jobs.map((j) => j.id));
   $$(".card", box).forEach((c) => { if (!ids.has(c.dataset.id)) { c.remove(); delete ui.cardSig[c.dataset.id]; } });
   jobs.forEach((j, i) => {
-    const sig = [j.status, j.step, (j.steps_done || []).length, j.video_file, j.profile_name, j.error, j.credits_after, j.slot].join("|");
+    const sig = JSON.stringify([j.status, j.step, j.steps_done, j.video_file, j.profile_name, j.error,
+      j.credits_after, j.slot, j.can_redownload, j.resolution_got, j.model_used, j.cost, j.screenshot,
+      j.created, j.finished, j.started, j.demo, j.prompt, j.project_id, j.scene_id, j.manual_scene, j.prompt_draft,
+      st.merge_projects?.some((p) => p.missing_scenes?.length)]);
     let el = box.querySelector(`.card[data-id="${j.id}"]`);
     if (!el) {
       el = document.createElement("div");
@@ -530,7 +663,11 @@ $("#results").addEventListener("click", async (e) => {
   if (!b) return;
   const id = b.dataset.id, act = b.dataset.jobAct;
   const job = ui.state.jobs.find((j) => j.id === id);
+  if (!job) return;
   try {
+    if (act === "edit") { openSceneEditor(job); return; }
+    if (act === "assign") { openSceneAssignment(job); return; }
+    if (act === "unassign") { await put(`/api/jobs/${id}/scene`, { project_id: null }); toast("Klip dilepas dari proyek."); }
     if (act === "copy") { await navigator.clipboard.writeText(job.prompt); toast("Prompt disalin."); return; }
     if (act === "expand") { openPlayer(job); return; }
     if (act === "cancel") { await post(`/api/jobs/${id}/cancel`); toast("Membatalkan…"); }
@@ -542,6 +679,333 @@ $("#results").addEventListener("click", async (e) => {
     refresh();
   } catch (err) { toast(err.message, "err"); }
 });
+
+/* ---------------- scene dan koneksi AI ---------------- */
+function openSceneEditor(job) {
+  ui.editScene = job;
+  clearSceneChatGPTPacket();
+  $("#scenePrompt").value = job.prompt_draft || job.prompt || "";
+  $("#sceneInstruction").value = "";
+  $("#sceneSuggestion").value = "";
+  $("#sceneSuggestionBox").open = false;
+  setT("#sceneAIStatus", "");
+  const names = [...new Set([...(Array.isArray(job.images) ? job.images : []), job.storyboard_image])].filter(
+    (name) => typeof name === "string" && name && !name.includes("/") && !name.includes("\\"));
+  $("#sceneIncludeReferences").checked = false;
+  $("#sceneReferenceOption").classList.toggle("hidden", names.length === 0);
+  setT("#sceneReferenceLabel", `Sertakan ${names.length} gambar referensi`);
+  $("#sceneReferencePreview").replaceChildren(...names.map((name, index) => {
+    const image = document.createElement("img");
+    image.src = `/uploads/${encodeURIComponent(name)}`;
+    image.alt = name === job.storyboard_image ? "Storyboard scene" : `Gambar referensi ${index + 1}`;
+    return image;
+  }));
+  $("#sceneReferencePreview").classList.add("hidden");
+  $("#sceneEditDialog details").open = false;
+  const history = [...new Set([job.original_prompt || job.prompt, ...(job.prompt_history || []), job.prompt])].filter(Boolean);
+  setT("#sceneOriginal", history.join("\n\n────────\n\n"));
+  setT("#sceneEditInfo", [job.project_title, job.scene_id, job.model].filter(Boolean).join(" · "));
+  setT("#sceneFlowError", job.error || "");
+  setT("#sceneEditError", "");
+  $("#sceneEditDialog").showModal();
+  renderSceneModel();
+  renderSceneBrowserDraft();
+}
+
+function openSceneAssignment(job) {
+  ui.assignClip = job.id;
+  const projects = (ui.state?.merge_projects || []).filter((p) => p.missing_scenes?.length && !p.merging);
+  $("#assignProject").replaceChildren(...projects.map((p) => new Option(p.title, p.project_id)));
+  $("#assignProject").dispatchEvent(new Event("change"));
+  setT("#assignSceneError", "");
+  $("#assignSceneDialog").showModal();
+}
+$("#assignProject").addEventListener("change", () => {
+  const project = ui.state?.merge_projects?.find((p) => p.project_id === $("#assignProject").value);
+  const slots = project?.missing_scenes || [];
+  $("#assignOrder").replaceChildren(...slots.map((order) => new Option(`Scene ${String(order).padStart(2, "0")}`, order)));
+  $("#assignSceneSubmit").disabled = !slots.length;
+});
+$("#assignSceneForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = $("#assignSceneSubmit");
+  if (button.disabled) return;
+  button.disabled = true;
+  const scene = Number($("#assignOrder").value);
+  try {
+    await put(`/api/jobs/${ui.assignClip}/scene`, { project_id: $("#assignProject").value, scene_order: scene });
+    $("#assignSceneDialog").close();
+    toast(`Klip dipasang ke Scene ${scene}.`, "ok");
+    await refresh();
+  } catch (error) { setT("#assignSceneError", error.message); }
+  finally { button.disabled = false; }
+});
+$("#assignSceneClose").onclick = () => $("#assignSceneDialog").close();
+$("#sceneEditClose").onclick = () => $("#sceneEditDialog").close();
+
+async function saveScene(retry) {
+  const form = $("#sceneEditForm");
+  if (ui.savingScene || !form.reportValidity()) return;
+  const job = ui.editScene;
+  const prompt = $("#scenePrompt").value;
+  ui.savingScene = true;
+  setT("#sceneEditError", "");
+  try {
+    if (retry) await post(`/api/jobs/${job.id}/retry`, { prompt });
+    else await put(`/api/jobs/${job.id}/prompt`, { prompt });
+    if (ui.editScene === job) $("#sceneEditDialog").close();
+    toast(retry ? "Scene masuk antrean dengan prompt revisi." : "Draf prompt disimpan.", "ok");
+    await refresh();
+  } catch (error) { if (ui.editScene === job) setT("#sceneEditError", error.message); }
+  finally { ui.savingScene = false; }
+}
+$("#sceneSaveDraft").onclick = () => saveScene(false);
+$("#sceneEditForm").onsubmit = (event) => { event.preventDefault(); saveScene(true); };
+
+function sceneRevisionInput() {
+  return { prompt: $("#scenePrompt").value, instruction: $("#sceneInstruction").value,
+    include_images: $("#sceneIncludeReferences").checked };
+}
+const AI_NAMES = { chatgpt: "ChatGPT", muse: "Muse", gemini: "Gemini" };
+const sceneBrowserDrafts = new Map();
+let sceneChatGPTRequest = null;
+
+function renderSceneModel() {
+  const provider = $("#sceneProvider").value;
+  const chatGPT = provider === "chatgpt";
+  setT("#sceneLoginAI", `Masuk ke ${AI_NAMES[provider]}`);
+  setT("#sceneSuggest", chatGPT ? "Siapkan paket revisi" : "Siapkan draf di Chrome");
+  $("#sceneSetupAI").classList.toggle("hidden", chatGPT);
+  if (chatGPT) {
+    setT("#sceneModelHelp", "Masuk langsung di chatgpt.com dan pilih model dari akunmu.");
+    return;
+  }
+  setT("#sceneModelHelp", provider === "muse" ? "Muse memakai model bawaan." :
+    "Pilih model yang tersedia di situs AI sesuai akun yang sedang masuk.");
+}
+
+function sceneBrowserKey(job, provider) {
+  return `${job.id}:${provider}`;
+}
+
+function renderSceneBrowserDraft() {
+  const provider = $("#sceneProvider").value;
+  const chatGPT = provider === "chatgpt";
+  const packetReady = chatGPT && sceneChatGPTRequest?.state === "ready";
+  $("#sceneChatGPTPacket").classList.toggle("hidden", !packetReady);
+  $("#sceneLoginAI").classList.toggle("hidden", packetReady);
+  if (chatGPT) {
+    const requesting = sceneChatGPTRequest?.state === "requesting";
+    $("#sceneSuggest").disabled = requesting;
+    $("#sceneShowAI").classList.add("hidden");
+    setT("#sceneAIStatus", requesting ? "Menyiapkan paket revisi…" : packetReady ? "Paket revisi siap." : "");
+    return;
+  }
+  const name = AI_NAMES[provider];
+  const draft = sceneBrowserDrafts.get(sceneBrowserKey(ui.editScene, provider));
+  const state = draft?.state;
+  const images = draft?.images;
+  const labels = {
+    requesting: `Menyiapkan draf di ${name}…`,
+    pending: `Menyiapkan draf di ${name}${images ? ` dengan ${images} gambar` : ""} di latar belakang…`,
+    ready: `Draf siap di ${name}. Buka Chrome untuk memeriksa isi dan mengirimnya.`,
+    composer: `Buka Chrome untuk masuk atau menyelesaikan verifikasi di ${name}, lalu siapkan ulang draf.`,
+    existing: `Sudah ada isi di tab ${name}. Buka Chrome untuk memeriksanya.`,
+    image: "Prompt sudah terisi. Buka Chrome untuk memeriksa lampiran.",
+    prompt: "Isi prompt perlu diperiksa di Chrome.",
+    setup: `Buka Chrome dan pasang ekstensi di profil ${name}, lalu siapkan ulang draf.`,
+    error: "Draf belum bisa dikonfirmasi. Periksa Chrome atau siapkan ulang.",
+    expired: "Draf sudah kedaluwarsa. Siapkan draf baru.",
+  };
+  $("#sceneSuggest").disabled = state === "requesting" || state === "pending";
+  $("#sceneShowAI").classList.toggle("hidden", !draft?.ticket || state === "expired");
+  setT("#sceneAIStatus", labels[state] || "");
+}
+
+function clearSceneChatGPTPacket() {
+  sceneChatGPTRequest = null;
+  $("#sceneChatGPTPrompt").value = "";
+  $("#sceneChatGPTFiles").replaceChildren();
+  $("#sceneChatGPTFiles").classList.add("hidden");
+  $("#sceneChatGPTPacket").classList.add("hidden");
+}
+
+function invalidateSceneChatGPTPacket() {
+  if (!sceneChatGPTRequest) return;
+  clearSceneChatGPTPacket();
+  renderSceneBrowserDraft();
+}
+
+async function prepareSceneChatGPTPacket(job) {
+  clearSceneChatGPTPacket();
+  const request = { state: "requesting" };
+  sceneChatGPTRequest = request;
+  setT("#sceneEditError", "");
+  renderSceneBrowserDraft();
+  try {
+    const packet = await post(`/api/jobs/${job.id}/manual-revision`, sceneRevisionInput());
+    if (sceneChatGPTRequest !== request) return;
+    $("#sceneChatGPTPrompt").value = packet.prompt;
+    $("#sceneChatGPTFiles").replaceChildren(...packet.images.map(({ name, base64 }) => {
+      const link = document.createElement("a");
+      link.className = "ghost-btn";
+      link.textContent = `Unduh ${name}`;
+      link.href = `data:image/jpeg;base64,${base64}`;
+      link.download = name;
+      return link;
+    }));
+    $("#sceneChatGPTFiles").classList.toggle("hidden", packet.images.length === 0);
+    request.state = "ready";
+  } catch (error) {
+    if (sceneChatGPTRequest !== request) return;
+    clearSceneChatGPTPacket();
+    setT("#sceneEditError", error.message);
+  }
+  renderSceneBrowserDraft();
+}
+
+async function pollSceneBrowserDraft(key, draft) {
+  const deadline = Date.now() + 65000;
+  while (sceneBrowserDrafts.get(key) === draft && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    if (sceneBrowserDrafts.get(key) !== draft) return;
+    try {
+      const result = await api(`/api/browser-ai/status/${encodeURIComponent(draft.ticket)}`);
+      draft.state = result.state;
+      draft.images = result.images;
+    } catch {
+      draft.state = "error";
+    }
+    if (ui.editScene && $("#sceneEditDialog").open) renderSceneBrowserDraft();
+    if (draft.state !== "pending") return;
+  }
+  if (sceneBrowserDrafts.get(key) === draft) {
+    draft.state = "error";
+    if (ui.editScene && $("#sceneEditDialog").open) renderSceneBrowserDraft();
+  }
+}
+
+async function openBrowserAIAccount(button, provider, note) {
+  if (button.disabled) return;
+  button.disabled = true;
+  setT(note, "");
+  try {
+    await post("/api/browser-ai/login", { provider });
+    toast(`Chrome dibuka untuk masuk ke ${AI_NAMES[provider]}.`, "ok");
+  } catch (error) {
+    setT(note, error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+$("#sceneProvider").onchange = () => {
+  clearSceneChatGPTPacket();
+  renderSceneModel();
+  renderSceneBrowserDraft();
+  setT("#sceneEditError", "");
+};
+$("#sceneLoginAI").onclick = (event) => {
+  openBrowserAIAccount(event.currentTarget, $("#sceneProvider").value, "#sceneEditError");
+};
+$$("[data-browser-ai-login]").forEach((button) => button.onclick = () => {
+  openBrowserAIAccount(button, button.dataset.browserAiLogin, "#aiSettingsError");
+});
+$("#sceneIncludeReferences").onchange = () => {
+  $("#sceneReferencePreview").classList.toggle("hidden", !$("#sceneIncludeReferences").checked);
+  invalidateSceneChatGPTPacket();
+};
+$("#scenePrompt").addEventListener("input", invalidateSceneChatGPTPacket);
+$("#sceneInstruction").addEventListener("input", invalidateSceneChatGPTPacket);
+$("#sceneEditDialog").addEventListener("close", clearSceneChatGPTPacket);
+$("#sceneChatGPTCopy").onclick = async () => {
+  const field = $("#sceneChatGPTPrompt");
+  if (!field.value) return;
+  setT("#sceneEditError", "");
+  try {
+    await navigator.clipboard.writeText(field.value);
+    toast("Prompt ChatGPT disalin.", "ok");
+  } catch {
+    field.focus();
+    field.select();
+    setT("#sceneEditError", "Prompt sudah dipilih. Tekan Ctrl+C untuk menyalinnya.");
+  }
+};
+$("#sceneChatGPTOpen").onclick = (event) => {
+  openBrowserAIAccount(event.currentTarget, "chatgpt", "#sceneEditError");
+};
+$("#sceneSetupAI").onclick = () => {
+  setT("#sceneSetupError", "");
+  $("#sceneSetupDialog").showModal();
+};
+$("#sceneSetupClose").onclick = () => $("#sceneSetupDialog").close();
+$$("[data-browser-ai-folder]").forEach((button) => button.onclick = async () => {
+  const note = button.closest("dialog") ? "#sceneSetupError" : "#aiSettingsError";
+  setT(note, "");
+  try { await post("/api/browser-ai/extension-folder"); }
+  catch (error) { setT(note, error.message); }
+});
+$("#sceneSuggest").onclick = async (event) => {
+  if (event.currentTarget.disabled || !$("#scenePrompt").reportValidity()) return;
+  const job = ui.editScene;
+  const provider = $("#sceneProvider").value;
+  if (provider === "chatgpt") return prepareSceneChatGPTPacket(job);
+  const key = sceneBrowserKey(job, provider);
+  const draft = { state: "requesting" };
+  sceneBrowserDrafts.set(key, draft);
+  setT("#sceneEditError", "");
+  renderSceneBrowserDraft();
+  try {
+    const result = await post(`/api/jobs/${job.id}/browser-draft`, { ...sceneRevisionInput(), provider });
+    draft.state = "pending";
+    draft.ticket = result.ticket;
+    draft.images = result.images;
+    if ($("#sceneEditDialog").open) renderSceneBrowserDraft();
+    await pollSceneBrowserDraft(key, draft);
+  } catch (error) {
+    sceneBrowserDrafts.delete(key);
+    if ($("#sceneEditDialog").open) renderSceneBrowserDraft();
+    if (ui.editScene === job && $("#sceneEditDialog").open && $("#sceneProvider").value === provider) {
+      setT("#sceneEditError", error.message);
+    }
+  }
+};
+$("#sceneShowAI").onclick = async (event) => {
+  const button = event.currentTarget;
+  const draft = sceneBrowserDrafts.get(sceneBrowserKey(ui.editScene, $("#sceneProvider").value));
+  if (button.disabled || !draft?.ticket) return;
+  button.disabled = true;
+  setT("#sceneEditError", "");
+  try {
+    await post(`/api/browser-ai/show/${encodeURIComponent(draft.ticket)}`);
+  } catch (error) {
+    setT("#sceneEditError", error.message);
+  } finally {
+    button.disabled = false;
+  }
+};
+$("#sceneReadClipboard").onclick = async () => {
+  setT("#sceneEditError", "");
+  try {
+    const value = (await navigator.clipboard.readText()).trim();
+    if (!value) throw new Error("Clipboard masih kosong. Salin prompt revisi dari Chrome dahulu.");
+    if (new TextEncoder().encode(value).length > 204800) throw new Error("Isi clipboard terlalu panjang untuk satu prompt scene.");
+    $("#sceneSuggestion").value = value;
+    $("#sceneSuggestion").focus();
+  } catch (error) {
+    setT("#sceneEditError", error.name === "NotAllowedError" ? "Chrome memblokir akses clipboard. Tempel hasil revisi ke kolom saran." : error.message);
+  }
+};
+$("#sceneApply").onclick = () => {
+  if (!$("#sceneSuggestion").value.trim()) {
+    setT("#sceneEditError", "Masukkan prompt revisi dahulu.");
+    return;
+  }
+  $("#scenePrompt").value = $("#sceneSuggestion").value;
+  invalidateSceneChatGPTPacket();
+  setT("#sceneEditError", "");
+  $("#scenePrompt").focus();
+};
 
 /* ---------------- accounts ---------------- */
 function accStatus(p, cost) {
@@ -579,10 +1043,10 @@ function renderAccounts(st) {
   const list = $("#accList");
   if (document.activeElement && document.activeElement.closest("#accList input")) return; // jangan ganggu saat mengetik
   $("#accEmpty").classList.toggle("hidden", st.profiles.length > 0);
-  list.innerHTML = st.profiles.map((p, i) => `
+  const markup = st.profiles.map((p, i) => `
     <div class="acc ${p.enabled ? "" : "off"} ${p.in_use ? "inuse" : ""}" data-pid="${p.id}">
       <div class="acc-num">${i + 1}</div>
-      <div class="acc-name"><input value="${esc(p.name)}" data-rename="${p.id}">${p.email
+      <div class="acc-name"><input value="${esc(p.name)}" data-rename="${p.id}" aria-label="Nama akun ${i + 1}">${p.email
         ? `<div class="acc-email" title="${esc(p.google_name ? `${p.google_name} · ${p.email}` : p.email)}">${ICONS.mail}<span>${esc(p.email)}</span></div>`
         : `<div class="acc-email muted">${ICONS.mail}<span>Email terbaca setelah cek kredit</span></div>`}<div class="acc-status">${accStatus(p, cost)}</div></div>
       <div class="acc-credit"><b>${p.credits ?? "—"}</b><small>kredit · ≈ ${p.credits != null ? Math.floor(p.credits / cost) : "?"} video</small></div>
@@ -598,6 +1062,12 @@ function renderAccounts(st) {
         <button class="icon-btn danger" title="Hapus akun" data-acc="delete" data-id="${p.id}">${ICONS.trash}</button>
       </div>
     </div>`).join("");
+  if (ui.accountsMarkup !== markup) {
+    const action = list.contains(document.activeElement) ? document.activeElement.dataset : null;
+    list.innerHTML = markup;
+    ui.accountsMarkup = markup;
+    if (action?.acc) $$("[data-acc]", list).find((button) => button.dataset.acc === action.acc && button.dataset.id === action.id)?.focus();
+  }
 }
 $("#accList").addEventListener("click", async (e) => {
   const b = e.target.closest("[data-acc]");
@@ -644,17 +1114,13 @@ document.addEventListener("click", async (e) => {
   const a = b.dataset.action;
   try {
     if (a === "merge-videos") {
-      const done = (ui.state?.jobs || []).filter((j) => j.status === "done" && j.project_id);
-      if (!done.length) { toast("Belum ada video selesai untuk digabung.", "err"); return; }
-      const groups = {};
-      done.forEach((j) => {
-        const g = groups[j.project_id] || (groups[j.project_id] = { id: j.project_id, title: j.project_title || j.project_id, finished: 0 });
-        g.finished = Math.max(g.finished, j.finished || j.created || 0);
-      });
-      const project = Object.values(groups).sort((x, y) => y.finished - x.finished)[0];
-      const r = await post("/api/merge", { project_id: project.id });
-      toast(r.reused ? `Gabungan “${r.title}” sudah siap.` : `Menggabungkan ${r.scenes} scene “${r.title}”…`, "ok");
-      refresh();
+      $("#mergeError").textContent = "";
+      renderMergePicker(ui.state);
+      if (!$("#mergeDialog").open) $("#mergeDialog").showModal();
+      return;
+    }
+    if (a === "focus-prompt") {
+      $("#prompt").focus();
       return;
     }
     if (a === "add-account") openAdd();
@@ -669,9 +1135,10 @@ document.addEventListener("click", async (e) => {
     }
     if (a === "import-old") {
       const c = await api("/api/import-old");
-      if (!c.candidates.length) { toast("Kontools lama tidak ditemukan di Downloads, Desktop, atau Documents.", "err"); return; }
+      if (!c.candidates.length) { toast("Kolak Durian versi lama tidak ditemukan di Downloads, Desktop, atau Documents.", "err"); return; }
       const src = c.candidates[0];
-      if (!(await confirmBox("Impor dari Kontools lama?", `${src.accounts} akun akan dibawa dari ${src.path}. Data di versi ini akan ditimpa, lalu Kolak Durian dimulai ulang.`, "Impor"))) return;
+      if (!(await confirmBox("Impor dari Kolak Durian versi lama?", `${src.accounts} akun akan dibawa dari versi yang terakhir digunakan. Data di versi ini akan ditimpa, lalu Kolak Durian dimulai ulang.`, "Impor"))) return;
+      if (await window.flushVideoEditorDraft?.() === false) throw new Error("Draf belum tersimpan. Simpan ulang di Editor Video sebelum mengimpor.");
       const r = await post("/api/import-old", { path: src.path });
       toast(`${r.accounts} akun diimpor. Kolak Durian dimulai ulang…`, "ok");
       return;
@@ -680,7 +1147,12 @@ document.addEventListener("click", async (e) => {
     if (a === "reset-depleted") { await post("/api/profiles/reset-depleted"); toast("Status 'habis' direset.", "ok"); }
     if (a === "open-folder") await post("/api/open-videos-folder");
     if (a === "fullscreen") toggleFullscreen();
-    if (a === "zip-clear") { ui.zip = null; renderZip(); }
+    if (a === "zip-clear") {
+      ui.zipRequest = (ui.zipRequest || 0) + 1;
+      $("#zipBtn").disabled = false;
+      ui.zip = null;
+      renderZip();
+    }
     if (a === "cancel-all") {
       if (!(await confirmBox("Batalkan semua?", "Semua video yang antre dan sedang berjalan akan dibatalkan.", "Batalkan semua"))) return;
       await post("/api/jobs/cancel-all"); toast("Semua dibatalkan.");
@@ -696,6 +1168,10 @@ document.addEventListener("click", async (e) => {
     if (a === "quit") {
       const busy = ui.state && (ui.state.worker.busy || ui.state.worker.queued);
       if (!(await confirmBox("Keluar aplikasi?", busy ? "Masih ada video yang diproses/antre. Keluar sekarang akan menghentikannya." : "Aplikasi akan ditutup.", "Keluar"))) return;
+      if (await window.flushVideoEditorDraft?.() === false) {
+        toast("Draf Editor Video belum tersimpan. Simpan ulang draf, lalu coba keluar lagi.", "err");
+        return;
+      }
       await post("/api/quit");
       document.body.innerHTML = '<div style="display:grid;place-items:center;height:100vh;color:#888;font-family:sans-serif">Aplikasi ditutup. Jendela ini boleh ditutup.</div>';
       setTimeout(() => window.close(), 600);
@@ -717,6 +1193,7 @@ function renderLogs(st) {
 /* ---------------- settings ---------------- */
 async function loadSettings() {
   const s = await api("/api/settings");
+  ui.settings = s;
   const f = $("#settingsForm");
   for (const [k, v] of Object.entries(s)) {
     const el = f.elements[k];
@@ -734,11 +1211,12 @@ $("#settingsForm").addEventListener("submit", async (e) => {
   body.default_duration_sec = Math.min(15, Math.max(1, body.default_duration_sec || 10));
   body.max_parallel = Math.min(6, Math.max(1, body.max_parallel || 1));
   // pastikan model default ada di daftar & punya biaya
-  const cur = ui.state.config;
+  const cur = ui.state?.config || ui.settings;
+  if (!cur) { toast("Tunggu pengaturan selesai dimuat, lalu coba lagi.", "err"); return; }
   const models = [...new Set([body.default_model, ...(cur.models || [])])].filter(Boolean);
   body.models = models;
   body.credit_cost = { ...(cur.credit_cost || {}), [body.default_model]: body.default_credit_cost };
-  try { await api("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); toast("Pengaturan disimpan.", "ok"); ui.modelsKey = null; refresh(); }
+  try { ui.settings = await api("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); toast("Pengaturan disimpan.", "ok"); ui.modelsKey = null; refresh(); }
   catch (err) { toast(err.message, "err"); }
 });
 
@@ -773,7 +1251,6 @@ function render(st) {
   const ready = st.profiles.filter((p) => p.enabled && !p.depleted && p.logged_in !== false && (p.credits == null || p.credits >= t.cost)).length;
 
   $("#chipRunning").textContent = `${running}/${w.max_parallel}`;
-  $("#liveDot").classList.toggle("on", running > 0);
   $("#navRunDot").classList.toggle("on", running > 0);
   $("#chipQueue").textContent = w.queued;
   $("#chipCredits").textContent = t.credits ?? "—";
@@ -782,37 +1259,38 @@ function render(st) {
   $("#noteParallel").textContent = w.max_parallel;
   $("#navAccCount").textContent = st.profiles.length;
 
-  setT("#stRunning", running);
-  setT("#stRunningSub", `dari maks. ${w.max_parallel} Chrome`);
-  setT("#stQueue", w.queued);
-  setT("#stDone", done);
-  setT("#stReady", ready);
-  setT("#stReadySub", `dari ${st.profiles.length} akun`);
   $("#cntAll").textContent = jobs.length;
   $("#cntActive").textContent = active;
   $("#cntDone").textContent = done;
   $("#cntFailed").textContent = failed;
 
-  setT("#ccValue", t.credits ?? "—");
-  setT("#ccSub", st.profiles.length ? (t.videos_left != null ? `≈ ${t.videos_left} video lagi dari ${st.profiles.length} akun` : `${st.profiles.length} akun · kredit belum dicek`) : "Belum ada akun Flow");
-  const maxC = Math.max(1, ...st.profiles.map((p) => p.credits || 0)) * Math.max(1, st.profiles.length);
-  if ($("#ccBar")) $("#ccBar").style.width = t.credits ? Math.min(100, (t.credits / maxC) * 100) + "%" : "0%";
-  setT("#ccActive", t.active_profile ? `Akun berikutnya: ${t.active_profile}` : `Tidak ada akun siap · reset ${resetLabel()}`);
 
   renderSummary();
   renderMerges(st);
+  if ($("#mergeDialog").open) renderMergePicker(st);
   if (ui.page === "generator") renderResults(st);
   if (ui.page === "accounts") renderAccounts(st);
   if (ui.page === "activity") renderLogs(st);
 }
 
 let failCount = 0;
+let requestedState = 0;
+let currentState = 0;
 async function refresh() {
+  const request = ++requestedState;
   try {
     const st = await api("/api/state");
+    if (request < currentState) return;
+    currentState = request;
     failCount = 0;
     render(st);
+    $("#liveDot").classList.add("on");
+    setT("#localStatus", "Terhubung");
   } catch {
+    if (request < currentState) return;
+    currentState = request;
+    $("#liveDot").classList.remove("on");
+    setT("#localStatus", "Terputus");
     if (++failCount === 3) toast("Tidak tersambung ke aplikasi. Jalankan ulang dari ikon di Desktop.", "err");
   }
 }
@@ -833,62 +1311,82 @@ document.addEventListener("keydown", (e) => {
 });
 document.addEventListener("fullscreenchange", () => {
   const b = $("#fsBtn");
-  if (b) b.title = document.fullscreenElement ? "Keluar layar penuh (F11 / Esc)" : "Layar penuh (F11)";
+  if (b) {
+    b.title = document.fullscreenElement ? "Keluar layar penuh (F11 / Esc)" : "Layar penuh (F11)";
+    b.setAttribute("aria-label", b.title);
+  }
 });
 
 
 /* ---------------- lisensi & update ---------------- */
 function renderLicense(L) {
-  // blokir kalau dihentikan pemilik
   const blocked = L.allowed === false && L.reason === "terminated";
-  $("#blockOverlay").classList.toggle("hidden", !blocked);
-  if (blocked) { $("#blockTitle").textContent = "Akses dihentikan"; $("#blockMsg").textContent = "Akses Kolak Durian di komputer ini dihentikan oleh pemilik."; }
-  // minta lisensi
+  const blockOverlay = $("#blockOverlay");
+  const showBlocked = blocked && blockOverlay.classList.contains("hidden");
+  blockOverlay.classList.toggle("hidden", !blocked);
   const needLic = L.allowed === false && L.reason === "license_required";
-  if (needLic && !ui._licClosed) $("#licenseModal").classList.remove("hidden");
-  if (!needLic) $("#licenseModal").classList.add("hidden");
-  // lisensi masih diminta / akses diblokir → tanya server lagi tiap 15 dtk,
-  // supaya kalau pemilik mematikan lisensi, popup langsung hilang tanpa menunggu cek rutin 5 menit
+  const licenseModal = $("#licenseModal");
+  const showLicense = needLic && licenseModal.classList.contains("hidden");
+  licenseModal.classList.toggle("hidden", !needLic);
+  const updateWasHidden = $("#updateModal").classList.contains("hidden");
+  const showUpdate = renderUpdate(L, blocked || needLic);
+  const gated = blocked || needLic || showUpdate;
+  if (gated && $("#mergeDialog").open) $("#mergeDialog").close();
+  if (gated && $("#veExportDialog").open) $("#veExportDialog").close();
+  if (gated && !$("#workspace").inert) window.dispatchEvent(new Event("kd-editor-suspend"));
+  $("#workspace").inert = gated;
+  $("#navigation").inert = gated;
+  $(".skip-link").inert = gated;
+  $("#addModal").inert = gated;
+  $("#confirmModal").inert = gated;
+  if (showBlocked) $("#blockTitle").focus();
+  else if (showLicense) $("#licenseInput").focus();
+  else if (showUpdate && updateWasHidden) $("#updateHeading").focus();
   if ((needLic || blocked) && Date.now() - (ui._licCheckedAt || 0) > 15000) {
     ui._licCheckedAt = Date.now();
     api("/api/license?refresh=true").then(() => refresh()).catch(() => {});
   }
-  renderUpdate(L);
 }
 
-/* popup update: muncul sekali saat aplikasi dibuka; selama mengunduh/memasang tetap tampil dengan progres */
+/* Pembaruan boleh ditunda hanya jika opsional. Kegagalan membuka kembali tombol pasang. */
 function fmtMB(b) { return (b / 1048576).toFixed(1); }
-function renderUpdate(L) {
-  const up = L.update, P = L.progress || {};
-  const working = P.state === "downloading" || P.state === "installing";
+function renderUpdate(L, gateHasPriority = false) {
+  const up = L.update;
+  const progress = L.progress || {};
+  const mandatory = up?.mandatory === true;
+  const downloading = progress.state === "downloading";
+  const installing = progress.state === "installing";
+  const working = downloading || installing || ui.startingUpdate === true;
+  const failed = !working && progress.state === "error" && (!up?.version || !progress.version || progress.version === up.version);
   const modal = $("#updateModal");
-  if (!working && (!up || !up.url || ui._updateShown)) {
-    if (!ui._updateOpen) modal.classList.add("hidden");
-    return;
-  }
-  if (!ui._updateShown) {           // pertama kali sejak aplikasi dibuka
-    ui._updateShown = true; ui._updateOpen = true;
-    $("#updateVer").textContent = up && up.version ? "v" + up.version : "";
-    $("#updateNote").textContent = (up && up.changelog) || "Versi baru Kolak Durian siap dipasang.";
-  }
-  if (!ui._updateOpen && !working) return;
-  modal.classList.remove("hidden");
-  const prog = $("#updateProgress"), bar = $("#updateBar"), stat = $("#updateStatus");
-  $("#updateErr").textContent = P.state === "error" ? "Update gagal: " + (P.error || "") : "";
-  $("#updateNow").disabled = working;
-  $("#updateLater").disabled = working;
-  prog.classList.toggle("hidden", !working);
-  if (P.state === "downloading") {
-    const pct = P.total ? Math.min(100, Math.round(P.done / P.total * 100)) : null;
-    bar.parentElement.classList.toggle("indeterminate", pct === null);
-    bar.style.width = pct === null ? "" : pct + "%";
-    stat.textContent = pct === null ? `Mengunduh… ${fmtMB(P.done)} MB`
-                                    : `Mengunduh… ${pct}% (${fmtMB(P.done)} / ${fmtMB(P.total)} MB)`;
-  } else if (P.state === "installing") {
-    bar.parentElement.classList.remove("indeterminate");
-    bar.style.width = "100%";
-    stat.textContent = "Memasang… Kolak Durian akan menutup lalu terbuka lagi otomatis dengan versi baru.";
-  }
+  const visible = !gateHasPriority && (working || ((up?.url || mandatory) && (mandatory || ui.deferredUpdate !== up.version)));
+  modal.classList.toggle("hidden", !visible);
+  if (!visible) return false;
+
+  const version = up?.version || progress.version;
+  setT("#updateTitle", mandatory ? "Pembaruan wajib" : "Pembaruan tersedia");
+  setT("#updateVer", version ? `v${version}` : "");
+  setT("#updateNote", up?.changelog || (mandatory ? "Pasang pembaruan untuk melanjutkan menggunakan Kolak Durian." : "Versi baru Kolak Durian siap dipasang."));
+  const requestError = ui.updateError?.version === version ? ui.updateError?.message : "";
+  const error = requestError || (failed ? progress.error || "Pembaruan gagal. Coba pasang lagi." : "");
+  setT("#updateErr", !up?.url && !working ? "Tautan pembaruan belum tersedia. Coba lagi setelah tautan tersedia." : error);
+  setT("#updateNow", error ? "Coba lagi" : "Unduh & pasang");
+  $("#updateNow").disabled = working || !up?.url;
+  $("#updateLater").disabled = working || mandatory;
+  $("#updateLater").classList.toggle("hidden", mandatory);
+  $("#updateProgress").classList.toggle("hidden", !working);
+
+  const bar = $("#updateProgressBar");
+  const pct = installing ? 100 : downloading && progress.total > 0 ? Math.min(100, Math.max(0, Math.round((progress.done || 0) / progress.total * 100))) : null;
+  bar.classList.toggle("indeterminate", pct === null);
+  if (pct === null) bar.removeAttribute("aria-valuenow");
+  else bar.setAttribute("aria-valuenow", String(pct));
+  $("#updateBar").style.width = pct === null ? "" : `${pct}%`;
+  if (installing) setT("#updateStatus", "Memasang pembaruan. Jika aplikasi tidak terbuka kembali, jalankan dari ikon di Desktop.");
+  else if (downloading) setT("#updateStatus", pct === null ? `Mengunduh… ${fmtMB(progress.done || 0)} MB`
+    : `Mengunduh… ${pct}% (${fmtMB(progress.done || 0)} / ${fmtMB(progress.total)} MB)`);
+  else setT("#updateStatus", working ? "Menyiapkan unduhan…" : "");
+  return true;
 }
 
 $("#licenseSubmit")?.addEventListener("click", async () => {
@@ -901,9 +1399,28 @@ $("#licenseSubmit")?.addEventListener("click", async () => {
     toast("Lisensi aktif.", "ok"); refresh();
   } catch (e) { $("#licenseErr").textContent = e.message; }
 });
-$("#updateLater")?.addEventListener("click", () => { ui._updateOpen = false; $("#updateModal").classList.add("hidden"); });
+$("#updateLater").addEventListener("click", () => {
+  const license = ui.state?.license || {};
+  if (license.update?.mandatory || $("#updateLater").disabled) return;
+  ui.deferredUpdate = license.update?.version;
+  renderLicense(license);
+  $("#pageTitle").focus();
+});
 $("#updateNow")?.addEventListener("click", async () => {
-  $("#updateNow").disabled = true; $("#updateLater").disabled = true; $("#updateErr").textContent = "";
-  try { await api("/api/update/install", { method: "POST" }); refresh(); }
-  catch (e) { $("#updateErr").textContent = e.message; $("#updateNow").disabled = false; $("#updateLater").disabled = false; }
+  if ($("#updateNow").disabled) return;
+  const version = ui.state?.license?.update?.version;
+  ui.startingUpdate = true;
+  ui.updateError = null;
+  renderLicense(ui.state?.license || {});
+  try {
+    if (await window.flushVideoEditorDraft?.() === false) throw new Error("Draf belum tersimpan. Simpan ulang di Editor Video sebelum memperbarui.");
+    const progress = await api("/api/update/install", { method: "POST" });
+    if (ui.state?.license) ui.state.license.progress = progress;
+  } catch (e) {
+    ui.updateError = { version, message: e.message };
+  } finally {
+    ui.startingUpdate = false;
+    renderLicense(ui.state?.license || {});
+    refresh();
+  }
 });

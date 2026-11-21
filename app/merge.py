@@ -5,8 +5,9 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from uuid import uuid4
 
-from .store import safe_name, video_dir
+from .store import MAX_PROJECT_SCENES, safe_name, scene_order, video_dir
 
 
 class MergeError(ValueError):
@@ -15,59 +16,91 @@ class MergeError(ValueError):
 
 def _video_path(name, cfg, data_dir):
     clean = Path(name).name
-    for folder in (Path(data_dir) / "videos", video_dir(cfg)):
-        path = Path(folder) / clean
-        if path.is_file():
-            return path
-    return None
+    internal = Path(data_dir) / "videos" / clean
+    if internal.is_file():
+        return internal
+    path = video_dir(cfg) / clean
+    return path if path.is_file() else None
 
 
-def _pick_scene_job(jobs):
-    """Pilih output pertama yang selesai untuk satu scene."""
+def _completed_jobs(jobs):
+    """Urutkan output selesai dari nomor pertama ke berikutnya."""
     done = [j for j in jobs if j.get("status") == "done" and j.get("video_file")]
-    done.sort(key=lambda j: (j.get("output_index") or 1, j.get("finished") or 0))
-    first = [j for j in done if (j.get("output_index") or 1) == 1]
-    return (first or done or [None])[0]
+    return sorted(done, key=lambda j: (not j.get("manual_scene"), j.get("output_index") or 1,
+                                      j.get("finished") or 0))
+
+
+def _group_scenes(jobs):
+    grouped = {}
+    expected = 0
+    for job in jobs:
+        order = scene_order(job)
+        if order is not None:
+            if not 1 <= order <= MAX_PROJECT_SCENES:
+                raise MergeError("Urutan scene tidak valid.")
+            grouped.setdefault(order, []).append(job)
+        count = job.get("project_scene_count")
+        if isinstance(count, int) and 1 <= count <= MAX_PROJECT_SCENES:
+            expected = max(expected, count)
+    return grouped, max(expected, max(grouped, default=0))
+
+
+def _project_title(jobs, project_id):
+    return next((j["project_title"] for j in jobs if j.get("project_title")), project_id)
+
+
+def merge_projects(jobs, merges):
+    """Daftar pilihan di dashboard, tanpa membaca file media di setiap polling."""
+    projects = {}
+    running = {m.get("project_id") for m in merges if m.get("status") == "running"}
+    for j in jobs:
+        if j.get("project_id"):
+            projects.setdefault(j["project_id"], []).append(j)
+    options = []
+    for project_id, project_jobs in projects.items():
+        try:
+            grouped, count = _group_scenes(project_jobs)
+        except MergeError:
+            grouped, count = {}, 0
+        missing = [n for n in range(1, count + 1) if not _completed_jobs(grouped.get(n, ()))]
+        complete = count - len(missing)
+        options.append({"project_id": project_id, "title": _project_title(project_jobs, project_id),
+                        "ready": bool(count and complete == count and project_id not in running),
+                        "scene_count": count, "completed_scenes": complete, "missing_scenes": missing,
+                        "merging": project_id in running})
+    return options
 
 
 def plan_project(store, cfg, data_dir, project_id):
     """Validasi project dan kembalikan urutan scene + file yang akan digabung."""
     with store.lock:
-        jobs = [j for j in store.jobs if j.get("project_id") == project_id]
+        jobs = [dict(j) for j in store.jobs if j.get("project_id") == project_id]
     if not jobs:
         raise MergeError("Project tidak ditemukan.")
-    grouped = {}
-    for job in jobs:
-        order = job.get("scene_order")
-        if order is None:
-            m = re.search(r"\d+", str(job.get("scene_id") or ""))  # cadangan: ambil nomor dari scene_id
-            order = int(m.group()) if m else None
-        if order is None:
-            continue
-        grouped.setdefault(int(order), []).append(job)
-    if not grouped:
+    grouped, count = _group_scenes(jobs)
+    if not count:
         raise MergeError("Job project ini tidak punya urutan scene.")
-
-    orders = sorted(grouped)
-    missing = [str(n) for n in range(1, max(orders) + 1) if n not in grouped]
+    orders = range(1, count + 1)
+    missing = [str(n) for n in orders if n not in grouped]
     if missing:
         raise MergeError("Scene belum lengkap: " + ", ".join(missing))
-    if orders != list(range(1, len(orders) + 1)):
-        raise MergeError("Urutan scene tidak dimulai dari 1.")
 
     scenes = []
     for order in orders:
-        job = _pick_scene_job(grouped[order])
-        if not job:
+        done = _completed_jobs(grouped[order])
+        if not done:
             states = sorted({str(j.get("status")) for j in grouped[order]})
             raise MergeError(f"Scene {order} belum selesai ({', '.join(states)}).")
-        path = _video_path(job["video_file"], cfg, data_dir)
-        if not path:
-            raise MergeError(f"File scene {order} tidak ditemukan: {job['video_file']}")
-        scenes.append({"order": order, "scene_id": job.get("scene_id"), "path": path, "job_id": job["id"]})
+        for job in done:
+            path = _video_path(job["video_file"], cfg, data_dir)
+            if path:
+                scenes.append({"order": order, "scene_id": job.get("scene_id"),
+                               "path": path, "job_id": job["id"]})
+                break
+        else:
+            raise MergeError(f"File scene {order} tidak ditemukan: {done[0]['video_file']}")
 
-    title = next((j.get("project_title") for j in jobs if j.get("project_title")), project_id)
-    return {"project_id": project_id, "title": title, "scenes": scenes}
+    return {"project_id": project_id, "title": _project_title(jobs, project_id), "scenes": scenes}
 
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # Windows: jangan munculkan jendela konsol
@@ -175,7 +208,7 @@ def _reencode_args(ffmpeg, videos, probes, out):
     return args
 
 
-def merge_videos(cfg, data_dir, plan):
+def merge_videos(cfg, data_dir, plan, merge_id=None):
     """Gabung file scene sesuai urutan; copy stream bila seragam, kalau tidak re-encode."""
     videos = [s["path"] for s in plan["scenes"]]
     if not videos:
@@ -188,11 +221,14 @@ def merge_videos(cfg, data_dir, plan):
     uniform = len({p["signature"] for p in probes}) == 1
     out_dir = Path(data_dir) / "videos"
     out_dir.mkdir(parents=True, exist_ok=True)
-    name = f"KolakDurian_Gabungan_{safe_name(plan['title'])}_{time.strftime('%Y%m%d_%H%M%S')}.mp4"
-    out = out_dir / name
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    suffix = merge_id or uuid4().hex[:10]
+    name = f"KolakDurian_Gabungan_{safe_name(plan['title'])}_{stamp}_{suffix}.mp4"
 
-    with tempfile.TemporaryDirectory(prefix="kontools-merge-") as tmp:
-        listing = Path(tmp) / "concat.txt"
+    with tempfile.TemporaryDirectory(prefix=".merge-", dir=out_dir) as tmp:
+        staging = Path(tmp)
+        listing = staging / "concat.txt"
+        out = staging / name
         _concat_file(listing, videos)
         if uniform:
             args = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
@@ -207,17 +243,19 @@ def merge_videos(cfg, data_dir, plan):
         else:
             mode = "reencode"
             _run_ffmpeg(_reencode_args(ffmpeg, videos, probes, out))
-    if not out.is_file() or out.stat().st_size == 0:
-        raise MergeError("ffmpeg tidak menghasilkan file gabungan.")
-    info = _probe(ffmpeg, out)
-    return {"file": name, "mode": mode, "duration": round(info["duration"], 2), "size": out.stat().st_size}
+        if not out.is_file() or out.stat().st_size == 0:
+            raise MergeError("ffmpeg tidak menghasilkan file gabungan.")
+        info = _probe(ffmpeg, out)
+        size = out.stat().st_size
+        out.replace(out_dir / name)
+    return {"file": name, "mode": mode, "duration": round(info["duration"], 2), "size": size}
 
 
 def run_merge(store, cfg, data_dir, merge_id, plan):
     """Worker thread: jalankan merge lalu simpan status ke store."""
     title = plan["title"]
     try:
-        result = merge_videos(cfg, data_dir, plan)
+        result = merge_videos(cfg, data_dir, plan, merge_id)
         store.update_merge(merge_id, status="done", finished=time.time(), scenes=len(plan["scenes"]), **result)
         store.log(f"Gabungan '{title}' selesai: {len(plan['scenes'])} scene, {result['duration']}s.", "success")
     except Exception as e:

@@ -2,30 +2,35 @@
 // Mengirim installer hanya ke perangkat yang diizinkan. Folder installer bernama acak & tidak terdaftar di mana pun.
 require __DIR__ . '/lib.php';
 $device_id = preg_replace('/[^a-f0-9]/i', '', (string)($_GET['id'] ?? ''));
+$lock = lock_store(LOCK_SH);
 $s = settings();
 $devices  = load_json('devices', []);
 $licenses = load_json('licenses', []);
 $d = $devices[$device_id] ?? null;
 
-$ok = $d !== null && empty($d['terminated']);
-if ($ok && !empty($s['license_required'])) {
-    $key = $d['license'] ?? '';
-    $ok = $key !== '' && isset($licenses[$key]) && empty($licenses[$key]['disabled'])
-          && in_array($device_id, $licenses[$key]['devices'] ?? [], true);
-}
+[$reason] = $d === null ? ['unknown'] : device_access($s, $d, $licenses, $device_id);
+$ok = $reason === '';
 if (!$ok) { http_response_code(403); header('Content-Type: text/plain'); echo 'Akses ditolak.'; exit; }
 
 $inst = installer_info($s);
-$fileName = $inst['file'] ?? ($s['installer_file'] ?? '');
-$file = installer_dir($s) . '/' . $fileName;
-$real = realpath($file);
-$base = realpath(DATA_DIR . '/../dl');
-if (!$real || !$base || strpos($real, $base) !== 0 || !is_file($real)) { http_response_code(404); echo 'Installer belum tersedia.'; exit; }
+if ($inst === null) { http_response_code(404); echo 'Installer belum tersedia.'; exit; }
+$requested = (string)($_GET['v'] ?? '');
+if ($requested !== '' && update_version($requested) !== $inst['version']) {
+    http_response_code(409);
+    header('Content-Type: text/plain; charset=utf-8');
+    exit('Versi installer berubah. Periksa kembali pembaruan yang tersedia.');
+}
+// Buka berkas sebelum melepas kunci. Unduhan yang berjalan memakai berkas yang sama sampai selesai.
+$stream = @fopen($inst['path'], 'rb');
+if ($stream === false) { http_response_code(404); echo 'Installer belum tersedia.'; exit; }
+$stat = fstat($stream);
+unlock_store($lock);
 
 header('Content-Type: application/octet-stream');
-header('Content-Disposition: attachment; filename="' . basename($real) . '"');
-header('Content-Length: ' . filesize($real));
+header('Content-Disposition: attachment; filename="' . str_replace(['"', "\r", "\n"], '_', $inst['file']) . '"');
+if ($stat !== false) header('Content-Length: ' . $stat['size']);
 header('X-Accel-Buffering: no');
 while (ob_get_level()) ob_end_clean();
-readfile($real);
+fpassthru($stream);
+fclose($stream);
 exit;

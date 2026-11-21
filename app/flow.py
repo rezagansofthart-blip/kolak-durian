@@ -99,12 +99,15 @@ DEFAULT_UI = {
     "account_name": ".flow-account-panel-overlay .user-name",
     "new_project": "button.new-project-button",
     "prompt": "div[role='textbox'][contenteditable='true']",
-    "settings": "button[aria-label='Pemicu setelan'], button[aria-label='Settings trigger']",
+    "settings": "button.settings-trigger-button, button[aria-label='Pemicu setelan'], button[aria-label='Settings trigger']",
     # Mode "Agen" (asisten obrolan) menyembunyikan chip setelan → harus dimatikan dulu
-    "agent_chip_on": "button.agent-mode-chip[aria-pressed='true'], button.agent-mode-chip-checked",
+    "agent_chip_on": ("button.switch[aria-pressed='true'][aria-label='Agen Flow'], "
+                      "button.switch[aria-pressed='true'][aria-label='Flow Agent'], "
+                      "button.agent-mode-chip[aria-pressed='true'], button.agent-mode-chip-checked"),
     "model_button": "button[aria-label='Pilih rangkaian model'], button[aria-label='Select model family']",
     "duration": "input[type='range'][aria-label='Durasi'], input[type='range'][aria-label='Duration'], input[type='range'][aria-label='Length']",
-    "submit": "button[aria-label='Mulai pembuatan'], button[aria-label='Start generation'], button[aria-label='Start creating']",
+    "submit": ("button.generate-icon-button, button[aria-label='Mulai pembuatan'], "
+               "button[aria-label='Start generation'], button[aria-label='Start creating']"),
     "insufficient": "button[aria-label='Peringatan poin tidak cukup'], button[aria-label*='not enough' i], button[aria-label*='insufficient' i]",
     "frame_start": "button[aria-label='Awal'], button[aria-label='Start'], button[aria-label='First']",
     "frame_end": "button[aria-label='Akhir'], button[aria-label='End'], button[aria-label='Last']",
@@ -152,6 +155,11 @@ DEFAULT_UI = {
     "failed_texts": ["Gagal membuat", "gagal", "Failed", "couldn't generate", "Tidak dapat membuat", "melanggar"],
     "duration_offset": 3,
 }
+
+CHANGELOG_FRAME = "iframe[src^='https://www.gstatic.com/aitestkitchen/website/flow/changelogs/']"
+FLOW_DIALOGS = "[role=dialog], [role=alertdialog], mat-dialog-container, .mat-mdc-dialog-container, .cdk-overlay-pane"
+CHANGELOG_FINISH = re.compile(r"^(?:Mulai|Get started|Start)$", re.I)
+CHANGELOG_NEXT = re.compile(r"^(?:Next|Berikutnya|Selanjutnya)$", re.I)
 
 
 def _num(s):
@@ -249,8 +257,11 @@ class FlowRunner:
         if self.is_cancelled():
             raise Cancelled()
 
+    def _visible_css(self, css):
+        return self.p.locator(css).and_(self.p.locator(":visible")).first
+
     def visible(self, css, timeout=0):
-        loc = self.p.locator(css).first
+        loc = self._visible_css(css)
         try:
             if timeout:
                 loc.wait_for(state="visible", timeout=timeout)
@@ -259,11 +270,14 @@ class FlowRunner:
             return False
 
     def click_css(self, css, timeout=15000, what=""):
-        loc = self.p.locator(css).first
+        loc = self._visible_css(css)
         try:
+            self.check()
             loc.wait_for(state="visible", timeout=timeout)
-            loc.click()
+            loc.click(timeout=timeout)
             return True
+        except Cancelled:
+            raise
         except Exception:
             if what:
                 raise FlowError(f"Tidak menemukan {what} di Flow.")
@@ -297,7 +311,7 @@ class FlowRunner:
         ikon/nilai tambahan ("crop_free Frames", "360p info"), jadi dicocokkan per kata.
         """
         needles = [" ".join(x.lower().split()) for x in _labels(label)]
-        loc = self.p.locator("[role=radio]")
+        loc = self.p.locator("[role=radio]:visible")
         for i in range(loc.count()):
             el = loc.nth(i)
             try:
@@ -314,6 +328,8 @@ class FlowRunner:
                     matched = True
                     break
             if matched:
+                if not el.is_enabled():
+                    continue
                 if el.get_attribute("aria-checked") != "true":
                     el.click()
                     time.sleep(0.4)
@@ -353,10 +369,12 @@ class FlowRunner:
             return False
 
     def open_flow(self):
+        self.check()
         self.p.goto(self.cfg["flow_url"], wait_until="domcontentloaded", timeout=60000)
         start = time.time()
         end = start + 40
         while time.time() < end:
+            self.check()
             if "accounts.google.com" in self.p.url:
                 raise NotLoggedIn("Akun ini belum login. Buka menu Akun lalu klik 'Login'.")
             if self.is_logged_in():
@@ -458,7 +476,9 @@ class FlowRunner:
                 raise FlowError("Tombol 'Project baru' tidak ditemukan.")
         end = time.time() + 30
         while "/project/" not in self.p.url and time.time() < end:
+            self.check()
             time.sleep(0.5)
+        self.dismiss_popups()
         if not self.visible(self.ui["prompt"], timeout=30000):
             self.dismiss_popups()
             if not self.visible(self.ui["prompt"], timeout=10000):
@@ -485,22 +505,63 @@ class FlowRunner:
         except Exception:
             return False
 
+    def _changelog_dialog(self):
+        return (self.p.locator(FLOW_DIALOGS).filter(has=self.p.locator(CHANGELOG_FRAME))
+                .filter(has=self.p.get_by_role("button", name=CHANGELOG_FINISH))
+                .and_(self.p.locator(":visible")).last)
+
+    def _dismiss_changelog(self):
+        dialog = self._changelog_dialog()
+        if not dialog.is_visible():
+            return False
+        finish = dialog.get_by_role("button", name=CHANGELOG_FINISH).first
+        next_page = (dialog.frame_locator(CHANGELOG_FRAME)
+                     .get_by_role("button", name=CHANGELOG_NEXT).first)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            self.check()
+            if not dialog.is_visible():
+                return True
+            try:
+                if finish.is_visible() and finish.is_enabled(timeout=750):
+                    finish.click(timeout=1500)
+                    dialog.wait_for(state="hidden", timeout=2500)
+                    return True
+                if next_page.is_visible() and next_page.is_enabled(timeout=750):
+                    next_page.click(timeout=1500)
+            except Cancelled:
+                raise
+            except Exception:
+                # Iframe bisa dimuat lebih lambat dari dialog induknya.
+                pass
+            time.sleep(0.25)
+        return False
+
     def dismiss_popups(self, rounds=3):
         """Tutup pop-up perkenalan/pengumuman Flow yang menutupi halaman. Mengembalikan judul yang ditutup."""
         closed = []
+        if self._dismiss_changelog():
+            closed.append("Log Perubahan")
+            self.log('Pop-up Flow ditutup: "Log Perubahan"')
         for _ in range(rounds):
+            self.check()
             res = self.p.evaluate(
-                """(labels) => {
+                """({labels, changelogFrame, dialogs}) => {
                   const want = new Set(labels.map(t => t.toLowerCase()));
-                  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-                  const boxes = [...document.querySelectorAll(
-                    '[role=dialog], [role=alertdialog], mat-dialog-container, .mat-mdc-dialog-container, .cdk-overlay-pane')].filter(vis);
+                  const vis = e => {
+                    const r = e.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility === 'visible';
+                  };
+                  const boxes = [...document.querySelectorAll(dialogs)].filter(vis);
                   for (const box of boxes) {
+                    if (box.querySelector(changelogFrame)) continue;
                     const txt = (box.innerText || '');
-                    if (/Hak untuk menggunakan gambar|Saya setuju|I agree/i.test(txt)) continue;   // ditangani terpisah
+                    if (/Hak untuk menggunakan gambar|Saya setuju|I agree/i.test(txt)) continue;
                     if (/kredit Google Flow|Logout|Ganti akun/i.test(txt)) continue;                // panel akun
                     const title = (box.querySelector('h1,h2,h3,[mat-dialog-title]') || {}).innerText || txt.split('\\n')[0];
-                    const btns = [...box.querySelectorAll('button, [role=button], a[role=button]')].filter(vis);
+                    if (!/memperkenalkan|introducing|apa yang baru|what['’]s new|welcome|selamat datang/i.test(title)) continue;
+                    const btns = [...box.querySelectorAll('button, [role=button], a[role=button]')]
+                      .filter(b => vis(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true');
                     let target = btns.find(b => want.has(b.innerText.trim().toLowerCase()));
                     if (!target) target = btns.find(b => /^(tutup|close)/i.test(b.getAttribute('aria-label') || '') ||
                                                        b.innerText.trim() === 'close');
@@ -508,7 +569,7 @@ class FlowRunner:
                   }
                   return null;
                 }""",
-                self.ui["dismiss_buttons"],
+                {"labels": self.ui["dismiss_buttons"], "changelogFrame": CHANGELOG_FRAME, "dialogs": FLOW_DIALOGS},
             )
             if not res:
                 break
@@ -534,53 +595,22 @@ class FlowRunner:
             return []
 
     def ensure_classic_mode(self):
-        """Matikan mode 'Agen' Flow (panel obrolan) supaya bilah prompt biasa + chip setelan muncul.
-
-        Divalidasi di Flow asli: tombol 'Agen' = button.agent-mode-chip (aria-pressed=true saat aktif);
-        diklik → chip 'Pemicu setelan' kembali. Akun baru kadang membuka Agen sebagai panel samping.
-        """
-        for _ in range(5):
-            if self.visible(self.ui["settings"]):
-                return True
+        """Gunakan composer standar dengan mematikan sakelar Agen yang aktif."""
+        self.dismiss_popups(rounds=2)
+        active_agent = self._visible_css(self.ui["agent_chip_on"])
+        if active_agent.is_visible():
             self.check()
-            acted = bool(self.dismiss_popups(rounds=2))
-            chip = self.p.locator(self.ui["agent_chip_on"])
-            for i in range(chip.count() if not acted else 0):
-                el = chip.nth(i)
-                try:
-                    if el.is_visible():
-                        el.click()
-                        acted = True
-                        self.log("Mode Agen Flow dimatikan.")
-                        break
-                except Exception:
-                    pass
-            if not acted:
-                # Tutup panel samping Agen (tombol 'close' di pojok kanan atas panel; bukan banner/pengumuman)
-                closed = self.p.evaluate(
-                    """() => {
-                      const W = innerWidth, H = innerHeight;
-                      const btns = [...document.querySelectorAll('button')].filter(b => {
-                        const r = b.getBoundingClientRect();
-                        const lab = (b.getAttribute('aria-label') || '').toLowerCase();
-                        return r.width > 0 && r.height > 0 && b.innerText.trim() === 'close'
-                          && r.left > W * 0.6 && r.top < H * 0.25
-                          && !/banner|pengumuman|announcement|akun|account/.test(lab);
-                      });
-                      if (btns.length) { btns[0].click(); return true; }
-                      return false;
-                    }"""
-                )
-                if closed:
-                    acted = True
-                    self.log("Panel Agen Flow ditutup.")
-            time.sleep(1.2)
-            if not acted:
-                break
+            active_agent.click(timeout=5000)
+            active_agent.wait_for(state="hidden", timeout=5000)
+            self.log("Mode Agen Flow dimatikan.")
         return self.visible(self.ui["settings"], timeout=3000)
 
     def _open_settings(self):
-        if not self.visible(self.ui["settings"]) and not self._panel_open():
+        if self._changelog_dialog().is_visible():
+            self.dismiss_popups(rounds=1)
+            if self._changelog_dialog().is_visible():
+                raise FlowError("Log Perubahan Flow masih terbuka. Selesaikan pengumuman sampai tombol 'Mulai' bisa ditekan.")
+        if self.visible(self.ui["agent_chip_on"]) or (not self.visible(self.ui["settings"]) and not self._panel_open()):
             self.ensure_classic_mode()
         if not self._panel_open():
             if not self.click_css(self.ui["settings"], timeout=10000):
@@ -601,7 +631,7 @@ class FlowRunner:
             raise FlowError("Mode Video tidak aktif (pilihan model tidak muncul).")
 
     def _read_duration(self):
-        trig = self.p.locator(self.ui["settings"]).first.inner_text()
+        trig = self._visible_css(self.ui["settings"]).inner_text()
         m = re.search(r"(\d+)\s*(?:dtk|s|sec)", trig, re.I)
         return int(m.group(1)) if m else None
 
@@ -640,7 +670,7 @@ class FlowRunner:
     def _set_duration(self, seconds):
         """Geser slider durasi pakai keyboard (Home lalu panah kanan) — divalidasi di Flow: 7x kanan = 10 dtk."""
         off = int(self.ui.get("duration_offset", 3))
-        slider = self.p.locator(self.ui["duration"]).first
+        slider = self._visible_css(self.ui["duration"])
         for attempt in range(3):
             try:
                 slider.click()
@@ -659,7 +689,7 @@ class FlowRunner:
         self.log(f"Durasi tidak bisa tepat {seconds} dtk (terbaca {got} dtk).", "warn")
 
     def _set_model(self, model):
-        btn = self.p.locator(self.ui["model_button"]).first
+        btn = self._visible_css(self.ui["model_button"])
         try:
             cur = btn.inner_text().split("\n")[0].strip()
         except Exception:
@@ -694,12 +724,12 @@ class FlowRunner:
         time.sleep(0.5)
         m = re.search(self.ui["cost_regex"], self.body_text(), re.I)
         self.cost = _num(m.group(1)) if m else None
-        trig = self.p.locator(self.ui["settings"]).first.inner_text().replace("\n", " ")
+        trig = self._visible_css(self.ui["settings"]).inner_text().replace("\n", " ")
         # Pengaman: wajib x1 (1 video per generate). Coba sekali lagi, kalau tetap bukan x1 → batal.
         if not re.search(r"\bx1\b", trig):
             self.toggle(self.ui["toggle_x1"])
             time.sleep(0.5)
-            trig = self.p.locator(self.ui["settings"]).first.inner_text().replace("\n", " ")
+            trig = self._visible_css(self.ui["settings"]).inner_text().replace("\n", " ")
             if not re.search(r"\bx1\b", trig):
                 raise FlowError(f"Gagal memilih x1 (setelan terbaca: {trig}). Generate dibatalkan agar kredit tidak terbuang.")
         m = re.search(self.ui["cost_regex"], self.body_text(), re.I)
@@ -848,7 +878,7 @@ class FlowRunner:
     def enter_prompt(self, prompt):
         """Ketik prompt lengkap (multi-baris) ke kolom Flow, lalu pastikan semuanya masuk."""
         prompt = prompt.replace("\r\n", "\n").replace("\r", "\n").strip()
-        box = self.p.locator(self.ui["prompt"]).first
+        box = self._visible_css(self.ui["prompt"])
         box.click()
         self.p.keyboard.press("Control+A")
         self.p.keyboard.press("Delete")
@@ -877,6 +907,7 @@ class FlowRunner:
         )
 
     def submit(self, known_credits=None):
+        self.check()
         if self.p.locator(self.ui["insufficient"]).count():
             raise OutOfCredits()
         if self.cost is not None and known_credits is not None and known_credits < self.cost:
@@ -944,12 +975,14 @@ class FlowRunner:
         """Cari project yang dibuat untuk sebuah job dari daftar di halaman awal Flow.
         Project dibuat beberapa detik–menit setelah job mulai, jadi dipilih judul (jam:menit) terdekat
         sesudah waktu mulai job (maks. 15 menit). Mengembalikan alamat project atau None."""
+        self.check()
         self.p.goto(self.cfg["flow_url"], wait_until="domcontentloaded")
         self.visible(self.ui["project_link"], timeout=20000)
         self.dismiss_popups()
         cards = self.p.locator(self.ui["project_card"])
         best = None
         for i in range(min(cards.count(), 60)):
+            self.check()
             card = cards.nth(i)
             try:
                 href = card.locator(self.ui["project_link"]).first.get_attribute("href")
@@ -967,16 +1000,23 @@ class FlowRunner:
 
     def open_project(self, url):
         """Buka project yang sudah ada dan tunggu video-nya tampil."""
+        self.check()
         self.p.goto(url, wait_until="domcontentloaded")
         self.dismiss_popups()
-        if not self.visible(self.ui["tile"], timeout=40000):
-            raise FlowError("Video tidak ditemukan di project Flow ini.")
-        time.sleep(1.5)
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            self.check()
+            if self.visible(self.ui["tile"]):
+                time.sleep(1.5)
+                return
+            time.sleep(0.25)
+        raise FlowError("Video tidak ditemukan di project Flow ini.")
 
     def close_menus(self):
         """Tutup menu/submenu Flow yang masih terbuka. Lapisan transparennya (cdk-overlay-backdrop)
         menghalangi klik ke video, dan Escape tidak selalu sampai ke menu."""
         for _ in range(4):
+            self.check()
             back = self.p.locator(".cdk-overlay-backdrop.cdk-overlay-backdrop-showing")
             if back.count() == 0:
                 return
@@ -988,6 +1028,38 @@ class FlowRunner:
             except Exception:
                 pass
             time.sleep(0.4)
+
+    def _save_download(self, key, dest, timeout):
+        """Tunggu event unduh sambil memeriksa pembatalan dari worker."""
+        received = []
+
+        def remember(download):
+            received.append(download)
+
+        self.p.on("download", remember)
+        deadline = time.monotonic() + timeout
+        try:
+            if not self.click_text(self.ui[key], roles=("menuitem",), timeout=5000):
+                raise FlowError(f"Pilihan {self.ui[key][0]} tidak ditemukan.")
+            while not received:
+                self.check()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise FlowError(f"Unduhan tidak dimulai dalam {timeout} detik.")
+                # Playwright sinkron memproses event saat menunggu lewat halaman.
+                self.p.wait_for_timeout(min(250, remaining * 1000))
+            self.check()
+            received[0].save_as(str(dest))
+            self.check()
+        except Cancelled:
+            if received:
+                try:
+                    received[0].cancel()
+                except Exception:
+                    pass
+            raise
+        finally:
+            self.p.remove_listener("download", remember)
 
     def download(self, dest, resolution, quality="720p"):
         keys = {
@@ -1016,12 +1088,11 @@ class FlowRunner:
                 tmo = (int(self.cfg.get("download_720_timeout_sec", 120)) if key == "download_720"
                        else 60 if key == "download_360"
                        else int(self.cfg.get("download_1080_timeout_sec", 300)))
-                with self.p.expect_download(timeout=tmo * 1000) as dl:
-                    if not self.click_text(self.ui[key], roles=("menuitem",), timeout=5000):
-                        raise FlowError(f"Pilihan {self.ui[key][0]} tidak ditemukan.")
-                dl.value.save_as(str(dest))
+                self._save_download(key, dest, tmo)
                 return {"download_720": "720p", "download_1080": "1080p", "download_4k": "4K",
                         "download_360": "360p"}[key]
+            except Cancelled:
+                raise
             except Exception as e:
                 last_err = e
                 self.log(f"Download {key.split('_')[1]} gagal ({str(e).splitlines()[0][:120]}); mencoba pilihan berikutnya.", "warn")
