@@ -9,6 +9,7 @@
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 FROZEN = bool(getattr(sys, "frozen", False))
@@ -28,6 +29,13 @@ DATA_FOLDER = "KolakDurian"       # nama folder data sekarang
 OLD_DATA_FOLDERS = ("Kontools",)  # nama lama: dipindah otomatis ke DATA_FOLDER
 
 
+def _has_accounts(home):
+    try:
+        return bool(json.loads((home / "data" / "profiles.json").read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return False
+
+
 def _pick_home():
     """Folder data di %LOCALAPPDATA%. Kalau masih ada folder lama (Kontools), pindahkan (rename) ke
     KolakDurian supaya akun, login, dan video tetap ada. Rename hanya memindah nama folder (cepat, tanpa
@@ -42,7 +50,13 @@ def _pick_home():
             try:
                 new.rmdir()  # hanya berhasil kalau folder baru masih kosong
             except OSError:
-                return new if (new / "data").is_dir() else old
+                if _has_accounts(new) or not _has_accounts(old):
+                    return new
+                # folder baru belum punya akun, folder lama punya: sisihkan folder baru, pakai yang lama
+                try:
+                    os.replace(new, LOCAL_DIR / f"{DATA_FOLDER}-kosong-{int(time.time())}")
+                except OSError:
+                    return old
         try:
             os.replace(old, new)
         except OSError:

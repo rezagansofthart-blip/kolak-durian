@@ -82,7 +82,12 @@ jobs:
           Get-Process KolakDurian -ErrorAction SilentlyContinue | Stop-Process -Force
           if (-not (Test-Path $exe)) { Write-Error "KolakDurian.exe tidak terpasang"; exit 1 }
           # 2) data versi lama di %LOCALAPPDATA%\Kontools harus dipindah ke KolakDurian saat aplikasi dibuka
+          Get-Process chrome -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep 2
           Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Kontools","$env:LOCALAPPDATA\KolakDurian" -ErrorAction SilentlyContinue
+          if (Test-Path "$env:LOCALAPPDATA\KolakDurian") { Write-Host "Catatan: folder KolakDurian dari pemasangan pertama masih terkunci" }
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Kontools\data" | Out-Null
+          Set-Content "$env:LOCALAPPDATA\Kontools\data\profiles.json" '[{"id":"uji00001","name":"akun lama","dir":"profile_uji","enabled":true,"credits":null,"depleted":false,"last_checked":null,"videos_made":0,"note":""}]'
           New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Kontools\data\profiles\profile_uji" | Out-Null
           Set-Content "$env:LOCALAPPDATA\Kontools\data\profiles\profile_uji\penanda.txt" "akun lama"
           # jalankan aplikasi (tanpa jendela, seperti saat berjalan di latar belakang)
@@ -90,7 +95,7 @@ jobs:
           Start-Sleep 8
           if ($app.HasExited) { Write-Error "Aplikasi terpasang tidak mau jalan"; exit 1 }
           if (Test-Path "$env:LOCALAPPDATA\Kontools") { Write-Error "Folder lama Kontools tidak dipindah"; exit 1 }
-          if (-not (Test-Path "$env:LOCALAPPDATA\KolakDurian\data\profiles\profile_uji\penanda.txt")) { Write-Error "Data lama hilang saat dipindah"; exit 1 }
+          if (-not (Select-String -Quiet -Path "$env:LOCALAPPDATA\KolakDurian\data\profiles.json" -Pattern "akun lama")) { Write-Error "Data lama hilang saat dipindah"; exit 1 }
           Write-Host "Folder data lama Kontools dipindah ke KolakDurian: OK"
           # 3) jalankan installer seperti update otomatis. Dulu di sini muncul dialog
           #    "Setup was unable to automatically close all applications" → installer menunggu selamanya.
