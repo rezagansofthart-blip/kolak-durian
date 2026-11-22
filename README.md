@@ -16,7 +16,7 @@ Aplikasi lokal (Windows) untuk generate video di Google Flow secara otomatis den
 2. Jalankan installer-nya. Kalau muncul "Windows protected your PC": klik *More info* → *Run anyway*.
 3. Buka dari ikon **Kolak Durian** di Desktop.
 
-Instalasi baru selalu mulai bersih. Data (akun, video, log, pengaturan) disimpan di `%LOCALAPPDATA%\Kontools`.
+Instalasi baru selalu mulai bersih. Data (akun, video, log, pengaturan) disimpan di `%LOCALAPPDATA%\KolakDurian` (versi lama: `Kontools`, dipindah otomatis).
 
 Installer dibuat otomatis oleh GitHub Actions setiap ada perubahan di branch `main`
 (`.github/workflows/build-windows.yml`), dan build gagal kalau ada data bekas yang ikut (`tools/check_fresh.py`).

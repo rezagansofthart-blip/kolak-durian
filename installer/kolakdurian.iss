@@ -40,7 +40,7 @@ Name: "{autoprograms}\Kolak Durian"; Filename: "{app}\KolakDurian.exe"
 Name: "{autodesktop}\Kolak Durian"; Filename: "{app}\KolakDurian.exe"; Tasks: desktopicon
 
 [InstallDelete]
-; Sisa versi lama yang masih bernama Kontools (data pengguna di %LOCALAPPDATA%\Kontools TIDAK disentuh)
+; Sisa versi lama yang masih bernama Kontools (folder data lama dipindah otomatis ke %LOCALAPPDATA%\KolakDurian oleh aplikasi)
 Type: files; Name: "{app}\Kontools.exe"
 Type: files; Name: "{autoprograms}\Kontools.lnk"
 Type: files; Name: "{autodesktop}\Kontools.lnk"
@@ -83,12 +83,11 @@ begin
   Result := RunPS('if (Get-Process -Name KolakDurian,Kontools -ErrorAction SilentlyContinue) { exit 1 } else { exit 0 }') = 1;
 end;
 
-function StopInstalledApp(IncludeAiProfiles: Boolean): Boolean;
+function StopForData(DataDir: String; IncludeAiProfiles: Boolean): Boolean;
 var
-  InstallDir, DataDir, AiProfiles: String;
+  InstallDir, AiProfiles: String;
 begin
   InstallDir := ExpandConstant('{app}');
-  DataDir := ExpandConstant('{localappdata}\Kontools\data');
   { Kutip apostrof dalam path PowerShell. WMI juga dapat membaca path proses x64 dari Setup x86. }
   StringChangeEx(InstallDir, '''', '''''', True);
   StringChangeEx(DataDir, '''', '''''', True);
@@ -121,6 +120,13 @@ begin
     'if ($running.Count -gt 0) { Start-Sleep -Milliseconds 600 }; exit 0') = 0;
 end;
 
+{ Folder data sekarang KolakDurian; versi lama memakai Kontools (dipindah otomatis oleh aplikasi). }
+function StopInstalledApp(IncludeAiProfiles: Boolean): Boolean;
+begin
+  Result := StopForData(ExpandConstant('{localappdata}\KolakDurian\data'), IncludeAiProfiles);
+  Result := StopForData(ExpandConstant('{localappdata}\Kontools\data'), IncludeAiProfiles) and Result;
+end;
+
 function InitializeUninstall(): Boolean;
 var
   Choice: Integer;
@@ -128,7 +134,8 @@ begin
   RemoveLocalData := False;
   RemoveExportedVideos := False;
   Result := True;
-  if UninstallSilent() or (not DirExists(ExpandConstant('{localappdata}\Kontools'))) then
+  if UninstallSilent() or ((not DirExists(ExpandConstant('{localappdata}\KolakDurian'))) and
+                            (not DirExists(ExpandConstant('{localappdata}\Kontools')))) then
     exit;
 
   Choice := TaskDialogMsgBox('Data Kolak Durian saat uninstall',
@@ -196,7 +203,7 @@ end;
   KolakDurian.exe berjalan tanpa jendela, jadi Restart Manager Windows tidak bisa menutupnya
   (muncul dialog "Setup was unable to automatically close all applications").
   Saat update otomatis, aplikasi lama berhenti sendiri beberapa detik setelah menjalankan installer:
-  tunggu dulu s/d 20 detik, baru paksa. Chrome akun & jendela aplikasi (profil di ...\Kontools\data\)
+  tunggu dulu s/d 20 detik, baru paksa. Chrome akun & jendela aplikasi (profil di ...\KolakDurian\data\ atau ...\Kontools\data\ lama)
   ikut ditutup supaya tidak memegang profil; Chrome pribadi pengguna tidak tersentuh. }
 procedure CloseOldApp();
 begin
@@ -204,8 +211,9 @@ begin
         'while ((Get-Process -Name $n -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $end)) { Start-Sleep -Milliseconds 500 }; ' +
         'Get-Process -Name $n -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; ' +
         'Get-CimInstance Win32_Process | ' +
-        'Where-Object { ($_.Name -eq ''chrome.exe'') -and $_.CommandLine -and $_.CommandLine.ToLower().Contains(''\kontools\data\'') ' +
-        '-and -not $_.CommandLine.ToLower().Contains(''\kontools\data\ai_chrome\'') } | ' +
+        'Where-Object { ($_.Name -eq ''chrome.exe'') -and $_.CommandLine -and ' +
+        '($_.CommandLine.ToLower().Contains(''\kolakdurian\data\'') -or $_.CommandLine.ToLower().Contains(''\kontools\data\'')) ' +
+        '-and -not $_.CommandLine.ToLower().Contains(''\data\ai_chrome\'') } | ' +
         'ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 800');
 end;
 

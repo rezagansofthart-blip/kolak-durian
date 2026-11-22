@@ -34,9 +34,11 @@ Semua ini sengaja dibuat begitu. Mengubahnya merusak instalasi pengguna yang sud
 
 1. **`AppId` di `installer/kolakdurian.iss`** (`{6A1F3C2E-9B47-4D85-A2C1-7E5B0D4F8C93}`).
    Kalau berubah, update akan terpasang sebagai aplikasi kedua, bukan menimpa yang lama.
-2. **Folder data pengguna: `%LOCALAPPDATA%\Kontools\data`** (`app/paths.py`, `HOME_DIR`).
-   Nama lama "Kontools" sengaja dipertahankan. Isinya profil Chrome (login Google), video,
-   pengaturan, dan riwayat. Kalau diganti, semua akun pengguna hilang dan harus login ulang.
+2. **Folder data pengguna: `%LOCALAPPDATA%\KolakDurian\data`** (`app/paths.py`, `HOME_DIR`, sejak 1.10.5).
+   Versi lama memakai `%LOCALAPPDATA%\Kontools`; `paths._pick_home()` memindah (rename) folder lama itu
+   saat aplikasi dibuka, jadi akun tetap login. Isinya profil Chrome (login Google), video, pengaturan,
+   dan riwayat. **Jangan ganti nama lagi** tanpa migrasi seperti itu, dan jangan hapus dukungan nama
+   lama `Kontools` di `paths.py`, `uninstall.py`, dan installer (pengguna lama masih bisa update).
 3. **Nama exe `KolakDurian.exe`** dan nama folder PyInstaller `KolakDurian`. Installer,
    workflow, dan pembersih proses (`taskkill`) bergantung pada nama ini.
 4. **Port `8787`** (`config.json`). Versi lama dan baru saling mendeteksi lewat port ini.

@@ -254,7 +254,16 @@ def _purge_tree(path, *, root=False):
 def run_uninstall(*, local_data, exported_videos):
     if os.name != "nt" or not os.environ.get("LOCALAPPDATA"):
         return 1
-    root = Path(os.environ["LOCALAPPDATA"]) / "Kontools"
+    code = 0
+    # folder data sekarang (KolakDurian) dan nama lama (Kontools) kalau masih tersisa
+    for name in ("KolakDurian", "Kontools"):
+        if _uninstall_root(Path(os.environ["LOCALAPPDATA"]) / name, local_data, exported_videos):
+            code = 1
+    return code
+
+
+def _uninstall_root(root, local_data, exported_videos):
+    """1 kalau gagal, 0 kalau beres (atau folder memang tidak ada)."""
     try:
         if not _normal_path(root):
             return 1

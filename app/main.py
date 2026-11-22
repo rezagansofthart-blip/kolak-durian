@@ -565,6 +565,13 @@ def retry_job(jid: str, payload: Optional[dict] = Body(default=None)):
         history = list(j.get("prompt_history") or [])
         if prompt != j.get("prompt") and j.get("prompt"):
             history.append(j["prompt"])
+        old_video = Path(j["video_file"]).name if j.get("video_file") else None
+        if old_video and not any(o["id"] != jid and o.get("video_file") and Path(o["video_file"]).name == old_video
+                                 for o in store.jobs):
+            try:  # video lama diganti hasil baru; salinan di Downloads tetap aman
+                (DATA / "videos" / old_video).unlink(missing_ok=True)
+            except OSError:
+                pass
         store.update_job(jid, prompt=prompt, prompt_draft=None, prompt_history=history[-10:],
                          original_prompt=j.get("original_prompt") or j.get("prompt"),
                          status="queued", step="Menunggu antrean", error=None, steps_done=[],
@@ -874,6 +881,20 @@ def clean_storage():
             for f in folder.iterdir():
                 if f.is_file() and f.name not in keep:
                     stats["freed"] += _remove(f)
+    # video internal yang tidak dipakai kartu/gabungan mana pun (mis. video lama sebelum "Ulangi")
+    vdir = DATA / "videos"
+    if vdir.is_dir() and not editor.busy() and not any(m.get("status") == "running" for m in store.merges):
+        with store.lock:
+            keep_videos = {Path(j["video_file"]).name for j in store.jobs if j.get("video_file")}
+            keep_videos |= {Path(m["file"]).name for m in store.merges if m.get("file")}
+            busy_jobs = bool(active)
+        for f in vdir.iterdir():
+            if not f.is_file() or f.name in keep_videos:
+                continue
+            # file yang masih ditulis (video sedang diunduh / digabung) jangan disentuh
+            if busy_jobs and time.time() - f.stat().st_mtime < 600:
+                continue
+            stats["freed"] += _remove(f)
     # cache akun: lewati akun yang Chrome-nya sedang dipakai (file cache-nya terkunci)
     in_use = {j.get("profile_id") for j in active if j.get("profile_id")}
     with store.lock:
@@ -902,6 +923,11 @@ def delete_all():
                     and not worker.job_active(jid) and not store.running_merge_uses(jid)
                     and not editor.uses_job(jid)):
                 store.delete_job(jid)
+        # video gabungan yang sudah selesai/gagal ikut dihapus (salinan di Downloads tetap aman)
+        done_merges = [m for m in store.merges if m.get("status") != "running"]
+        if done_merges:
+            store.merges = [m for m in store.merges if m.get("status") == "running"]
+            store.save_merges()
     return {"ok": True, **clean_storage()}
 
 

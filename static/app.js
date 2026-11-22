@@ -1170,7 +1170,7 @@ document.addEventListener("click", async (e) => {
       await post("/api/jobs/cancel-all"); toast("Semua dibatalkan.");
     }
     if (a === "delete-all") {
-      if (!(await confirmBox("Bersihkan semua?", "Kartu hasil (selesai/gagal/dibatalkan), gambar ZIP & screenshot lama, cache semua akun, dan folder akun yang sudah dihapus akan dikosongkan. Login akun, video di Downloads, dan video yang masih antre/berjalan tetap aman.", "Bersihkan"))) return;
+      if (!(await confirmBox("Bersihkan semua?", "Kartu hasil (selesai/gagal/dibatalkan), video gabungan, salinan video di aplikasi, gambar ZIP & screenshot lama, cache semua akun, dan folder akun yang sudah dihapus akan dikosongkan. Login akun, video di Downloads, dan video yang masih antre/berjalan tetap aman.", "Bersihkan"))) return;
       toast("Membersihkan…");
       const r = await post("/api/jobs/delete-all");
       const mb = (r && r.freed) ? r.freed / 1048576 : 0;

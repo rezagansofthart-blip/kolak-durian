@@ -56,7 +56,7 @@ jobs:
             try { $r = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8787/api/version -TimeoutSec 2; if ($r.StatusCode -eq 200) { $ok = $true; break } } catch {}
           }
           Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-          Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Kontools" -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Kontools","$env:LOCALAPPDATA\KolakDurian" -ErrorAction SilentlyContinue
           if (-not $ok) { Write-Error "KolakDurian.exe tidak merespons"; exit 1 }
           if (($r.Content | ConvertFrom-Json).ffmpeg -ne $true) { Write-Error "ffmpeg bawaan tidak ditemukan di build"; exit 1 }
           Write-Host "KolakDurian.exe berjalan normal"
@@ -81,10 +81,17 @@ jobs:
           Start-Sleep 5
           Get-Process KolakDurian -ErrorAction SilentlyContinue | Stop-Process -Force
           if (-not (Test-Path $exe)) { Write-Error "KolakDurian.exe tidak terpasang"; exit 1 }
-          # 2) jalankan aplikasi (tanpa jendela, seperti saat berjalan di latar belakang)
+          # 2) data versi lama di %LOCALAPPDATA%\Kontools harus dipindah ke KolakDurian saat aplikasi dibuka
+          Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Kontools","$env:LOCALAPPDATA\KolakDurian" -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Kontools\data\profiles\profile_uji" | Out-Null
+          Set-Content "$env:LOCALAPPDATA\Kontools\data\profiles\profile_uji\penanda.txt" "akun lama"
+          # jalankan aplikasi (tanpa jendela, seperti saat berjalan di latar belakang)
           $app = Start-Process $exe -ArgumentList "--no-window","--stay" -PassThru
           Start-Sleep 8
           if ($app.HasExited) { Write-Error "Aplikasi terpasang tidak mau jalan"; exit 1 }
+          if (Test-Path "$env:LOCALAPPDATA\Kontools") { Write-Error "Folder lama Kontools tidak dipindah"; exit 1 }
+          if (-not (Test-Path "$env:LOCALAPPDATA\KolakDurian\data\profiles\profile_uji\penanda.txt")) { Write-Error "Data lama hilang saat dipindah"; exit 1 }
+          Write-Host "Folder data lama Kontools dipindah ke KolakDurian: OK"
           # 3) jalankan installer seperti update otomatis. Dulu di sini muncul dialog
           #    "Setup was unable to automatically close all applications" → installer menunggu selamanya.
           $u = Start-Process $setup -ArgumentList "/SILENT","/NORESTART","/CLOSEAPPLICATIONS" -PassThru
@@ -94,7 +101,7 @@ jobs:
           Write-Host "Update di atas aplikasi yang berjalan: OK (aplikasi lama ditutup, installer selesai)"
           Start-Sleep 5
           Get-Process KolakDurian -ErrorAction SilentlyContinue | Stop-Process -Force
-          Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Kontools" -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Kontools","$env:LOCALAPPDATA\KolakDurian" -ErrorAction SilentlyContinue
 
       - name: Lampirkan installer uji (bukan rilis)
         uses: actions/upload-artifact@v4
