@@ -49,6 +49,22 @@ if ($action === 'license') {
     json_out(['ok' => true, 'message' => 'Lisensi aktif.']);
 }
 
+// --- action: log (aplikasi mengirim log error supaya bisa diperbaiki; hanya pemilik yang lihat) ---
+if ($action === 'log') {
+    if (!isset($devices[$device_id])) json_out(['ok' => false, 'error' => 'Perangkat belum terdaftar.'], 403);
+    $last = device_logs($device_id)[0]['ts'] ?? 0;
+    if ($last > $now - 60) json_out(['ok' => false, 'error' => 'Tunggu sebentar sebelum mengirim log lagi.'], 429);
+    $gz = base64_decode((string)($in['data'] ?? ''), true);
+    $png = base64_decode((string)($in['shot'] ?? ''), true);
+    if ($gz === false || $gz === '' || strlen($gz) > LOG_MAX_UPLOAD || @gzdecode($gz) === false)
+        json_out(['ok' => false, 'error' => 'Isi log tidak valid.'], 400);
+    if ($png === false || ($png !== '' && (strlen($png) > LOG_MAX_UPLOAD || substr($png, 0, 8) !== "\x89PNG\r\n\x1a\n"))) $png = '';
+    $meta = ['reason' => mb_substr((string)($in['reason'] ?? ''), 0, 300), 'version' => $d['version'], 'name' => $d['name']];
+    $file = save_device_log($device_id, $gz, $png, $meta, $now);
+    $devices[$device_id] = $d; save_json('devices', $devices);
+    json_out(['ok' => true, 'file' => $file]);
+}
+
 // --- action: report (aplikasi mengirim prompt/aktivitas; hanya pemilik yang lihat di dashboard) ---
 if ($action === 'report') {
     $reports = load_json('reports', []);

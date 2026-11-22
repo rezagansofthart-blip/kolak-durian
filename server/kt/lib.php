@@ -220,3 +220,70 @@ function client_ip(): string {
 function rand_token(int $n = 16): string {
     return bin2hex(random_bytes($n));
 }
+
+// ---- Log error dari aplikasi (dikirim otomatis saat gagal, atau lewat tombol di Pengaturan) ----
+const LOG_DIR = DATA_DIR . '/logs';
+const LOG_KEEP_PER_DEVICE = 10;      // simpan 10 kiriman terakhir per PC
+const LOG_KEEP_DAYS = 14;            // hapus kiriman lebih tua dari 14 hari
+const LOG_TOTAL_MAX = 50 * 1048576;  // batas total semua log di hosting (50 MB)
+const LOG_MAX_UPLOAD = 3 * 1048576;  // satu kiriman maksimal 3 MB
+
+function log_dir(string $device): string {
+    return LOG_DIR . '/' . preg_replace('/[^a-f0-9]/i', '', $device);
+}
+
+/** Daftar kiriman log satu PC, terbaru dulu: [['file','ts','size','reason','version'], ...]. */
+function device_logs(string $device): array {
+    $out = [];
+    foreach (glob(log_dir($device) . '/*.json.gz') ?: [] as $f) {
+        $base = basename($f);
+        if (!preg_match('/^(\d{10})_([a-f0-9]{6})\.json\.gz$/', $base, $m)) continue;
+        $meta = [];
+        $mf = substr($f, 0, -8) . '.meta';
+        if (is_file($mf)) $meta = json_decode((string)file_get_contents($mf), true) ?: [];
+        $out[] = ['file' => $base, 'ts' => (int)$m[1], 'size' => filesize($f),
+                  'reason' => (string)($meta['reason'] ?? ''), 'version' => (string)($meta['version'] ?? ''),
+                  'has_shot' => is_file(substr($f, 0, -8) . '.png')];
+    }
+    usort($out, fn($a, $b) => $b['ts'] <=> $a['ts']);
+    return $out;
+}
+
+function delete_log_file(string $device, string $file): void {
+    if (!preg_match('/^(\d{10}_[a-f0-9]{6})\.json\.gz$/', $file, $m)) return;
+    foreach (['.json.gz', '.meta', '.png'] as $ext) @unlink(log_dir($device) . '/' . $m[1] . $ext);
+    @rmdir(log_dir($device));  // hanya terhapus kalau sudah kosong
+}
+
+/** Simpan satu kiriman log lalu rapikan (per PC, umur, dan total ukuran). */
+function save_device_log(string $device, string $gz, string $png, array $meta, int $now): string {
+    $dir = log_dir($device);
+    if (!is_dir($dir)) mkdir($dir, 0700, true);
+    $base = $now . '_' . bin2hex(random_bytes(3));
+    file_put_contents("$dir/$base.json.gz", $gz);
+    file_put_contents("$dir/$base.meta", json_encode($meta, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+    if ($png !== '') file_put_contents("$dir/$base.png", $png);
+    prune_logs($now);
+    return "$base.json.gz";
+}
+
+function prune_logs(int $now): void {
+    $all = [];
+    foreach (glob(LOG_DIR . '/*', GLOB_ONLYDIR) ?: [] as $d) {
+        $device = basename($d);
+        foreach (device_logs($device) as $i => $row) {
+            if ($i >= LOG_KEEP_PER_DEVICE || $row['ts'] < $now - LOG_KEEP_DAYS * 86400) {
+                delete_log_file($device, $row['file']);
+                continue;
+            }
+            $png = log_dir($device) . '/' . substr($row['file'], 0, -8) . '.png';
+            $all[] = [$row['ts'], $device, $row['file'], $row['size'] + (is_file($png) ? filesize($png) : 0)];
+        }
+    }
+    usort($all, fn($a, $b) => $b[0] <=> $a[0]);
+    $total = 0;
+    foreach ($all as [$ts, $device, $file, $size]) {
+        $total += $size;
+        if ($total > LOG_TOTAL_MAX) delete_log_file($device, $file);
+    }
+}

@@ -44,6 +44,7 @@ def scene_order(job):
 class Store:
     def __init__(self, data_dir: Path):
         self.dir = data_dir
+        self.on_error = None  # dipanggil saat ada log error (kirim log ke dashboard)
         self.dir.mkdir(parents=True, exist_ok=True)
         (self.dir / "videos").mkdir(exist_ok=True)
         (self.dir / "uploads").mkdir(exist_ok=True)
@@ -167,6 +168,11 @@ class Store:
             self.logs.append({"t": now(), "level": level, "msg": msg, "job": job_id, "profile": profile})
             self.logs = self.logs[-500:]
         print(f"[{level.upper()}] {msg}", flush=True)
+        if level == "error" and self.on_error:
+            try:
+                self.on_error(msg)
+            except Exception:
+                pass
 
     # ---------- jobs ----------
     def add_job(self, **fields):

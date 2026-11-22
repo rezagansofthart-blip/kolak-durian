@@ -170,7 +170,7 @@ Domain lain di hosting yang sama (`rizrezsuf.my.id`, `varatisan`) **jangan disen
 
 | File | Fungsi |
 |---|---|
-| `api.php` | Dipanggil aplikasi. `POST action=check` (izin, wajib lisensi, info update), `action=license` (aktivasi kode), `action=report` (laporan prompt). |
+| `api.php` | Dipanggil aplikasi. `POST action=check` (izin, wajib lisensi, info update), `action=license` (aktivasi kode), `action=report` (laporan prompt), `action=log` (log error). |
 | `admin.php` | Dashboard pemilik: login, lupa password (OTP email), mode lisensi, perangkat (terminate/hapus), kode lisensi, unggah installer, aktivitas prompt. |
 | `download.php` | Mengirim installer terbaru ke perangkat yang diizinkan. |
 | `lib.php` | Baca/tulis JSON, pengaturan bawaan, deteksi installer terbaru di `dl/<token>/`. |
@@ -186,6 +186,12 @@ Protokol yang dipakai aplikasi (jangan diubah tanpa menjaga kompatibilitas versi
   `status` (`antre`/`selesai`/`gagal`), `account`, dan sejak 1.6.2 `model`, `ratio`, `duration`,
   `quality`, `resolution`, `images`, `project`, `scene`. Maksimal 50 laporan per PC, dihapus otomatis
   sesuai "hari simpan".
+- `log` (sejak 1.9.2) mengirim `device_id`, `name`, `version`, `reason`, `data` (JSON yang di-gzip lalu
+  base64: info, akun dengan email disamarkan, 40 job terakhir, 300 log terakhir, ekor `app.log` 200 KB) dan
+  `shot` (PNG screenshot error terakhir, opsional). Hanya untuk PC yang sudah terdaftar, paling cepat 1x per
+  60 detik, maks. 3 MB. Disimpan di `data/logs/<device_id>/`: 10 terakhir per PC, 14 hari, total maks. 50 MB.
+  Dilihat di dashboard lewat tombol **Log** di tabel Perangkat. Aplikasi mengirim otomatis saat ada log
+  error (maks. 10 menit sekali, bisa dimatikan di Pengaturan) dan lewat tombol **Kirim log**.
 - Aplikasi cek ulang ke server tiap 2 menit saat dipakai, tiap 5 menit di latar belakang, dan tiap
   15 detik selama layar lisensi/blokir tampil. Kalau server mati, izin terakhir berlaku s/d 1 hari.
 
