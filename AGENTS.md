@@ -50,8 +50,18 @@ Semua ini sengaja dibuat begitu. Mengubahnya merusak instalasi pengguna yang sud
 
 ## 3. Alur kerja yang benar
 
-1. **Buat branch**, jangan langsung ke `main`:
-   `git checkout -b perbaiki/<topik-singkat>`
+0. **Mulai dari `main` yang terbaru, selalu.** `main` adalah satu-satunya sumber kebenaran; semua yang
+   sudah dirilis ada di sana. Jangan melanjutkan dari branch lama atau dari salinan di komputer lain.
+   ```bash
+   git fetch origin main
+   git checkout -b perbaiki/<topik-singkat> origin/main
+   ```
+   Cek dulu versi terakhir di halaman **Releases** dan versi installer yang aktif di dashboard. Versi
+   baru harus **lebih tinggi dari keduanya** (kalau tidak, PC pengguna ditawari update yang salah).
+1. **Satu pekerjaan = satu branch**, jangan langsung ke `main`. Kalau ada branch/PR lain yang belum
+   di-merge, jangan membuat versi baru di sampingnya: minta pemilik merge dulu, atau lanjutkan di
+   branch itu. Dua versi yang dibuat berdampingan (contoh lama: 1.9.2 dan 1.10.3) membuat fitur salah
+   satunya hilang.
 2. Ubah kode. Ikuti gaya yang ada: fungsi kecil, komentar Bahasa Indonesia, tanpa dependensi baru
    kecuali benar-benar perlu (tambahkan ke `requirements.txt`).
 3. **Uji** (bagian 5). Minimal: kompilasi, cek JS, mode demo.
@@ -66,6 +76,14 @@ Semua ini sengaja dibuat begitu. Mengubahnya merusak instalasi pengguna yang sud
 6. Setelah merge, GitHub Actions membangun `KolakDurian-Setup-x.y.z.exe` dan menerbitkannya di
    halaman **Releases**. Pemilik lalu mengunggah file itu di dashboard (kartu "Update & installer")
    supaya PC pengguna mendapat popup update.
+7. **Hapus branch setelah merge** (tombol "Delete branch" di PR). Repo hanya boleh punya `main` plus
+   branch yang sedang dikerjakan.
+
+Aturan installer:
+- Installer yang diberikan ke pengguna atau diunggah ke dashboard **hanya** dari halaman **Releases**
+  (hasil build `main`). Installer dari branch/PR (artefak "Cek branch") atau build lokal hanya untuk uji
+  di PC pemilik, **jangan** diunggah ke dashboard.
+- Jangan membuat installer sendiri di luar GitHub Actions untuk dirilis.
 
 Pengaman otomatis:
 - Build **gagal** kalau versi di `app/version.py` sudah pernah dirilis (supaya installer lama tidak
