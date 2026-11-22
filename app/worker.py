@@ -12,7 +12,10 @@ from . import chrome
 from .merge import downscale_video, trim_video
 from .store import RUNNING_STATES, safe_name
 from . import license as lic
-from .flow import Cancelled, FlowError, FlowRejected, FlowRunner, NotLoggedIn, OutOfCredits
+from .flow import (
+    Cancelled, FlowError, FlowRejected, FlowRunner, NotLoggedIn, OutOfCredits,
+    is_flow_login_url, is_google_login_url,
+)
 
 
 MAX_SLOTS = 6
@@ -53,7 +56,9 @@ class Worker:
         self.busy_profiles = {}  # id profil -> nomor slot
         self.running = {}  # nomor slot -> id job / tugas
         self.pending_redownloads = {}  # id job -> penanda permintaan yang belum diambil slot
-        self.watch_logins = {}  # profil yang sedang login -> dicek otomatis saat jendela ditutup
+        self.watch_logins = {}  # id profil -> proses Chrome login yang sedang dipantau
+        self.starting_logins = set()
+        self.finishing_logins = set()
         self.auto_checking = set()
         self.pending_checks = set()
         self.auto_last = {}
@@ -163,7 +168,15 @@ class Worker:
 
     def busy(self):
         with self.store.lock:
-            return bool(self.running or self.auto_checking)
+            return bool(self.running or self.login_profiles())
+
+    def login_profiles(self):
+        with self.store.lock:
+            return (set(self.watch_logins) | self.starting_logins | self.finishing_logins | self.auto_checking
+                    | {p["id"] for p in self.store.profiles if chrome.login_running(p["id"])})
+
+    def _waiting_for_login(self, logins, tried):
+        return any(p["enabled"] and p["id"] in logins and p["id"] not in tried for p in self.store.profiles)
 
     def port_for(self, slot):
         return int(self.get_cfg().get("cdp_port", 9333)) + slot
@@ -224,6 +237,7 @@ class Worker:
         with self.claim_lock, self.store.lock:
             if self.pause_dispatch.is_set():
                 return None
+            logins = self.login_profiles()
             # 1) cek kredit atau unduh ulang
             try:
                 item = self.tasks.get_nowait()
@@ -237,7 +251,7 @@ class Worker:
                     if self.pending_redownloads.get(jid) is not ticket:
                         item = None  # sudah dibatalkan saat menunggu
                 if item is not None:
-                    if pid in self.busy_profiles:
+                    if pid in self.busy_profiles or pid in logins:
                         self.tasks.put(item)
                     else:
                         self.pending_redownloads.pop(jid, None)
@@ -252,12 +266,16 @@ class Worker:
                     continue
                 cost = self.cost_for(job["model"], job.get("duration"), job.get("quality"))
                 tried = set(job.get("tried_profiles") or [])
-                free = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles))
+                free = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles) | logins)
                 if free:
                     self.busy_profiles[free["id"]] = slot
                     self.running[slot] = jid
                     self.store.update_job(jid, status="opening", step=f"Menyiapkan ({free['name']})")
                     return ("job", free["id"], job)
+                if self._waiting_for_login(logins, tried):
+                    if job["step"] != "Menunggu login akun Flow":
+                        self.store.update_job(jid, step="Menunggu login akun Flow")
+                    continue
                 if not self.store.pick_profile(cost, exclude=tried):
                     # Tidak ada akun sama sekali (bukan sekadar sedang sibuk)
                     self.store.update_job(jid, status="failed", step="Tidak ada akun", finished=time.time(),
@@ -313,73 +331,100 @@ class Worker:
                 self._release_slot(slot)
 
     def _watch_login_windows(self):
-        for pid in list(self.watch_logins):
-            if chrome.login_running(pid):
-                self._maybe_auto_login(pid)
-                continue
-            if not chrome.login_running(pid):
-                self.watch_logins.pop(pid, None)
-                prof = self.store.get_profile(pid)
-                if prof:
-                    self.store.log(f"Jendela login '{prof['name']}' ditutup. Mengecek akun & kredit…", profile=prof["name"])
-                    self.queue_credit_check(pid)
+        with self.store.lock:
+            watching = tuple(self.watch_logins.items())
+        for pid, proc in watching:
+            with self.store.lock:
+                if ((pid in self.starting_logins or pid in self.finishing_logins)
+                        or self.watch_logins.get(pid) is not proc):
+                    continue
+                if proc.poll() is not None or chrome.login_process(pid) is not proc:
+                    self.watch_logins.pop(pid, None)
+                    self.auto_last.pop(pid, None)
+                    prof = self.store.get_profile(pid)
+                    if prof:
+                        self.store.log(f"Jendela login '{prof['name']}' ditutup. Mengecek akun & kredit…",
+                                       profile=prof["name"])
+                        self.queue_credit_check(pid)
+                    continue
+            self._maybe_auto_login(pid, proc)
 
-    def _maybe_auto_login(self, pid):
+    def _maybe_auto_login(self, pid, proc):
         """Kalau tab login sudah berada di Flow, cek (di thread terpisah) apakah sudah masuk."""
-        if self.pause_dispatch.is_set() or pid in self.auto_checking:
+        cfg = self.get_cfg()
+        if (not cfg.get("auto_detect_login", True) or self.pause_dispatch.is_set() or pid in self.auto_checking):
             return
         last = self.auto_last.get(pid, 0)
         if time.time() - last < 4:
             return
         self.auto_last[pid] = time.time()
-        flow_hosts = ("flow.google.com", "labs.google/fx")
-        urls = chrome.login_page_urls(pid)
-        if not any(any(h in u for h in flow_hosts) for u in urls):
+        urls = chrome.login_page_urls(pid, expected=proc)
+        if (any(is_google_login_url(url) for url in urls)
+                or not any(is_flow_login_url(url, cfg.get("flow_url") or "") for url in urls)):
             return
         with self.store.lock:
-            if self.pause_dispatch.is_set():
+            if self.pause_dispatch.is_set() or self.watch_logins.get(pid) is not proc or pid in self.auto_checking:
                 return
             self.auto_checking.add(pid)
-            threading.Thread(target=self._auto_login_check, args=(pid,), daemon=True).start()
+            threading.Thread(target=self._auto_login_check, args=(pid, proc), daemon=True).start()
 
-    def _auto_login_check(self, pid):
+    @staticmethod
+    def _login_flow_page(browser, cfg):
+        pages = [page for context in browser.contexts for page in context.pages]
+        if any(is_google_login_url(page.url) for page in pages):
+            return None
+        return next((page for page in reversed(pages)
+                     if is_flow_login_url(page.url, cfg.get("flow_url") or "")), None)
+
+    def _auto_login_check(self, pid, proc=None):
         pw = None
+        closing = False
         try:
-            prof = self.store.get_profile(pid)
-            if not prof:
+            with self.store.lock:
+                prof = self.store.get_profile(pid)
+                proc = proc if proc is not None else self.watch_logins.get(pid)
+            cfg = self.get_cfg()
+            if not prof or proc is None or not cfg.get("auto_detect_login", True):
                 return
-            pw, browser = chrome.attach_login(pid)
+            pw, browser = chrome.attach_login(pid, expected=proc)
             if not browser:
                 return
-            page = None
-            for ctx in browser.contexts:
-                for pg in ctx.pages:
-                    if "flow.google.com" in pg.url or "labs.google" in pg.url:
-                        page = pg
+            page = self._login_flow_page(browser, cfg)
             if not page:
                 return
-            cfg = self.get_cfg()
             runner = FlowRunner(page, cfg, lambda m, lvl="info": self.store.log(m, lvl, profile=prof["name"]), lambda: False)
             if not runner.is_logged_in():
-                return  # belum login; cek lagi nanti
-            time.sleep(3)  # beri waktu Flow selesai memuat
-            if not runner.is_logged_in():
                 return
-            self.store.log(f"Login '{prof['name']}' terdeteksi. Membaca kredit lalu menutup Chrome…", profile=prof["name"])
             credits, reset = runner.read_account()
+            if (credits is None and not runner.account.get("email")):
+                return
+            if self._login_flow_page(browser, cfg) is not page or not runner.is_logged_in():
+                return
             cost = self.min_cost()
             fields = {"logged_in": True, "last_checked": time.time(), "status": "idle", **runner.account}
             if credits is not None:
                 fields.update(credits=credits, depleted=credits < cost)
             if reset:
                 fields["reset_at"] = reset
-            self.store.update_profile(pid, **fields)
-            self.watch_logins.pop(pid, None)
-            chrome.close_login_via_cdp(pid, browser)
-            self.store.log(
-                f"'{prof['name']}' siap dipakai · {credits if credits is not None else '?'} kredit. Chrome ditutup otomatis.",
-                "success", profile=prof["name"],
-            )
+            with self.store.lock:
+                if (self.pause_dispatch.is_set() or self.watch_logins.get(pid) is not proc
+                        or chrome.login_process(pid) is not proc or proc.poll() is not None
+                        or pid in self.starting_logins or pid in self.finishing_logins
+                        or not self.get_cfg().get("auto_detect_login", True)):
+                    return
+                self.store.update_profile(pid, **fields)
+                self.finishing_logins.add(pid)
+                self.watch_logins.pop(pid, None)
+                self.auto_last.pop(pid, None)
+                closing = True
+            if chrome.close_login_via_cdp(pid, browser, expected=proc):
+                self.store.log(
+                    f"'{prof['name']}' siap dipakai · {credits if credits is not None else '?'} kredit. Chrome ditutup otomatis.",
+                    "success", profile=prof["name"],
+                )
+            else:
+                self.store.log(f"Login '{prof['name']}' terverifikasi. Klik Selesai login untuk menutup Chrome.",
+                               "warn", profile=prof["name"])
         except Exception as e:
             self.store.log(f"Deteksi login otomatis gagal: {e}", "warn")
         finally:
@@ -390,6 +435,8 @@ class Worker:
                     pass
             with self.store.lock:
                 self.auto_checking.discard(pid)
+                if closing:
+                    self.finishing_logins.discard(pid)
 
     # ------------------------------------------------------------ cek kredit
     def _check_profile(self, pid, slot=0):
@@ -397,7 +444,7 @@ class Worker:
         if not prof:
             return
         cfg = self.get_cfg()
-        if chrome.login_running(pid):
+        if pid in self.login_profiles():
             self.store.log(f"Tutup dulu jendela login '{prof['name']}' sebelum cek kredit.", "warn")
             return
         self.store.update_profile(pid, status="checking")
@@ -467,6 +514,10 @@ class Worker:
                                   started=time.time(), error=None, steps_done=[], slot=slot + 1,
                                   project_url=None, flow_video_ready=False)
             result = self._run_on_profile(job, prof, cfg, cost, slot)
+            if result == "wait_login":
+                tried.discard(current)
+                self._finish_job(jid, status="queued", step="Menunggu login akun Flow", tried_profiles=list(tried))
+                return
             if result == "retry":
                 rejects = rejects_here.get(current, 0) + 1
                 rejects_here[current] = rejects
@@ -482,13 +533,15 @@ class Worker:
                 return
             self.store.log(f"Pindah dari '{prof['name']}' ke akun berikutnya.", "warn", jid, prof["name"])
             # lepas akun lama, ambil akun bebas berikutnya
-            with self.claim_lock:
+            with self.claim_lock, self.store.lock:
                 self.busy_profiles.pop(current, None)
-                nxt = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles))
+                logins = self.login_profiles()
+                nxt = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles) | logins)
                 if nxt:
                     self.busy_profiles[nxt["id"]] = slot
+                can_wait = bool(self.store.pick_profile(cost, exclude=tried)) or self._waiting_for_login(logins, tried)
             if not nxt:
-                if self.store.pick_profile(cost, exclude=tried):
+                if can_wait:
                     # akun lain ada tapi sedang dipakai: kembali ke antrean
                     self._finish_job(jid, status="queued", step="Menunggu akun lain yang bebas", tried_profiles=list(tried))
                 else:
@@ -506,9 +559,8 @@ class Worker:
         S = self.store
         if cfg.get("demo_mode"):
             return self._demo(job, prof, cost)
-        if chrome.login_running(prof["id"]):
-            chrome.close_login(prof["id"])
-            time.sleep(1)
+        if prof["id"] in self.login_profiles():
+            return "wait_login"
         sess = None
         output = None
         published = False
@@ -663,9 +715,9 @@ class Worker:
         if self._is_cancelled(jid):
             self._finish_cancelled(jid)
             return
-        if chrome.login_running(pid):
-            chrome.close_login(pid)
-            time.sleep(1)
+        if pid in self.login_profiles():
+            self.queue_redownload(jid, pid)
+            return
         sess = None
         output = None
         published = False

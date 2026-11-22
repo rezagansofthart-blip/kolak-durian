@@ -81,6 +81,35 @@ class NotLoggedIn(FlowError):
     pass
 
 
+def is_google_login_url(url):
+    try:
+        return urlparse(url).hostname == "accounts.google.com"
+    except ValueError:
+        return False
+
+
+def is_flow_login_url(url, configured=""):
+    """Cocokkan asal dan jalur Flow, tanpa membaca potongan dari query atau hostname lain."""
+    try:
+        page, base = urlparse(url), urlparse(configured)
+        if page.scheme == "https" and page.port in (None, 443):
+            if page.hostname == "flow.google.com":
+                return True
+            if page.hostname == "labs.google" and re.match(r"^/fx/(?:[a-z]{2}(?:-[a-z]{2})?/)?(?:tools/)?flow(?:/|$)",
+                                                         page.path, re.I):
+                return True
+        prefix = base.path.rstrip("/")
+        return bool(base.hostname and page.scheme in ("http", "https")
+                    and (page.scheme, page.hostname, page.port) == (base.scheme, base.hostname, base.port)
+                    and (not prefix or page.path == prefix or page.path.startswith(prefix + "/")))
+    except ValueError:
+        return False
+
+
+def _visible_match(locator):
+    return next((item for item in locator.all() if item.is_visible()), None)
+
+
 MONTHS = {
     "jan": 1, "feb": 2, "mar": 3, "apr": 4, "mei": 5, "may": 5, "jun": 6, "jul": 7, "agu": 8, "agt": 8, "aug": 8,
     "sep": 9, "okt": 10, "oct": 10, "nov": 11, "des": 12, "dec": 12,
@@ -352,19 +381,22 @@ class FlowRunner:
 
     # ------------------------------------------------------------ akun
     def looks_logged_out(self):
-        """Halaman Flow yang belum login: ada tautan/tombol masuk Google, tidak ada tombol akun."""
+        """Halaman Google atau kontrol masuk yang sedang terlihat."""
         try:
-            if self.p.locator(self.ui["logged_out_marker"]).count() > 0:
+            if is_google_login_url(self.p.url):
                 return True
-            btn = self.p.get_by_role("button", name=re.compile(r"^(Login|Masuk|Sign in|Log in)\b", re.I))
-            lnk = self.p.get_by_role("link", name=re.compile(r"^(Login|Masuk|Sign in|Log in)\b", re.I))
-            return btn.count() > 0 or lnk.count() > 0
+            forms = "input[type='email'], input[type='password'], input[name='identifier'], input[autocomplete='username']"
+            if _visible_match(self.p.locator(f"{self.ui['logged_out_marker']}, {forms}")) is not None:
+                return True
+            name = re.compile(r"^(Login|Masuk|Sign in|Log in|Continue with Google|Lanjutkan dengan Google)\b", re.I)
+            return any(_visible_match(self.p.get_by_role(role, name=name)) is not None for role in ("button", "link"))
         except Exception:
             return False
 
     def is_logged_in(self):
         try:
-            return self.p.locator(self.ui["logged_in_marker"]).count() > 0
+            return (_visible_match(self.p.locator(self.ui["logged_in_marker"])) is not None
+                    and not self.looks_logged_out())
         except Exception:
             return False
 
@@ -375,7 +407,7 @@ class FlowRunner:
         end = start + 40
         while time.time() < end:
             self.check()
-            if "accounts.google.com" in self.p.url:
+            if is_google_login_url(self.p.url):
                 raise NotLoggedIn("Akun ini belum login. Buka menu Akun lalu klik 'Login'.")
             if self.is_logged_in():
                 time.sleep(1.5)
@@ -387,7 +419,7 @@ class FlowRunner:
         raise NotLoggedIn("Akun ini belum login (tombol akun Flow tidak muncul). Klik 'Login' di menu Akun Flow.")
 
     def _open_account_panel(self):
-        if self.p.locator(self.ui["account_panel"]).count():
+        if _visible_match(self.p.locator(self.ui["account_panel"])) is not None:
             return True
         # Klik pada DIV 'Detail akun' lewat event langsung ke elemennya (bukan koordinat), supaya
         # tidak mengenai tautan avatar Google di dalamnya.
@@ -424,26 +456,31 @@ class FlowRunner:
     def read_account(self):
         """Buka panel 'Detail akun' → (sisa kredit, waktu reset). Nilai bisa None kalau tidak terbaca."""
         credits = reset = None
+        opened = False
         try:
-            if "accounts.google.com" in self.p.url:
+            if is_google_login_url(self.p.url):
                 return None, None
             if not self._open_account_panel():
                 self.log("Panel akun Flow tidak bisa dibuka.", "warn")
                 return None, None
+            opened = True
+            panel = _visible_match(self.p.locator(self.ui["account_panel"]))
+            if panel is None:
+                return None, None
             end = time.time() + 6
             while time.time() < end and credits is None:
-                cc = self.p.locator(self.ui["credits_count"]).first
-                txt = cc.inner_text() if cc.count() else ""
+                cc = _visible_match(self.p.locator(self.ui["credits_count"]))
+                txt = cc.inner_text(timeout=2000) if cc is not None else ""
                 if not txt:
-                    txt = self.p.locator(self.ui["account_panel"]).first.inner_text()
+                    txt = panel.inner_text(timeout=2000)
                 m = re.search(self.ui["credits_regex"], txt or "", re.I)
                 if m:
                     credits = _num(m.group(1))
                 else:
                     time.sleep(0.4)
             self._read_identity()
-            rl = self.p.locator(self.ui["reset_label"]).first
-            rtxt = rl.inner_text() if rl.count() else self.p.locator(self.ui["account_panel"]).first.inner_text()
+            rl = _visible_match(self.p.locator(self.ui["reset_label"]))
+            rtxt = rl.inner_text(timeout=2000) if rl is not None else panel.inner_text(timeout=2000)
             reset = parse_reset(rtxt)
             daily = parse_daily_reset(rtxt)
             self.account["reset_daily"] = daily  # None untuk akun berbayar (tanggal reset tertentu)
@@ -452,15 +489,16 @@ class FlowRunner:
         except Exception as e:
             self.log(f"Gagal membaca kredit: {e}", "warn")
         finally:
-            self._close_account_panel()
+            if opened and is_flow_login_url(self.p.url, self.cfg.get("flow_url") or ""):
+                self._close_account_panel()
         return credits, reset
 
     def _read_identity(self):
         """Email & nama akun Google dari panel akun (span.user-email / span.user-name, divalidasi di Flow)."""
         for key, css in (("email", self.ui["account_email"]), ("google_name", self.ui["account_name"])):
             try:
-                el = self.p.locator(css).first
-                val = el.inner_text().strip() if el.count() else ""
+                el = _visible_match(self.p.locator(css))
+                val = el.inner_text(timeout=2000).strip() if el is not None else ""
                 if key == "email" and "@" not in val:
                     val = ""
                 if val:

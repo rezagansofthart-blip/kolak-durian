@@ -1,0 +1,204 @@
+{
+  "groups": [
+    {
+      "label": "Sans serif",
+      "families": [
+        {
+          "name": "Poppins",
+          "faces": [
+            {
+              "file": "Poppins-Regular.ttf",
+              "weight": 400,
+              "style": "normal"
+            },
+            {
+              "file": "Poppins-Bold.ttf",
+              "weight": 700,
+              "style": "normal"
+            },
+            {
+              "file": "Poppins-Italic.ttf",
+              "weight": 400,
+              "style": "italic"
+            },
+            {
+              "file": "Poppins-BoldItalic.ttf",
+              "weight": 700,
+              "style": "italic"
+            }
+          ]
+        },
+        {
+          "name": "Barlow",
+          "faces": [
+            {
+              "file": "Barlow-Regular.ttf",
+              "weight": 400,
+              "style": "normal"
+            },
+            {
+              "file": "Barlow-Bold.ttf",
+              "weight": 700,
+              "style": "normal"
+            },
+            {
+              "file": "Barlow-Italic.ttf",
+              "weight": 400,
+              "style": "italic"
+            },
+            {
+              "file": "Barlow-BoldItalic.ttf",
+              "weight": 700,
+              "style": "italic"
+            }
+          ]
+        },
+        {
+          "name": "Atkinson Hyperlegible",
+          "faces": [
+            {
+              "file": "AtkinsonHyperlegible-Regular.ttf",
+              "weight": 400,
+              "style": "normal"
+            },
+            {
+              "file": "AtkinsonHyperlegible-Bold.ttf",
+              "weight": 700,
+              "style": "normal"
+            },
+            {
+              "file": "AtkinsonHyperlegible-Italic.ttf",
+              "weight": 400,
+              "style": "italic"
+            },
+            {
+              "file": "AtkinsonHyperlegible-BoldItalic.ttf",
+              "weight": 700,
+              "style": "italic"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "Kondensasi",
+      "families": [
+        {
+          "name": "Barlow Condensed",
+          "faces": [
+            {
+              "file": "BarlowCondensed-Regular.ttf",
+              "weight": 400,
+              "style": "normal"
+            },
+            {
+              "file": "BarlowCondensed-Bold.ttf",
+              "weight": 700,
+              "style": "normal"
+            },
+            {
+              "file": "BarlowCondensed-Italic.ttf",
+              "weight": 400,
+              "style": "italic"
+            },
+            {
+              "file": "BarlowCondensed-BoldItalic.ttf",
+              "weight": 700,
+              "style": "italic"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "Serif",
+      "families": [
+        {
+          "name": "Crimson Text",
+          "faces": [
+            {
+              "file": "CrimsonText-Regular.ttf",
+              "weight": 400,
+              "style": "normal"
+            },
+            {
+              "file": "CrimsonText-Bold.ttf",
+              "weight": 700,
+              "style": "normal"
+            },
+            {
+              "file": "CrimsonText-Italic.ttf",
+              "weight": 400,
+              "style": "italic"
+            },
+            {
+              "file": "CrimsonText-BoldItalic.ttf",
+              "weight": 700,
+              "style": "italic"
+            }
+          ]
+        },
+        {
+          "name": "Bree Serif",
+          "faces": [
+            {
+              "file": "BreeSerif-Regular.ttf",
+              "weight": 400,
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "Font judul",
+      "families": [
+        {
+          "name": "Archivo Black",
+          "faces": [
+            {
+              "file": "ArchivoBlack-Regular.ttf",
+              "weight": 400,
+              "style": "normal"
+            }
+          ]
+        },
+        {
+          "name": "Righteous",
+          "faces": [
+            {
+              "file": "Righteous-Regular.ttf",
+              "weight": 400,
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "Tulisan tangan",
+      "families": [
+        {
+          "name": "Patrick Hand",
+          "faces": [
+            {
+              "file": "PatrickHand-Regular.ttf",
+              "weight": 400,
+              "style": "normal"
+            }
+          ]
+        },
+        {
+          "name": "Pacifico",
+          "faces": [
+            {
+              "file": "Pacifico-Regular.ttf",
+              "weight": 400,
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

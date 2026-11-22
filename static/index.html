@@ -143,6 +143,11 @@
       <button type="button" class="ghost-btn" id="veRefresh" title="Muat ulang daftar proyek" aria-label="Muat ulang daftar proyek"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12a9 9 0 11-3-6.7L21 8M21 3v5h-5"/></svg></button>
       <div id="veSaveStatus" role="status"></div>
       <button type="button" class="ghost-btn hidden" id="veSaveRetry">Simpan ulang</button>
+      <div class="ve-project-actions hidden" id="veProjectActions">
+        <button type="button" class="ghost-btn" id="veResetProject" aria-haspopup="dialog">Mulai dari awal</button>
+        <button type="button" class="danger-btn" id="veDeleteProject" aria-haspopup="dialog">Hapus dari Editor</button>
+      </div>
+      <button type="button" class="ghost-btn hidden" id="veRestoreOpen" aria-haspopup="dialog">Mulai lagi dari Studio</button>
       <button type="button" class="primary-btn hidden" id="veExportOpen"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 15V4M7 9l5-5 5 5M4 15v5h16v-5"/></svg>Ekspor MP4</button>
     </div>
     <div class="ve-empty ve-card" id="veEmpty">
@@ -175,15 +180,24 @@
         </div>
         <div class="ve-inspector-body" role="tabpanel" aria-labelledby="veTabScene" id="veInspector" tabindex="0"></div>
         <input type="file" hidden id="veMusicFile" accept="audio/*,.mp3,.wav,.m4a,.ogg,.opus,.flac,.aac">
+        <input type="file" hidden id="veSceneFile" accept=".mp4,.mov,.webm">
       </aside>
       <section class="ve-timeline ve-card" aria-labelledby="veTimelineTitle">
         <div class="ve-card-head">
           <h2 id="veTimelineTitle">Linimasa</h2>
-          <div class="ve-timeline-options"><label class="ve-check"><input type="checkbox" id="veSnap" checked><span>Snap ke scene</span></label><span class="ve-tag mono" id="veDuration"></span></div>
+          <div class="ve-timeline-options">
+            <label class="ve-check"><input type="checkbox" id="veSnap" checked><span>Snap ke scene</span></label>
+            <label class="ve-zoom"><span>Zoom</span><select class="input" id="veZoom"><option value="1">Pas</option><option value="2">2×</option><option value="4">4×</option></select></label>
+            <span class="ve-tag mono" id="veDuration"></span>
+            <button type="button" class="ghost-btn" data-ve-act="add-scene" title="Tambahkan video dari PC ke linimasa">+ Tambah scene</button>
+          </div>
         </div>
-        <div class="ve-timeline-grid">
+        <div class="ve-timeline-scroll" id="veTimelineScroll">
+        <div class="ve-timeline-grid" id="veTimelineGrid">
           <div aria-hidden="true" class="ve-strip-label"></div>
-          <div id="veScale" class="ve-scale" aria-label="Penggaris waktu"></div>
+          <div id="veScale" class="ve-scale" role="slider" tabindex="0" aria-label="Penanda waktu linimasa" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" title="Klik atau seret untuk menggeser penanda waktu">
+            <div id="veTicks" aria-hidden="true"></div><i class="ve-playhead-handle" aria-hidden="true"></i>
+          </div>
           <span class="ve-strip-label">Scene</span><div class="ve-lane ve-scene-lane" id="veScenes" aria-label="Jalur scene"></div>
           <span class="ve-strip-label">Musik</span>
           <div class="ve-lane ve-music-lane" id="veMusic" aria-label="Jalur musik">
@@ -200,6 +214,7 @@
           <span class="ve-strip-label">Teks</span><div class="ve-lane ve-copy-lane" id="veTextLane" aria-label="Jalur teks"></div>
           <div class="ve-playhead-area" aria-hidden="true"><i id="vePlayhead"></i></div>
         </div>
+        </div>
       </section>
       <section class="ve-export-status ve-card hidden" id="veExportStatus" aria-label="Status ekspor"></section>
     </div>
@@ -211,6 +226,21 @@
         <label class="ve-check"><input type="checkbox" id="veEnhance"><span>Enhance gambar</span></label>
         <p class="muted">Kurangi noise dan tajamkan gambar secara ringan.</p>
         <div class="modal-actions"><button type="button" class="ghost-btn" id="veExportCancel">Tutup</button><button type="submit" class="primary-btn" id="veExportSubmit">Ekspor MP4</button></div>
+      </form>
+    </dialog>
+    <dialog class="merge-dialog" id="veProjectDialog" aria-labelledby="veProjectDialogTitle" aria-describedby="veProjectDialogMessage">
+      <form class="modal-card" id="veProjectForm">
+        <h3 id="veProjectDialogTitle"></h3>
+        <p id="veProjectDialogMessage" class="muted"></p>
+        <div class="ve-field hidden" id="veRestoreField">
+          <label for="veRestoreProject">Proyek dari Studio</label>
+          <select class="input" id="veRestoreProject"></select>
+        </div>
+        <p id="veProjectStatus" role="status"></p>
+        <div class="modal-actions">
+          <button type="button" class="ghost-btn" id="veProjectCancel" autofocus>Batal</button>
+          <button type="submit" class="danger-btn" id="veProjectConfirm">Lanjutkan</button>
+        </div>
       </form>
     </dialog>
   </section>
@@ -251,10 +281,10 @@
         <ol>
           <li>Buka tab <b>Akun</b> → klik <b>Tambah akun</b>.</li>
           <li>Chrome terbuka di halaman Flow. <b>Login akun Google Anda</b> sampai halaman Flow muncul.</li>
-          <li>Kolak Durian mendeteksi login, membaca kredit, lalu menutup Chrome sendiri.</li>
+          <li>Kolak Durian menutup Chrome setelah sesi Flow terverifikasi. Kamu juga bisa klik <b>Selesai login</b> setelah Flow terbuka.</li>
           <li>Ulangi untuk setiap akun. Urutan kartu = urutan pemakaian.</li>
         </ol>
-        <p class="tut-tip">Mau membuka akun tanpa langsung tertutup? Matikan <b>Deteksi login otomatis</b> di Pengaturan dulu.</p>
+        <p class="tut-tip">Untuk menutup jendela login secara manual setelah masuk, matikan <b>Deteksi login otomatis</b> di Pengaturan.</p>
       </div></div>
 
       <div class="tut-step"><div class="tut-no">2</div><div class="tut-body">
@@ -327,7 +357,7 @@
         <label class="set-row"><div><b>Tutup Chrome setelah selesai</b><span>Ditutup setelah video diunduh & kredit dicek.</span></div><span class="switch"><input type="checkbox" name="close_chrome_after"><i></i></span></label>
         <label class="set-row"><div><b>Chrome tersembunyi (headless)</b><span>Generate & cek kredit berjalan tanpa jendela Chrome. Matikan untuk melihat prosesnya.</span></div><span class="switch"><input type="checkbox" name="headless"><i></i></span></label>
         <label class="set-row"><div><b>Biarkan Chrome terbuka saat gagal</b><span>Hanya berlaku kalau mode tersembunyi dimatikan.</span></div><span class="switch"><input type="checkbox" name="keep_open_on_error"><i></i></span></label>
-        <label class="set-row"><div><b>Deteksi login otomatis</b><span>Chrome login ditutup sendiri setelah login & kredit terbaca.</span></div><span class="switch"><input type="checkbox" name="auto_detect_login"><i></i></span></label>
+        <label class="set-row"><div><b>Deteksi login otomatis</b><span>Jendela Chrome ditutup setelah sesi Flow terverifikasi.</span></div><span class="switch"><input type="checkbox" name="auto_detect_login"><i></i></span></label>
         <label class="set-row"><div><b>Mode demo</b><span>Simulasi tanpa membuka Chrome.</span></div><span class="switch"><input type="checkbox" name="demo_mode"><i></i></span></label>
       </div>
       <div class="set-card">

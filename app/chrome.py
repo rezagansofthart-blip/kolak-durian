@@ -7,12 +7,17 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 # Proses Chrome yang dibuka untuk login manual, per id profil
 LOGIN_PROCS = {}
 LOGIN_PORTS = {}
+_LOGIN_STATE = threading.Condition()
+_LOGIN_OPENING = set()
+_LOGIN_CLOSING = set()
+_ANY_LOGIN = object()
 
 
 def find_chrome(cfg):
@@ -111,108 +116,200 @@ def _handed_off(proc, wait=2.0):
     return False
 
 
+def login_process(pid):
+    """Ambil identitas proses login, termasuk proses yang sudah berhenti."""
+    with _LOGIN_STATE:
+        return LOGIN_PROCS.get(pid)
+
+
 def login_running(pid):
-    proc = LOGIN_PROCS.get(pid)
+    proc = login_process(pid)
     return bool(proc and proc.poll() is None)
 
 
-def _free_port(start):
+def _free_port(start, reserved=()):
     import socket
 
     for port in range(start, start + 200):
-        with socket.socket() as s:
-            if s.connect_ex(("127.0.0.1", port)) != 0:
+        if port in reserved:
+            continue
+        try:
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", port))
                 return port
-    return start
+        except OSError:
+            continue
+    raise RuntimeError("Port pemantauan Chrome tidak tersedia. Tutup sesi Flow yang lain lalu coba lagi.")
 
 
 def open_for_login(cfg, prof_id, profile_dir, url):
     """Buka Chrome biasa supaya user login Google + Flow sendiri.
 
-    Chrome diberi port pemantauan (tanpa dikendalikan) supaya aplikasi bisa tahu kapan login selesai.
+    Reservasi proses dan port tetap terpisah untuk setiap profil.
     """
-    if login_running(prof_id):
-        return
-    chrome = find_chrome(cfg)
-    Path(profile_dir).mkdir(parents=True, exist_ok=True)
-    args = [chrome, *_base_args(profile_dir)]
-    if cfg.get("auto_detect_login", True):
-        port = _free_port(int(cfg.get("cdp_port", 9333)) + 40)
-        LOGIN_PORTS[prof_id] = port
-        args.append(f"--remote-debugging-port={port}")
-    proc = subprocess.Popen([*args, url])
-    if _handed_off(proc):
-        # profil masih dipegang Chrome lama yang tertinggal (sering tersembunyi) → tutup lalu buka ulang
-        kill_profile_chromes(profile_dir)
-        time.sleep(1)
+    with _LOGIN_STATE:
+        _LOGIN_STATE.wait_for(lambda: prof_id not in _LOGIN_OPENING and prof_id not in _LOGIN_CLOSING)
+        proc = LOGIN_PROCS.get(prof_id)
+        if proc and proc.poll() is None:
+            return proc
+        LOGIN_PROCS.pop(prof_id, None)
+        LOGIN_PORTS.pop(prof_id, None)
+        port = None
+        if cfg.get("auto_detect_login", True):
+            reserved = {
+                port for pid, port in LOGIN_PORTS.items()
+                if pid in _LOGIN_OPENING or pid in _LOGIN_CLOSING or login_running(pid)
+            }
+            port = _free_port(int(cfg.get("cdp_port", 9333)) + 40, reserved)
+            LOGIN_PORTS[prof_id] = port
+        _LOGIN_OPENING.add(prof_id)
+
+    try:
+        chrome = find_chrome(cfg)
+        Path(profile_dir).mkdir(parents=True, exist_ok=True)
+        args = [chrome, *_base_args(profile_dir), "--disable-background-mode", "--new-window"]
+        if port is not None:
+            args.append(f"--remote-debugging-port={port}")
         proc = subprocess.Popen([*args, url])
-    LOGIN_PROCS[prof_id] = proc
+        if _handed_off(proc):
+            # Profil dapat masih dipegang Chrome sisa sesi sebelumnya. Coba buka ulang sekali.
+            kill_profile_chromes(profile_dir)
+            time.sleep(1)
+            proc = subprocess.Popen([*args, url])
+            if _handed_off(proc):
+                raise RuntimeError("Jendela login Chrome tertutup saat dibuka. Coba klik Login kembali.")
+        with _LOGIN_STATE:
+            LOGIN_PROCS[prof_id] = proc
+        return proc
+    finally:
+        with _LOGIN_STATE:
+            if prof_id not in LOGIN_PROCS:
+                LOGIN_PORTS.pop(prof_id, None)
+            _LOGIN_OPENING.discard(prof_id)
+            _LOGIN_STATE.notify_all()
 
 
-def login_page_urls(prof_id):
+def _login_endpoint(prof_id, expected):
+    with _LOGIN_STATE:
+        proc = LOGIN_PROCS.get(prof_id)
+        if not proc or proc.poll() is not None or prof_id in _LOGIN_CLOSING:
+            return None, None
+        if expected is not _ANY_LOGIN and proc is not expected:
+            return None, None
+        return proc, LOGIN_PORTS.get(prof_id)
+
+
+def login_page_urls(prof_id, *, expected=_ANY_LOGIN):
     """Daftar URL tab di jendela login (dibaca lewat HTTP, tanpa menyentuh halamannya)."""
     import json
     import urllib.request
 
-    port = LOGIN_PORTS.get(prof_id)
+    proc, port = _login_endpoint(prof_id, expected)
     if not port:
         return []
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=2) as r:
-            return [t.get("url", "") for t in json.loads(r.read()) if t.get("type") == "page"]
+            urls = [t.get("url", "") for t in json.loads(r.read()) if t.get("type") == "page"]
+        return urls if _login_endpoint(prof_id, proc)[1] == port else []
     except Exception:
         return []
 
 
-def attach_login(prof_id):
+def attach_login(prof_id, *, expected=_ANY_LOGIN):
     """Sambungkan Playwright ke jendela login. Mengembalikan (pw, browser) atau (None, None)."""
     from playwright.sync_api import sync_playwright
 
-    port = LOGIN_PORTS.get(prof_id)
+    proc, port = _login_endpoint(prof_id, expected)
     if not port:
         return None, None
     pw = sync_playwright().start()
     try:
-        return pw, pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
-    except Exception:
-        pw.stop()
-        return None, None
-
-
-def close_login_via_cdp(prof_id, browser):
-    """Tutup jendela login dengan rapi lewat CDP (seperti menekan X)."""
-    try:
-        browser.new_browser_cdp_session().send("Browser.close")
+        browser = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}", timeout=4000)
+        if _login_endpoint(prof_id, proc)[1] == port:
+            return pw, browser
     except Exception:
         pass
-    proc = LOGIN_PROCS.get(prof_id)
-    if proc:
+    pw.stop()
+    return None, None
+
+
+def _begin_login_close(prof_id, expected):
+    with _LOGIN_STATE:
+        proc = LOGIN_PROCS.get(prof_id)
+        if prof_id in _LOGIN_OPENING or prof_id in _LOGIN_CLOSING or proc is None:
+            return None
+        if expected is not _ANY_LOGIN and proc is not expected:
+            return None
+        _LOGIN_CLOSING.add(prof_id)
+        return proc
+
+
+def _finish_login_close(prof_id, proc):
+    with _LOGIN_STATE:
+        if LOGIN_PROCS.get(prof_id) is proc and proc.poll() is not None:
+            LOGIN_PROCS.pop(prof_id, None)
+            LOGIN_PORTS.pop(prof_id, None)
+        _LOGIN_CLOSING.discard(prof_id)
+        _LOGIN_STATE.notify_all()
+
+
+def close_login_via_cdp(prof_id, browser, *, expected=_ANY_LOGIN):
+    """Tutup sesi yang sama dengan sesi CDP yang sudah diperiksa."""
+    proc = _begin_login_close(prof_id, expected)
+    if proc is None:
+        return False
+    try:
+        if proc.poll() is not None:
+            return True
+        try:
+            browser.new_browser_cdp_session().send("Browser.close")
+        except Exception:
+            return _close_login_process(proc)
         try:
             proc.wait(15)
-        except Exception:
-            close_login(prof_id)
-    LOGIN_PROCS.pop(prof_id, None)
-    LOGIN_PORTS.pop(prof_id, None)
+        except subprocess.TimeoutExpired:
+            return _close_login_process(proc)
+        return True
+    finally:
+        _finish_login_close(prof_id, proc)
 
 
-def close_login(prof_id):
-    """Tutup jendela login dengan rapi (seperti menekan X) supaya sesi login tersimpan."""
-    proc = LOGIN_PROCS.pop(prof_id, None)
-    LOGIN_PORTS.pop(prof_id, None)
-    if not proc or proc.poll() is not None:
-        return
+def _close_login_process(proc):
+    if proc.poll() is not None:
+        return True
     win = sys.platform.startswith("win")
-    if win:
-        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T"], capture_output=True)
-    else:
-        proc.terminate()
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        proc.wait(15)
-    except Exception:
         if win:
-            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T"], capture_output=True,
+                           timeout=10, creationflags=flags)
         else:
-            proc.kill()
+            proc.terminate()
+        proc.wait(15)
+    except (OSError, subprocess.TimeoutExpired):
+        if proc.poll() is not None:
+            return True
+        try:
+            if win:
+                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True,
+                               timeout=10, creationflags=flags)
+            else:
+                proc.kill()
+            proc.wait(5)
+        except (OSError, subprocess.TimeoutExpired):
+            return proc.poll() is not None
+    return True
+
+
+def close_login(prof_id, *, expected=_ANY_LOGIN):
+    """Tutup jendela login yang masih cocok dan pertahankan reservasi sampai proses berhenti."""
+    proc = _begin_login_close(prof_id, expected)
+    if proc is None:
+        return False
+    try:
+        return _close_login_process(proc)
+    finally:
+        _finish_login_close(prof_id, proc)
 
 
 class ChromeSession:

@@ -6,16 +6,20 @@ import json
 import math
 import os
 import platform
+import re
 import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import urllib.request
 import zipfile
+from collections import OrderedDict
 from http.client import HTTPException
 from pathlib import Path
 from uuid import uuid4
 
+from .editor_render import _input
 from .merge import _NO_WINDOW
 
 
@@ -61,6 +65,15 @@ _RUNTIME_FILES = {
 _SETUP_FRACTION = 0.45
 _CHUNK = 1024 * 1024
 _INSTALL_LOCK = threading.Lock()
+_BACKGROUND_PROCESS = _NO_WINDOW | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+_BATCH_SCENES = 24
+_BATCH_SECONDS = 300
+_SHORT_SECONDS = 15
+_AUDIO_FRACTION = 0.1
+_CLIP_LOG = re.compile(rb"^main: processing '(scene-\d+\.wav)'")
+_PROGRESS_LOG = re.compile(rb"^whisper_print_progress_callback: progress =\s*(\d+)%")
+_CACHE_LOCK = threading.Lock()
+_TRANSCRIPTS = OrderedDict()
 
 
 def _supported_windows():
@@ -169,7 +182,7 @@ def _ensure_runtime(cache, report):
     return target / "whisper-cli.exe", _SETUP_FRACTION if total else 0.0
 
 
-def _scene_captions(result, order, duration):
+def _read_segments(result, order):
     try:
         segments = json.loads(result.read_text(encoding="utf-8"))["transcription"]
         if not isinstance(segments, list):
@@ -180,14 +193,22 @@ def _scene_captions(result, order, duration):
             start_ms, end_ms = offsets["from"], offsets["to"]
             if type(start_ms) is not int or type(end_ms) is not int:
                 raise TypeError
-            start = min(duration, max(0.0, start_ms / 1000))
-            end = min(duration, end_ms / 1000)
             label = " ".join(segment["text"].split())
-            if end > start and label:
-                captions.append({"id": uuid4().hex, "scene_order": order,
-                                 "start": start, "end": end, "text": label})
+            if end_ms > start_ms and label:
+                captions.append((start_ms / 1000, end_ms / 1000, label))
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise CaptionError(f"Hasil Auto Caption scene {order} tidak terbaca.") from exc
+    return captions
+
+
+def _scene_captions(segments, order, duration):
+    captions = []
+    for start, end, label in segments:
+        start = min(duration, max(0.0, start))
+        end = min(duration, end)
+        if end > start:
+            captions.append({"id": uuid4().hex, "scene_order": order,
+                             "start": start, "end": end, "text": label})
     return captions
 
 
@@ -200,54 +221,183 @@ def _require_runtime_libraries():
                            "Pasang dari situs Microsoft, lalu coba lagi.")
 
 
-def _transcribe_scene(ffmpeg, exe, work, scene, language):
-    order, source, duration = scene["order"], Path(scene["path"]).resolve(), float(scene["duration"])
-    if not math.isfinite(duration) or duration <= 0:
-        raise CaptionError(f"Durasi scene {order} tidak valid.")
+def _prepare_audio(ffmpeg, order, source, duration, output):
     try:
         # Pertahankan jeda di awal jika trek suara dimulai setelah gambar.
         audio = subprocess.run(
-            [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-protocol_whitelist", "file",
-             "-i", str(source), "-map", "0:a:0", "-t", str(duration), "-af", "aresample=async=1:first_pts=0",
-             "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(work / "scene.wav")],
-            capture_output=True, timeout=max(120, duration + 30), creationflags=_NO_WINDOW,
+            [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", *_input(source),
+             "-map", "0:a:0", "-map_metadata", "-1", "-t", str(duration),
+             "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", "16000",
+             "-c:a", "pcm_s16le", str(output)],
+            capture_output=True, timeout=max(120, duration + 30), creationflags=_BACKGROUND_PROCESS,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise CaptionError(f"Suara scene {order} tidak dapat disiapkan.") from exc
     if audio.returncode:
         raise CaptionError(f"Suara scene {order} tidak dapat dibaca.")
 
-    output = work / "caption.json"
-    output.unlink(missing_ok=True)
+
+def _batches(scenes):
+    batch = []
+    seconds = 0.0
+    for scene in scenes:
+        duration = scene[2]
+        if batch and (len(batch) >= _BATCH_SCENES or seconds + duration > _BATCH_SECONDS
+                      or (duration <= _SHORT_SECONDS) != (batch[0][2] <= _SHORT_SECONDS)):
+            yield batch
+            batch = []
+            seconds = 0.0
+        batch.append(scene)
+        seconds += duration
+    if batch:
+        yield batch
+
+
+def _audio_context(duration):
+    # Jendela konteks penuh 30 detik. Sisakan setidaknya 3 detik untuk klip pendek.
+    if duration <= 12:
+        return 750
+    if duration <= _SHORT_SECONDS:
+        return 900
+    return 0
+
+
+def _audio_key(path, language, context):
+    checksum = hashlib.sha256()
+    with path.open("rb") as file:
+        for block in iter(lambda: file.read(_CHUNK), b""):
+            checksum.update(block)
+    return language, context, checksum.digest()
+
+
+def _cached_segments(key):
+    with _CACHE_LOCK:
+        if key in _TRANSCRIPTS:
+            _TRANSCRIPTS.move_to_end(key)
+        return _TRANSCRIPTS.get(key)
+
+
+def _remember_segments(key, segments):
+    if len(segments) > 300 or sum(len(text) for _, _, text in segments) > 16000:
+        return
+    with _CACHE_LOCK:
+        _TRANSCRIPTS[key] = segments
+        _TRANSCRIPTS.move_to_end(key)
+        if len(_TRANSCRIPTS) > 160:
+            _TRANSCRIPTS.popitem(last=False)
+
+
+def _run_whisper(exe, work, inputs, language, context, timeout, update):
+    # Argumen ASCII relatif menghindari masalah path akun Windows dengan nama Unicode.
+    args = [str(exe), "--model", f"../{_SPEECH_MODEL}", "--language", language,
+            "--vad", "--vad-model", f"../{_VAD_MODEL}", "--no-gpu", "--suppress-nst",
+            "--max-len", "48", "--split-on-word", "--output-json", "--print-progress"]
+    if context:
+        args += ["--audio-ctx", str(context)]
+    for path in inputs:
+        args += ["--file", path.name]
+    lookup = {path.name.encode("ascii"): index for index, path in enumerate(inputs)}
+    trace_path = work / "whisper.log"
     env = os.environ.copy()
     env.pop("GGML_BACKEND_PATH", None)
+    index = 0
     try:
-        # Argumen ASCII relatif menghindari masalah path akun Windows dengan nama Unicode.
-        whisper = subprocess.run(
-            [str(exe), "--model", f"../{_SPEECH_MODEL}", "--file", "scene.wav", "--language", language,
-             "--vad", "--vad-model", f"../{_VAD_MODEL}", "--no-gpu", "--suppress-nst",
-             "--max-len", "48", "--split-on-word", "--output-json", "--output-file", "caption"],
-            cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-            timeout=max(120, 60 + duration * 4), creationflags=_NO_WINDOW,
-        )
+        with trace_path.open("wb") as stderr, trace_path.open("rb") as trace, subprocess.Popen(
+            args, cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=stderr, creationflags=_BACKGROUND_PROCESS,
+        ) as process:
+            deadline = time.monotonic() + timeout
+            unfinished = b""
+            try:
+                while True:
+                    remaining = deadline - time.monotonic()
+                    try:
+                        process.wait(timeout=min(0.25, max(0, remaining)))
+                    except subprocess.TimeoutExpired:
+                        if remaining <= 0:
+                            raise
+                    *lines, unfinished = (unfinished + trace.read()).split(b"\n")
+                    for line in lines:
+                        clip = _CLIP_LOG.match(line)
+                        if clip and clip[1] in lookup:
+                            index = lookup[clip[1]]
+                            update(index, 0)
+                        progress = _PROGRESS_LOG.match(line)
+                        if progress:
+                            update(index, min(1, int(progress[1]) / 100))
+                    if process.returncode is not None:
+                        break
+            finally:
+                if process.poll() is None:
+                    process.kill()
+            if process.returncode:
+                raise CaptionError("Auto Caption gagal membaca salah satu scene.")
     except subprocess.TimeoutExpired as exc:
-        raise CaptionError(f"Pembacaan suara scene {order} melebihi batas waktu. Coba lagi.") from exc
+        raise CaptionError("Pembacaan suara melebihi batas waktu. Coba lagi.") from exc
     except OSError as exc:
-        raise CaptionError(f"Mesin Auto Caption tidak dapat dijalankan untuk scene {order}.") from exc
-    if whisper.returncode:
-        raise CaptionError(f"Auto Caption gagal membaca suara scene {order}.")
-    return _scene_captions(output, order, duration)
+        raise CaptionError("Mesin Auto Caption tidak dapat dijalankan.") from exc
 
 
-def transcribe_scenes(ffmpeg, scenes, language, cache_dir, report=None):
+def _transcribe_batch(ffmpeg, exe, work, batch, language, offset, total, report, status):
+    context = _audio_context(max(duration for _, _, duration in batch))
+    prepared = []
+    segments = {}
+    pending = {}
+    for index, (order, source, duration) in enumerate(batch):
+        number = offset + index + 1
+        status(f"Menyiapkan audio scene {number} dari {total}")
+        wave = work / f"scene-{number}.wav"
+        _prepare_audio(ffmpeg, order, source, duration, wave)
+        key = _audio_key(wave, language, context)
+        prepared.append((key, order, duration))
+        if key not in segments and key not in pending:
+            cached = _cached_segments(key)
+            if cached is None:
+                pending[key] = wave, order, duration, number
+            else:
+                segments[key] = cached
+        report((offset + (index + 1) * _AUDIO_FRACTION) / total)
+
+    inputs = list(pending.values())
+    if inputs:
+        def update(index, fraction):
+            status(f"Membuat caption scene {inputs[index][3]} dari {total}")
+            part = _AUDIO_FRACTION + (1 - _AUDIO_FRACTION) * (index + fraction) / len(inputs)
+            report((offset + len(batch) * part) / total)
+
+        update(0, 0)
+        timeout = max(120, 30 * len(inputs) + 4 * sum(item[2] for item in inputs))
+        _run_whisper(exe, work, [item[0] for item in inputs], language, context, timeout, update)
+        for key, (wave, order, _, _) in pending.items():
+            result = _read_segments(wave.with_suffix(".wav.json"), order)
+            segments[key] = result
+            _remember_segments(key, result)
+    else:
+        status("Memakai caption dari audio yang sama")
+    report((offset + len(batch)) / total)
+    return [caption for key, order, duration in prepared
+            for caption in _scene_captions(segments[key], order, duration)]
+
+
+def transcribe_scenes(ffmpeg, scenes, language, cache_dir, report=None, status=None):
     """Kembalikan caption per scene dalam detik asli, dengan kemajuan 0–1."""
     if language not in {"auto", "id", "en"}:
         raise CaptionError("Pilih bahasa Otomatis, Indonesia, atau Inggris.")
     if report is None:
         def report(fraction):
             pass
+    if status is None:
+        def status(message):
+            pass
 
-    audible = [scene for scene in scenes if scene["has_audio"]]
+    audible = []
+    for scene in scenes:
+        if not scene["has_audio"]:
+            continue
+        duration = float(scene["duration"])
+        if not math.isfinite(duration) or duration <= 0:
+            raise CaptionError(f"Durasi scene {scene['order']} tidak valid.")
+        audible.append((scene["order"], scene["path"], duration))
     if not audible:
         report(1.0)
         return []
@@ -256,12 +406,19 @@ def transcribe_scenes(ffmpeg, scenes, language, cache_dir, report=None):
     if _supported_windows():
         _require_runtime_libraries()
     report(0.0)
+    status("Menyiapkan mesin Auto Caption")
     cache = Path(cache_dir).resolve()
     exe, setup_progress = _ensure_runtime(cache, report)
+    report(setup_progress)
     captions = []
-    with tempfile.TemporaryDirectory(prefix="transkripsi-", dir=cache) as temporary:
-        work = Path(temporary)
-        for index, scene in enumerate(audible, start=1):
-            captions.extend(_transcribe_scene(ffmpeg, exe, work, scene, language))
-            report(setup_progress + (1 - setup_progress) * index / len(audible))
+    offset = 0
+
+    def progress(fraction):
+        report(setup_progress + (1 - setup_progress) * fraction)
+
+    for batch in _batches(audible):
+        with tempfile.TemporaryDirectory(prefix="transkripsi-", dir=cache) as temporary:
+            captions.extend(_transcribe_batch(ffmpeg, exe, Path(temporary), batch, language,
+                                              offset, len(audible), progress, status))
+        offset += len(batch)
     return captions

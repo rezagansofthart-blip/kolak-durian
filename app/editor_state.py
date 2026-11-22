@@ -4,8 +4,8 @@ import math
 import re
 from uuid import uuid4
 
+from .editor_fonts import font_family
 
-FONTS = {"Arial", "Segoe UI", "Bahnschrift", "Trebuchet MS", "Georgia", "Impact", "Verdana"}
 _COLOR = re.compile(r"#[0-9a-fA-F]{6}\Z")
 _ID = re.compile(r"[A-Za-z0-9_-]{1,80}\Z")
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]")
@@ -29,12 +29,21 @@ def _enabled(value, default=False):
     return value if isinstance(value, bool) else default
 
 
+def ordered_scenes(scenes, requested):
+    """Urutkan ID scene yang stabil dan tambahkan scene yang belum masuk draf."""
+    by_order = {scene["order"]: scene for scene in scenes}
+    if not isinstance(requested, list):
+        return list(by_order.values())
+    order = dict.fromkeys(item for item in requested if type(item) is int and item in by_order)
+    order.update(dict.fromkeys(item for item in by_order if item not in order))
+    return [by_order[item] for item in order]
+
+
 def _style(value, *, caption=False):
     style = _mapping(value)
-    font = style.get("font")
     align = style.get("align")
     return {
-        "font": font if isinstance(font, str) and font in FONTS else "Segoe UI",
+        "font": font_family(style.get("font")),
         "size": _number(style.get("size"), 52 if caption else 64, 12, 150),
         "color": _color(style.get("color"), "#ffffff"),
         "outline": _color(style.get("outline"), "#141814"),
@@ -111,6 +120,7 @@ def normalize_draft(value, scenes, music_asset):
     enhance = _enabled(draft.get("enhance"))
     resolution = "1080p" if enhance or draft.get("resolution") == "1080p" else "source"
     return {
+        "scene_order": [scene["order"] for scene in ordered_scenes(scenes, draft.get("scene_order"))],
         "speeds": speeds,
         "dialogue_volume": _number(draft.get("dialogue_volume"), 1, 0, 2),
         "music": music,

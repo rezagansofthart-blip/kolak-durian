@@ -7,27 +7,29 @@ import tempfile
 import time
 from pathlib import Path
 
+from .editor_fonts import font_family, stage_fonts
+from .editor_state import ordered_scenes
 from .merge import MergeError, _NO_WINDOW, _RX_DUR, _RX_FPS, _RX_VIDEO, _run
 
 
 _SAMPLE_RATE = 48_000
 _FRAME_RATES = (24, 25, 30, 50, 60)
-_FONTS = ("Arial", "Segoe UI", "Bahnschrift", "Trebuchet MS", "Georgia", "Impact", "Verdana")
 _ALIGN = {"left": 4, "center": 5, "right": 6}
-_MUSIC_FORMATS = {".mp3": "mp3", ".m4a": "mov", ".wav": "wav", ".aac": "aac",
-                  ".flac": "flac", ".ogg": "ogg", ".opus": "ogg"}
+_INPUT_FORMATS = {".mp3": "mp3", ".m4a": "mov", ".wav": "wav", ".aac": "aac",
+                  ".flac": "flac", ".ogg": "ogg", ".opus": "ogg",
+                  ".mp4": "mov", ".mov": "mov", ".webm": "matroska,webm"}
 _HEX_COLOR = re.compile(r"#[\da-fA-F]{6}\Z", re.ASCII)
-_AUDIO = re.compile(r"^\s*Stream #[^\r\n]*?: Audio:", re.MULTILINE)
+_AUDIO = re.compile(r"^\s*Stream #[^\r\n]*?: Audio: (\w+)", re.MULTILINE)
 _ROTATION = re.compile(r"displaymatrix: rotation of ([+-]?[\d.]+) degrees")
 
 
 def _input(path):
-    # Wadah audio yang diunggah harus sesuai formatnya, bukan playlist yang merujuk file lain.
+    # Wadah media yang diunggah harus sesuai formatnya supaya playlist tidak dibaca.
     path = Path(path).resolve()
     args = ["-protocol_whitelist", "file"]
-    music_format = _MUSIC_FORMATS.get(path.suffix.lower())
-    if music_format:
-        args += ["-format_whitelist", music_format]
+    media_format = _INPUT_FORMATS.get(path.suffix.lower())
+    if media_format:
+        args += ["-format_whitelist", media_format]
     return args + ["-i", str(path)]
 
 
@@ -42,15 +44,23 @@ def probe_editor_media(ffmpeg, path):
     """Baca info video atau audio, mengabaikan gambar sampul pada file musik."""
     error = _inspect([str(ffmpeg), "-hide_banner", "-nostdin", *_input(path)], 60).stderr
     duration = _RX_DUR.search(error)
-    audio = bool(_AUDIO.search(error))
+    audio = _AUDIO.search(error)
     width = height = 0
     fps = 24.0
+    preview_compatible = False
     for line in error.splitlines():
         video = _RX_VIDEO.search(line)
         if video and line.lstrip().startswith("Stream #") and "attached pic" not in line:
             width, height = int(video[2]), int(video[3])
             rate = _RX_FPS.search(line)
             fps = float(rate[1]) if rate else fps
+            audio_codec = audio[1] if audio else ""
+            codec = video[1]
+            if Path(path).suffix.lower() == ".mp4":
+                preview_compatible = (codec == "h264" and audio_codec in {"", "aac", "mp3"}
+                                      and bool(re.search(r"\byuvj?420p\b", line)))
+            elif Path(path).suffix.lower() == ".webm":
+                preview_compatible = codec in {"vp8", "vp9", "av1"} and audio_codec in {"", "opus", "vorbis"}
             break
     if width:
         rotation = _ROTATION.search(error)
@@ -61,7 +71,27 @@ def probe_editor_media(ffmpeg, path):
     seconds = int(duration[1]) * 3600 + int(duration[2]) * 60 + float(duration[3])
     if seconds <= 0:
         raise MergeError(f"Durasi media tidak valid: {Path(path).name}")
-    return {"duration": seconds, "width": width, "height": height, "has_audio": audio, "fps": fps}
+    return {"duration": seconds, "width": width, "height": height, "has_audio": bool(audio), "fps": fps,
+            "preview_compatible": preview_compatible and max(width, height) <= 1920 and fps <= 60}
+
+
+def encode_scene_preview(ffmpeg, source, output, duration):
+    """Siapkan salinan ringan untuk format video yang sulit diputar Chrome."""
+    filters = ("scale='min(iw,1280)':'min(ih,1280)':force_original_aspect_ratio=decrease:"
+               "force_divisible_by=2,setsar=1,fps=30")
+    flags = _NO_WINDOW | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+    try:
+        result = subprocess.run(
+            [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "2", *_input(source),
+             "-map", "0:V:0", "-map", "0:a:0?", "-vf", filters, "-c:v", "libx264", "-threads", "2",
+             "-preset", "veryfast", "-crf", "25", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k",
+             "-movflags", "+faststart", str(output)],
+            timeout=max(120, duration * 4), capture_output=True, check=False, creationflags=flags,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise MergeError("Pratinjau video tambahan gagal disiapkan.") from exc
+    if result.returncode or not output.is_file():
+        raise MergeError("Pratinjau video tambahan gagal disiapkan.")
 
 
 def music_waveform(ffmpeg, path, duration):
@@ -143,9 +173,7 @@ def _ass_time(seconds):
 
 
 def _ass_style(name, style):
-    font = style.get("font", "Arial")
-    if font not in _FONTS:
-        font = "Arial"
+    font = font_family(style.get("font"), fallback="Arial")
     size = _number(style.get("size"), 64, 12, 150)
     color = _ass_color(style.get("color"), "#FFFFFF")
     outline = _ass_color(style.get("outline"), "#151515")
@@ -242,7 +270,7 @@ def _render_command(ffmpeg, args, cwd, duration, report=None, timeout=3600):
                 raise MergeError("FFmpeg gagal memproses video" + (". " + " | ".join(tail) if tail else "."))
 
 
-def _scene_command(scene, clip_name, ass_name, video_size, fps, frames, speed, enhance):
+def _scene_command(scene, clip_name, ass_name, video_size, fps, frames, speed, enhance, bundled_fonts):
     width, height = video_size
     video = [f"setpts=(PTS-STARTPTS)/{speed:.8g}", f"fps={fps}:start_time=0:eof_action=pass",
              "tpad=stop_mode=clone:stop=-1", f"trim=end_frame={frames}"]
@@ -253,7 +281,8 @@ def _scene_command(scene, clip_name, ass_name, video_size, fps, frames, speed, e
     if enhance:
         video.append("unsharp=5:5:0.42:5:5:0")
     if ass_name:
-        video.append(f"ass={ass_name}")
+        font_option = ":fontsdir=fonts" if bundled_fonts else ""
+        video.append(f"ass={ass_name}{font_option}")
 
     command = _input(scene["path"])
     if scene.get("has_audio"):
@@ -314,6 +343,7 @@ def render_editor(ffmpeg, scenes, draft, music_path, output_path, report=None):
     first = scenes[0]
     fps = min(_FRAME_RATES, key=lambda rate: abs(rate - first.get("fps", 24)))
     video_size = _canvas(first, draft.get("resolution"))
+    scenes = ordered_scenes(scenes, draft.get("scene_order"))
     timings, duration = _scene_timings(scenes, draft.get("speeds") or {}, fps)
     captions = {}
     if draft.get("captions_enabled", True):
@@ -322,6 +352,10 @@ def render_editor(ffmpeg, scenes, draft, music_path, output_path, report=None):
 
     with tempfile.TemporaryDirectory(prefix=".editor-", dir=output.parent) as temporary:
         staging = Path(temporary)
+        styles = [item.get("style") or {} for item in draft.get("texts", ())]
+        if captions:
+            styles.append(draft.get("caption_style") or {})
+        bundled_fonts = stage_fonts(staging / "fonts", (font_family(style.get("font")) for style in styles))
         listing = ["ffconcat version 1.0"]
         for i, (scene, (speed, start, frames)) in enumerate(zip(scenes, timings)):
             clip_duration = frames / fps
@@ -330,7 +364,8 @@ def render_editor(ffmpeg, scenes, draft, music_path, output_path, report=None):
             if not _write_overlays(staging / ass_name, video_size, draft, captions.get(scene["order"], ()),
                                    speed, start, clip_duration):
                 ass_name = None
-            args = _scene_command(scene, clip_name, ass_name, video_size, fps, frames, speed, draft.get("enhance"))
+            args = _scene_command(scene, clip_name, ass_name, video_size, fps, frames, speed, draft.get("enhance"),
+                                  bundled_fonts)
             _render_command(ffmpeg, args, staging, clip_duration,
                             (lambda fraction: report(0.82 * (start + clip_duration * fraction) / duration))
                             if report else None)

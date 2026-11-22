@@ -103,7 +103,8 @@ async def no_cache(request, call_next):
     resp = await call_next(request)
     path = request.url.path
     if path == "/" or path.startswith("/static/") or path.startswith("/api/"):
-        resp.headers["Cache-Control"] = "no-store, must-revalidate"
+        if "Cache-Control" not in resp.headers:
+            resp.headers["Cache-Control"] = "no-store, must-revalidate"
     return resp
 app.mount("/uploads", StaticFiles(directory=DATA / "uploads"), name="uploads")
 app.mount("/screenshots", StaticFiles(directory=DATA / "screenshots"), name="screenshots")
@@ -152,8 +153,21 @@ LAST_SEEN = {"t": time.time()}
 
 
 @app.get("/api/state")
-def state():
+def state(view: str = ""):
     LAST_SEEN["t"] = time.time()
+    if view == "editor":
+        with store.lock:
+            profile_count = len(store.profiles)
+            running = worker.running_jobs()
+        with _cfg_lock:
+            config = {key: _cfg.get(key) for key in ("app_name", "demo_mode")}
+        return {
+            "version": APP_VERSION,
+            "license": _license_brief(),
+            "config": config,
+            "worker": {"running": running},
+            "profile_count": profile_count,
+        }
     cfg = get_cfg()
     with store.lock:
         profile_ids = {p["id"] for p in store.profiles}
@@ -850,8 +864,6 @@ def _remove(path):
 def clean_storage():
     """Bersihkan file yang tidak dipakai lagi. Yang TIDAK disentuh: login akun, video di Downloads,
     dan file milik video yang masih antre/berjalan."""
-    from .chrome import login_running
-
     stats = {"freed": 0, "skipped_profiles": 0, "orphans": 0}
     active = [j for j in store.jobs if j["status"] == "queued" or j["status"] in RUNNING_STATES]
     keep_imgs = {Path(n).name for j in store.jobs for n in scene_reference_names(j)}
@@ -863,7 +875,8 @@ def clean_storage():
                     stats["freed"] += _remove(f)
     # cache akun: lewati akun yang Chrome-nya sedang dipakai (file cache-nya terkunci)
     in_use = {j.get("profile_id") for j in active if j.get("profile_id")}
-    in_use |= {p["id"] for p in store.profiles if login_running(p["id"])}
+    with store.lock:
+        in_use |= worker.login_profiles() | set(worker.busy_profiles)
     for p in store.profiles:
         if p["id"] in in_use:
             stats["skipped_profiles"] += 1
@@ -1083,49 +1096,92 @@ def open_videos():
 
 
 # ------------------------------------------------------------------ profiles
+def _open_flow_login(prof, cfg):
+    pid = prof["id"]
+    try:
+        proc = chrome.open_for_login(cfg, pid, store.profile_dir(prof), cfg["flow_url"])
+        with store.lock:
+            worker.watch_logins[pid] = proc
+            worker.auto_last.pop(pid, None)
+    except Exception as e:
+        raise HTTPException(500, str(e)) from None
+    finally:
+        with store.lock:
+            worker.starting_logins.discard(pid)
+    store.log(f"Chrome untuk '{prof['name']}' dibuka. Masuk ke Google dan buka Flow untuk menyelesaikan login.")
+    return {"ok": True}
+
+
 @app.post("/api/profiles")
 def add_profile(payload: dict = Body(default={})):
-    name = (payload.get("name") or "").strip() or f"Akun {len(store.profiles) + 1}"
-    prof = store.add_profile(name)
+    login = payload.get("login", True)
+    cfg = get_cfg()
+    reserved = bool(login and not cfg.get("demo_mode"))
+    with store.lock:
+        if reserved and worker.pause_dispatch.is_set():
+            raise HTTPException(409, "Tunggu pembaruan aplikasi selesai sebelum membuka login.")
+        name = (payload.get("name") or "").strip() or f"Akun {len(store.profiles) + 1}"
+        prof = store.add_profile(name)
+        if reserved:
+            worker.starting_logins.add(prof["id"])
     store.log(f"Akun '{name}' ditambahkan.")
-    if payload.get("login", True):
+    if reserved:
+        _open_flow_login(prof, cfg)
+    elif login:
         login_profile(prof["id"])
     return prof
 
 
 @app.post("/api/profiles/{pid}/login")
 def login_profile(pid: str):
-    prof = store.get_profile(pid)
-    if not prof:
-        raise HTTPException(404)
     cfg = get_cfg()
-    if cfg.get("demo_mode"):
-        store.log(f"[Demo] Login '{prof['name']}' disimulasikan.")
-        worker.queue_credit_check(pid)
-        return {"ok": True}
-    if pid in worker.busy_profiles:
-        raise HTTPException(400, "Akun ini sedang dicek atau dipakai generate. Tunggu beberapa detik lalu coba lagi.")
-    try:
-        chrome.open_for_login(cfg, pid, store.profile_dir(prof), cfg["flow_url"])
-    except Exception as e:
-        raise HTTPException(500, str(e))
-    worker.watch_logins[pid] = True
-    store.log(f"Chrome untuk '{prof['name']}' dibuka. Silakan login; aplikasi akan mendeteksi otomatis lalu menutup Chrome.")
-    return {"ok": True}
+    with store.lock:
+        prof = store.get_profile(pid)
+        if not prof:
+            raise HTTPException(404)
+        if cfg.get("demo_mode"):
+            store.log(f"[Demo] Login '{prof['name']}' disimulasikan.")
+            worker.queue_credit_check(pid)
+            return {"ok": True}
+        if worker.pause_dispatch.is_set() or pid in worker.busy_profiles or pid in worker.finishing_logins:
+            raise HTTPException(409, "Akun ini sedang dipakai atau aplikasi sedang diperbarui. Coba lagi setelah selesai.")
+        if pid in worker.starting_logins or chrome.login_running(pid):
+            return {"ok": True}
+        if pid in worker.auto_checking:
+            raise HTTPException(409, "Verifikasi akun masih berjalan. Coba buka login lagi setelah selesai.")
+        worker.starting_logins.add(pid)
+    return _open_flow_login(prof, cfg)
 
 
 @app.post("/api/profiles/{pid}/login-done")
 def login_done(pid: str):
     """Tombol 'Selesai login': tutup jendela login lalu langsung cek login & kredit."""
-    prof = store.get_profile(pid)
-    if not prof:
-        raise HTTPException(404)
-    worker.watch_logins.pop(pid, None)
+    with store.lock:
+        prof = store.get_profile(pid)
+        if not prof:
+            raise HTTPException(404)
+        if pid in worker.starting_logins:
+            raise HTTPException(409, "Jendela login masih dibuka. Coba lagi sesaat.")
+        if pid in worker.finishing_logins:
+            return {"ok": True}
+        proc = chrome.login_process(pid)
+        previous = worker.watch_logins.pop(pid, None)
+        worker.auto_last.pop(pid, None)
+        worker.finishing_logins.add(pid)
 
     def job():
-        chrome.close_login(pid)
-        time.sleep(1.5)
-        worker.queue_credit_check(pid)
+        try:
+            if proc is not None and not chrome.close_login(pid, expected=proc) and chrome.login_running(pid):
+                store.log(f"Chrome '{prof['name']}' masih terbuka. Tutup jendelanya setelah login selesai.", "warn")
+            else:
+                worker.queue_credit_check(pid)
+        except Exception as exc:
+            store.log(f"Gagal menutup jendela login '{prof['name']}': {exc}", "warn")
+        finally:
+            with store.lock:
+                if previous is not None and chrome.login_process(pid) is proc and chrome.login_running(pid):
+                    worker.watch_logins[pid] = previous
+                worker.finishing_logins.discard(pid)
 
     threading.Thread(target=job, daemon=True).start()
     store.log(f"Menutup jendela login '{prof['name']}' lalu mengecek akun & kredit…", profile=prof["name"])
@@ -1170,16 +1226,27 @@ def move_profile(pid: str, direction: str):
 def delete_profile(pid: str, purge: bool = True):
     """Hapus akun beserta folder profil Chrome-nya (data login di PC ini), supaya tidak ada folder sisa.
     `purge` dipertahankan hanya untuk kompatibilitas; folder selalu dihapus."""
-    prof = store.get_profile(pid)
-    if not prof:
-        raise HTTPException(404)
-    if pid in worker.busy_profiles:
-        raise HTTPException(400, "Akun sedang dipakai. Tunggu sampai selesai.")
-    chrome.close_login(pid)
-    folder = store.profile_dir(prof)
     with store.lock:
-        store.profiles = [p for p in store.profiles if p["id"] != pid]
-        store.save()
+        prof = store.get_profile(pid)
+        if not prof:
+            raise HTTPException(404)
+        if (pid in worker.busy_profiles or pid in worker.starting_logins
+                or pid in worker.finishing_logins or pid in worker.auto_checking):
+            raise HTTPException(409, "Akun sedang dipakai. Tunggu sampai selesai.")
+        worker.finishing_logins.add(pid)
+        proc = chrome.login_process(pid)
+    try:
+        if proc is not None and not chrome.close_login(pid, expected=proc) and chrome.login_running(pid):
+            raise HTTPException(409, "Tutup jendela login akun sebelum menghapusnya.")
+        folder = store.profile_dir(prof)
+        with store.lock:
+            worker.watch_logins.pop(pid, None)
+            worker.auto_last.pop(pid, None)
+            store.profiles = [p for p in store.profiles if p["id"] != pid]
+            store.save()
+    finally:
+        with store.lock:
+            worker.finishing_logins.discard(pid)
     if not _delete_profile_folder(folder):
         _queue_profile_folder(folder)   # dicoba lagi saat "Bersihkan" & saat aplikasi dibuka
         store.log(f"Akun '{prof['name']}' dihapus; folder profilnya dihapus nanti (masih dipakai Chrome).", "warn")

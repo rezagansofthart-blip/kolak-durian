@@ -49,7 +49,11 @@ async function api(path, opts = {}) {
   const r = await fetch(path, opts);
   let data = null;
   try { data = await r.json(); } catch {}
-  if (!r.ok) throw new Error((data && data.detail) || `HTTP ${r.status}`);
+  if (!r.ok) {
+    const error = new Error((data && data.detail) || `HTTP ${r.status}`);
+    error.status = r.status;
+    throw error;
+  }
   return data;
 }
 const post = (p, body) => api(p, { method: "POST", headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : "{}" });
@@ -96,7 +100,8 @@ function go(page) {
     loadSettings().catch((err) => toast(err.message, "err"));
   }
   if (previousPage !== page) window.dispatchEvent(new CustomEvent("kd-page-change", { detail: page }));
-  if (ui.state) render(ui.state);
+  if (ui.state?.jobs) render(ui.state);
+  if (previousPage !== page && (previousPage === "editor" || page === "editor")) refresh();
 }
 $$(".nav-item").forEach((n) => n.addEventListener("click", () => go(n.dataset.page)));
 
@@ -653,6 +658,7 @@ function renderResults(st) {
   tickElapsed();
 }
 function tickElapsed() {
+  if (ui.page !== "generator") return;
   const now = Date.now() / 1000;
   $$("[data-elapsed]").forEach((e) => (e.textContent = fmtDur(now - Number(e.dataset.elapsed))));
 }
@@ -1130,7 +1136,7 @@ document.addEventListener("click", async (e) => {
       const name = $("#accName").value.trim();
       $("#addModal").classList.add("hidden");
       await post("/api/profiles", { name, login: true });
-      toast("Chrome dibuka. Login akun Google-mu, sisanya otomatis.", "ok");
+      toast("Chrome dibuka. Masuk ke Google sampai Flow terbuka, lalu klik Selesai login.", "ok");
       go("accounts");
     }
     if (a === "import-old") {
@@ -1228,11 +1234,16 @@ function render(st) {
     ui.version = st.version;
     setT("#appVer", `v${st.version}`);
   }
-  ui.state = st;
+  const compact = st.profile_count !== undefined;
+  ui.state = compact ? { ...ui.state, license: st.license, version: st.version } : st;
   renderLicense(st.license || {});
   const c = st.config, w = st.worker, t = st.totals;
-  $("#brandName").textContent = c.app_name || "Kolak Durian";
+  setT("#brandName", c.app_name || "Kolak Durian");
   $("#demoPill").classList.toggle("hidden", !c.demo_mode);
+  const running = w.running.length;
+  $("#navRunDot").classList.toggle("on", running > 0);
+  setT("#navAccCount", compact ? st.profile_count : st.profiles.length);
+  if (compact || ui.page === "editor") return;
 
   // model list
   const key = (c.models || []).join("|") + c.default_model;
@@ -1243,7 +1254,6 @@ function render(st) {
     ui.modelsKey = key;
   }
 
-  const running = w.running.length;
   const jobs = st.jobs;
   const done = jobs.filter((j) => j.status === "done").length;
   const failed = jobs.filter((j) => j.status === "failed" || j.status === "cancelled").length;
@@ -1251,13 +1261,11 @@ function render(st) {
   const ready = st.profiles.filter((p) => p.enabled && !p.depleted && p.logged_in !== false && (p.credits == null || p.credits >= t.cost)).length;
 
   $("#chipRunning").textContent = `${running}/${w.max_parallel}`;
-  $("#navRunDot").classList.toggle("on", running > 0);
   $("#chipQueue").textContent = w.queued;
   $("#chipCredits").textContent = t.credits ?? "—";
   setT("#chipDone", done);
   setT("#chipReady", ready);
   $("#noteParallel").textContent = w.max_parallel;
-  $("#navAccCount").textContent = st.profiles.length;
 
   $("#cntAll").textContent = jobs.length;
   $("#cntActive").textContent = active;
@@ -1278,16 +1286,17 @@ let requestedState = 0;
 let currentState = 0;
 async function refresh() {
   const request = ++requestedState;
+  const editorView = ui.page === "editor";
   try {
-    const st = await api("/api/state");
-    if (request < currentState) return;
+    const st = await api(editorView ? "/api/state?view=editor" : "/api/state");
+    if (request < currentState || editorView !== (ui.page === "editor")) return;
     currentState = request;
     failCount = 0;
     render(st);
     $("#liveDot").classList.add("on");
     setT("#localStatus", "Terhubung");
   } catch {
-    if (request < currentState) return;
+    if (request < currentState || editorView !== (ui.page === "editor")) return;
     currentState = request;
     $("#liveDot").classList.remove("on");
     setT("#localStatus", "Terputus");
@@ -1333,6 +1342,7 @@ function renderLicense(L) {
   const gated = blocked || needLic || showUpdate;
   if (gated && $("#mergeDialog").open) $("#mergeDialog").close();
   if (gated && $("#veExportDialog").open) $("#veExportDialog").close();
+  if (gated && $("#veProjectDialog")?.open) $("#veProjectDialog").close();
   if (gated && !$("#workspace").inert) window.dispatchEvent(new Event("kd-editor-suspend"));
   $("#workspace").inert = gated;
   $("#navigation").inert = gated;
