@@ -63,6 +63,59 @@ if (($_POST['do'] ?? '') === 'reset_password') {
     }
 }
 $auth = !empty($_SESSION['kt_admin']);
+
+// ---- Log error perangkat: lihat / unduh / hapus (hanya admin) ----
+if ($auth && isset($_GET['log'])) {
+    $dev = preg_replace('/[^a-f0-9]/i', '', (string)$_GET['log']);
+    $file = (string)($_GET['f'] ?? '');
+    $logCsrf = $_SESSION['kt_log_csrf'] ??= bin2hex(random_bytes(16));
+    $logs = device_logs($dev);
+    $names = array_column($logs, 'file');
+    if ($isPost && hash_equals($logCsrf, (string)($_POST['csrf'] ?? ''))) {
+        foreach ($logs as $row) if (($_POST['f'] ?? '') === 'all' || ($_POST['f'] ?? '') === $row['file']) delete_log_file($dev, $row['file']);
+        header('Location: admin.php?log=' . $dev); exit;
+    }
+    if ($file !== '' && in_array($file, $names, true)) {
+        $path = log_dir($dev) . '/' . $file;
+        header('Cache-Control: no-store');
+        if (isset($_GET['shot'])) {
+            $png = substr($path, 0, -8) . '.png';
+            if (!is_file($png)) { http_response_code(404); exit; }
+            header('Content-Type: image/png'); readfile($png); exit;
+        }
+        $data = json_decode((string)gzdecode((string)file_get_contents($path)), true) ?: [];
+        header('Content-Type: text/plain; charset=utf-8');
+        if (isset($_GET['dl'])) header('Content-Disposition: attachment; filename="log_' . $dev . '_' . substr($file, 0, 10) . '.txt"');
+        foreach ($data as $section => $value) {
+            echo "===== $section =====\n";
+            echo is_string($value) ? $value : json_encode($value, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            echo "\n\n";
+        }
+        exit;
+    }
+    $devName = (string)(load_json('devices', [])[$dev]['name'] ?? $dev);
+    header('Cache-Control: no-store');
+    ?><!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Log <?=htmlspecialchars($devName)?> · Kolak Durian</title><link rel="icon" href="favicon.png">
+<style>body{font:14px system-ui,sans-serif;background:#16181d;color:#e6e8ec;margin:0;padding:24px}a{color:#7aa7ff}
+table{border-collapse:collapse;width:100%;max-width:1000px}td,th{padding:8px 10px;border-bottom:1px solid #2a2e36;text-align:left;vertical-align:top}
+.mut{color:#9aa0aa}button{background:#2a2e36;color:#e6e8ec;border:1px solid #3a3f4a;border-radius:6px;padding:4px 10px;cursor:pointer}
+.danger{border-color:#7a3a3a}</style></head><body>
+<p><a href="admin.php#perangkat">&larr; Kembali ke dashboard</a></p>
+<h2>Log error: <?=htmlspecialchars($devName)?></h2>
+<p class="mut mono"><?=htmlspecialchars($dev)?> · disimpan maks. <?=LOG_KEEP_PER_DEVICE?> kiriman / <?=LOG_KEEP_DAYS?> hari</p>
+<?php if (!$logs): ?><p>Belum ada log dari perangkat ini.</p><?php else: ?>
+<table><tr><th>Waktu (WITA)</th><th>Versi</th><th>Alasan</th><th>Ukuran</th><th></th></tr>
+<?php date_default_timezone_set('Asia/Makassar'); foreach ($logs as $row): $q = 'admin.php?log=' . $dev . '&f=' . rawurlencode($row['file']); ?>
+<tr><td><?=date('d/m/Y H:i:s', $row['ts'])?></td><td>v<?=htmlspecialchars($row['version'])?></td>
+<td><?=htmlspecialchars($row['reason'] ?: '—')?></td><td><?=round($row['size'] / 1024)?> KB</td>
+<td><a href="<?=$q?>" target="_blank">Lihat</a> · <a href="<?=$q?>&dl=1">Unduh</a><?php if ($row['has_shot']): ?> · <a href="<?=$q?>&shot=1" target="_blank">Screenshot</a><?php endif; ?>
+<form method="post" style="display:inline"><input type="hidden" name="csrf" value="<?=$logCsrf?>"><input type="hidden" name="f" value="<?=htmlspecialchars($row['file'])?>"> · <button class="danger">Hapus</button></form></td></tr>
+<?php endforeach; ?></table>
+<form method="post" style="margin-top:16px"><input type="hidden" name="csrf" value="<?=$logCsrf?>"><input type="hidden" name="f" value="all"><button class="danger">Hapus semua log perangkat ini</button></form>
+<?php endif; ?></body></html><?php
+    exit;
+}
 $uploadCsrf = '';
 if ($auth) {
     $uploadCsrf = $_SESSION['kt_admin_upload_csrf'] ??= bin2hex(random_bytes(32));
@@ -710,6 +763,8 @@ td:first-child { overflow-wrap: anywhere; }
                   <?php if (!$stopped): ?><button type="submit" class="btn sm danger" name="act" value="terminate">Hentikan</button>
                   <?php else: ?><button type="submit" class="btn sm success" name="act" value="activate">Aktifkan</button><?php endif; ?>
                   <button type="submit" class="btn sm" name="act" value="delete" data-confirm="Hapus perangkat ini?">Hapus</button>
+                  <?php $logCount = count(device_logs($id)); ?>
+                  <a class="btn sm" href="admin.php?log=<?=h($id)?>"><?=$logCount ? "Log ($logCount)" : 'Log'?></a>
                 </form></td>
               </tr>
             <?php endforeach; ?>

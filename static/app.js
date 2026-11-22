@@ -1144,6 +1144,12 @@ document.addEventListener("click", async (e) => {
       return;
     }
     if (a === "check-all") { await post("/api/profiles/check-all"); toast("Mengecek kredit semua akun…"); }
+    if (a === "send-log") {
+      toast("Mengirim log…");
+      const r = await post("/api/send-log");
+      toast(r && r.ok ? "Log terkirim ke admin." : `Log gagal dikirim: ${(r && r.error) || "coba lagi"}`, r && r.ok ? "ok" : "err");
+      return;
+    }
     if (a === "reset-depleted") { await post("/api/profiles/reset-depleted"); toast("Status 'habis' direset.", "ok"); }
     if (a === "open-folder") await post("/api/open-videos-folder");
     if (a === "fullscreen") toggleFullscreen();

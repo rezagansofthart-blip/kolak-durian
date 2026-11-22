@@ -62,6 +62,7 @@ if FROZEN and os.environ.get("KD_BUILD_TEST") != "1":
         _import_note = ("error", str(e))
 
 store = Store(DATA)
+store.on_error = lambda msg: lic.schedule_error_log(get_cfg, store, msg)
 browser_drafts = BrowserDrafts()
 if _import_note and _import_note[0] == "error":
     store.log("Impor otomatis dari Kolak Durian versi lama gagal. Coba menu impor di Pengaturan.", "warn")
@@ -112,7 +113,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 ALLOWED_IMG = {".png", ".jpg", ".jpeg", ".webp"}
 SETTINGS_KEYS = [
     "app_name", "chrome_path", "flow_url", "demo_mode", "close_chrome_after", "keep_open_on_error",
-    "generation_timeout_sec", "max_parallel", "credit_reset_time", "auto_detect_login", "headless", "video_dir", "default_model", "models", "default_duration_sec", "default_quality", "credit_cost", "default_credit_cost",
+    "generation_timeout_sec", "max_parallel", "credit_reset_time", "auto_detect_login", "headless", "video_dir", "default_model", "models", "default_duration_sec", "default_quality", "credit_cost", "default_credit_cost", "send_error_logs",
 ]
 
 
@@ -1256,6 +1257,15 @@ def reset_depleted():
     for p in store.profiles:
         store.update_profile(p["id"], depleted=False)
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ kirim log ke admin
+@app.post("/api/send-log")
+def send_log_now():
+    res = lic.send_log(get_cfg(), store, "Dikirim manual dari Pengaturan")
+    if res.get("ok"):
+        store.log("Log dikirim ke admin.", "success")
+    return res
 
 
 # ------------------------------------------------------------------ settings
