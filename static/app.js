@@ -714,7 +714,7 @@ function renderSceneImages() {
     if (slot) {
       const src = slot.url || `/uploads/${encodeURIComponent(slot.name)}`;
       const tag = slot.file ? `${label} · baru` : label;
-      return `<div class="slot" data-scene-slot="${i}"><button class="slot-pick" type="button" aria-label="Ganti ${label}"><img src="${src}" alt=""><span class="tag">${esc(tag)}</span></button><button type="button" class="rm" data-scene-rm="${i}" aria-label="Hapus ${label}">✕</button></div>`;
+      return `<div class="slot" data-scene-slot="${i}"><button class="slot-pick" type="button" aria-label="Ganti ${label}"><img src="${src}" alt=""><span class="tag">${esc(tag)}</span></button><button type="button" class="zoom" data-scene-zoom="${i}" title="Perbesar" aria-label="Perbesar ${label}">⤢</button><button type="button" class="rm" data-scene-rm="${i}" aria-label="Hapus ${label}">✕</button></div>`;
     }
     return `<div class="slot" data-scene-slot="${i}"><button class="slot-pick" type="button">
       <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>
@@ -723,6 +723,14 @@ function renderSceneImages() {
 }
 
 $("#sceneImageSlots").addEventListener("click", (e) => {
+  const zoom = e.target.closest("[data-scene-zoom]");
+  if (zoom) {
+    const slot = sceneImg.slots[Number(zoom.dataset.sceneZoom)];
+    if (!slot) return;
+    $("#sceneImageZoomImg").src = slot.url || `/uploads/${encodeURIComponent(slot.name)}`;
+    $("#sceneImageZoom").showModal();
+    return;
+  }
   const rm = e.target.closest("[data-scene-rm]");
   if (rm) {
     const i = Number(rm.dataset.sceneRm);
@@ -770,6 +778,8 @@ function openSceneEditor(job) {
   renderSceneImages();
   $("#sceneEditDialog").showModal();
 }
+$("#sceneImageZoomClose").onclick = () => $("#sceneImageZoom").close();
+$("#sceneImageZoom").addEventListener("click", (e) => { if (e.target === e.currentTarget) $("#sceneImageZoom").close(); });
 $("#sceneEditDialog").addEventListener("close", () => {
   freeSceneImagePreviews();
   sceneImg.slots = [];
