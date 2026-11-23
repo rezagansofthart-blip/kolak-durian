@@ -23,6 +23,7 @@ MAX_MANIFEST_BYTES = 1024 * 1024
 MAX_PROMPT_BYTES = 200 * 1024
 MAX_SCENES = MAX_PROJECT_SCENES
 MAX_OUTPUTS = 4
+MIN_SCENE_DURATION = 3   # durasi per scene (scenes[].duration_seconds) minimal 3 detik
 
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp"}
 IMAGE_MAGIC = {
@@ -157,12 +158,21 @@ def parse_zip(raw_zip, cfg):
         generation = manifest.get("generation")
         if not isinstance(generation, dict):
             raise ZipImportError("generation wajib berupa objek.")
-        try:
-            duration = int(generation.get("duration_seconds"))
-        except (TypeError, ValueError):
-            raise ZipImportError("generation.duration_seconds harus angka.") from None
-        # durasi di luar batas aplikasi dipotong, bukan ditolak
-        duration = max(1, min(duration, int(cfg.get("max_duration_sec", 15))))
+        max_duration = int(cfg.get("max_duration_sec", 15))
+        scenes_raw = manifest.get("scenes")
+        # durasi bawaan boleh kosong kalau SEMUA scene punya duration_seconds sendiri
+        all_own = isinstance(scenes_raw, list) and bool(scenes_raw) and all(
+            isinstance(x, dict) and x.get("duration_seconds") not in (None, "") for x in scenes_raw)
+        if generation.get("duration_seconds") in (None, "") and all_own:
+            duration = None
+        else:
+            try:
+                duration = int(generation.get("duration_seconds"))
+            except (TypeError, ValueError):
+                raise ZipImportError("generation.duration_seconds harus angka "
+                                     "(atau isi duration_seconds di setiap scene).") from None
+            # durasi di luar batas aplikasi dipotong, bukan ditolak
+            duration = max(1, min(duration, max_duration))
 
         quality = str(generation.get("resolution") or cfg.get("default_quality") or "720p").lower()
         if quality not in ("360p", "720p"):
@@ -236,9 +246,22 @@ def parse_zip(raw_zip, cfg):
                 except Exception:
                     dialogue = None
 
+            own = item.get("duration_seconds")
+            if own in (None, ""):
+                scene_duration = duration
+            else:
+                try:
+                    scene_duration = int(own)
+                except (TypeError, ValueError):
+                    raise ZipImportError(f"{sid}.duration_seconds harus angka (detik).") from None
+                if scene_duration < MIN_SCENE_DURATION:
+                    raise ZipImportError(f"Durasi {sid} {scene_duration} detik. Minimal {MIN_SCENE_DURATION} detik per scene.")
+                scene_duration = min(scene_duration, max_duration)
+
             scenes.append({
                 "id": sid,
                 "order": order,
+                "duration": scene_duration,
                 "prompt": prompt,
                 "storyboard_name": storyboard_name,
                 "storyboard_data": storyboard_data,
@@ -258,7 +281,8 @@ def parse_zip(raw_zip, cfg):
         "language": manifest.get("language"),
         "mode": mode,
         "model": model,
-        "duration": duration,
+        "duration": duration if duration is not None else scenes[0]["duration"],
+        "durations": [scene["duration"] for scene in scenes],
         "quality": quality,
         "outputs_per_scene": outputs,
         "master": master,
@@ -300,7 +324,7 @@ def queue_project(store, project, data_dir, import_id=None):
                 orientation=project["orientation"],
                 resolution="720p",
                 quality=project["quality"],
-                duration=project["duration"],
+                duration=scene.get("duration") or project["duration"],
                 model=project["model"],
                 images=images,
                 storyboard_image=story_name,
