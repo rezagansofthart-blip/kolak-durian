@@ -149,6 +149,7 @@ Hal penting yang sering salah:
   - `Kredit diperbarui setiap hari pukul 14.04` (ID, akun gratis)
   - `Direset pada 25 Nov pukul 22.44` (ID, akun berbayar)
   - `Resets Nov 25 at 10:44 PM` (EN, akun berbayar: bulan dulu, jam 12 jam)
+- **ZIP Story Creator**: jumlah scene bebas 1–100 (order harus urut mulai 1). Durasi bawaan di `generation.duration_seconds`; sejak 1.12.0 tiap scene boleh punya `duration_seconds` sendiri (minimal 3 detik, maks. `max_duration_sec`). Kalau semua scene punya durasi sendiri, durasi bawaan boleh dikosongkan.
 - **Durasi**: slider Omni 1.2 bernilai 0–12 = 3–15 detik (`duration_offset` 3). Akun gratis dibatasi 10 detik
   oleh Flow. Durasi 1–2 detik dibuat 3 detik lalu dipotong (`merge.trim_video`).
 - **Kualitas**: 720p = 3 kredit/detik s/d 10 dtk lalu 6/detik; 360p = 1 lalu 2 (`credit_rate`).

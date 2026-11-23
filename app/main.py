@@ -395,6 +395,8 @@ async def import_project(file: UploadFile = File(...), dry_run: bool = False, qu
         "mode": project["mode"],
         "model": project["model"],
         "duration": project["duration"],
+        "duration_min": min(project["durations"]),
+        "duration_max": max(project["durations"]),
         "quality": project["quality"],
         "scenes": len(project["scenes"]),
         "videos": len(project["scenes"]) * project["outputs_per_scene"],
@@ -402,8 +404,8 @@ async def import_project(file: UploadFile = File(...), dry_run: bool = False, qu
         "dry_run": bool(dry_run),
     }
     # total perkiraan kredit untuk tiap pilihan kualitas (ditampilkan di tombol Generate)
-    preview["credits"] = {q: worker.cost_for(project["model"], project["duration"], q) * preview["videos"]
-                          for q in ("360p", "720p")}
+    preview["credits"] = {q: sum(worker.cost_for(project["model"], d, q) for d in project["durations"])
+                             * project["outputs_per_scene"] for q in ("360p", "720p")}
     if dry_run:
         return preview
     _check_generation_access(cfg)

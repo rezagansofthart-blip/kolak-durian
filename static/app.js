@@ -289,7 +289,7 @@ function renderZip() {
   [$(".mode-picker"), $(".prompt-field"), $("#attachBox"), ...$$("#composer .opt").filter((o) => !$('.seg[data-name="quality"]', o))]
     .forEach((el) => { el.classList.toggle("zip-off", !!p); el.inert = !!p; });
   $("#zipText").innerHTML = p
-    ? `<b>${esc(p.title)}</b><span>${p.videos} video · ${esc(p.aspect_ratio)} · ${p.duration} dtk. Siap masuk antrean.</span>`
+    ? `<b>${esc(p.title)}</b><span>${p.scenes} scene · ${p.videos} video · ${esc(p.aspect_ratio)} · ${p.duration_min && p.duration_min !== p.duration_max ? `${p.duration_min}–${p.duration_max}` : p.duration} dtk. Siap masuk antrean.</span>`
     : "<b>Proyek Story Creator</b><span>Pilih atau seret arsip ZIP.</span>";
   renderSummary();
 }
