@@ -108,6 +108,25 @@
           <button type="button" class="btn btn-ghost" data-action="upload-zip" id="zipBtn">Pilih ZIP</button>
           <button type="button" class="icon-btn hidden" data-action="zip-clear" id="zipClear" title="Batalkan ZIP" aria-label="Batalkan ZIP">✕</button>
         </div>
+        <div class="skill-card" id="skillCard" aria-labelledby="skillTitle">
+          <div class="skill-row">
+            <div class="zip-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M5 21h14"/></svg></div>
+            <div class="zip-text"><b id="skillTitle">Skill Story Creator <span class="skill-ver" id="skillVersion"></span></b><span id="skillMeta">Pembuat ZIP proyek untuk ChatGPT atau Muse.ai.</span></div>
+            <button type="button" class="btn btn-ghost" data-action="skill-download" id="skillBtn">Unduh skill</button>
+          </div>
+          <details class="skill-help">
+            <summary>Cara pakai</summary>
+            <ol>
+              <li>Klik <b>Unduh skill</b>. File ZIP tersimpan di folder Downloads. <b>Jangan diekstrak.</b></li>
+              <li>Buka <b>ChatGPT</b> atau <b>Muse.ai</b>, lalu lampirkan file ZIP skill itu di kolom chat.</li>
+              <li>Ketik <q>Jalankan skill ini</q>, lalu kirim.</li>
+              <li>Jawab pilihan yang ditanyakan AI (rasio, durasi per scene, jumlah scene), lalu tulis ide cerita Anda. Ketik <q>bebas</q> kalau ingin AI yang membuat ceritanya.</li>
+              <li>Tunggu sampai AI memberikan <b>ZIP proyek</b>, lalu unduh.</li>
+              <li>Masukkan ZIP proyek itu ke kotak <b>Proyek Story Creator</b> di atas, lalu klik <b>Generate</b>.</li>
+            </ol>
+            <p class="skill-tip">Ada skill versi baru? Unduh ulang dari sini, lalu pakai di chat baru supaya hasilnya selalu cocok dengan aplikasi.</p>
+          </details>
+        </div>
       </section>
       <section class="results-col" aria-labelledby="resultsTitle">
         <div class="results-head">

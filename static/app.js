@@ -997,6 +997,17 @@ document.addEventListener("click", async (e) => {
       return;
     }
     if (a === "check-all") { await post("/api/profiles/check-all"); toast("Mengecek kredit semua akun…"); }
+    if (a === "skill-download") {
+      if (b.disabled) return;
+      b.disabled = true;
+      b.textContent = "Mengunduh…";
+      try {
+        const r = await post("/api/skill/download");
+        toast(`Skill v${r.version} tersimpan di Downloads (${r.name}).`, "ok");
+      } catch (error) { toast(error.message, "err"); }
+      finally { b.disabled = false; b.textContent = "Unduh skill"; }
+      return;
+    }
     if (a === "send-log") {
       if (b.disabled) return;
       if (!(await confirmBox("Kirim log ke admin?", "Log aktivitas dan screenshot error terakhir dikirim supaya masalahnya bisa diperbaiki. Tanpa password; email akun disamarkan.", "Kirim log"))) return;
@@ -1190,7 +1201,17 @@ document.addEventListener("fullscreenchange", () => {
 
 
 /* ---------------- lisensi & update ---------------- */
+function renderSkill(skill) {
+  const ok = Boolean(skill && skill.url);
+  setT("#skillVersion", ok && skill.version ? `v${skill.version}` : "");
+  const kb = ok && skill.size ? `${Math.max(1, Math.round(skill.size / 1024))} KB` : "";
+  setT("#skillMeta", ok ? ["Pembuat ZIP proyek untuk ChatGPT atau Muse.ai", kb].filter(Boolean).join(" · ")
+                        : "Skill belum tersedia di server. Hubungi admin.");
+  $("#skillBtn").disabled = !ok;
+}
+
 function renderLicense(L) {
+  renderSkill(L.skill);
   const blocked = L.allowed === false && L.reason === "terminated";
   const blockOverlay = $("#blockOverlay");
   const showBlocked = blocked && blockOverlay.classList.contains("hidden");

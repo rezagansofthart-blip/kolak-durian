@@ -179,6 +179,27 @@ if ($auth && $isPost) {
         }
         $msgType = $uploadStatus === 200 ? 'ok' : 'err';
     }
+    if ($do === 'upload_skill') {
+        $token = $_POST['csrf'] ?? '';
+        $file = $_FILES['skill'] ?? [];
+        $fileError = (int)($file['error'] ?? UPLOAD_ERR_NO_FILE);
+        $msgType = 'err';
+        if (!is_string($token) || !hash_equals($uploadCsrf, $token)) {
+            $msg = 'Sesi unggah tidak valid. Muat ulang halaman lalu coba lagi.';
+        } elseif ($fileError === UPLOAD_ERR_INI_SIZE || $fileError === UPLOAD_ERR_FORM_SIZE) {
+            $msg = 'File skill melampaui batas unggah ' . ini_get('upload_max_filesize') . '.';
+        } elseif ($fileError !== UPLOAD_ERR_OK || !is_uploaded_file((string)($file['tmp_name'] ?? ''))) {
+            $msg = 'File skill gagal diterima. Pilih file .zip lalu coba lagi.';
+        } else {
+            try {
+                $saved = replace_skill($s, $file);
+                $msg = 'Skill v' . $saved['version'] . ' diterbitkan. Aplikasi menampilkan versi ini di tombol Unduh skill.';
+                $msgType = 'ok';
+            } catch (RuntimeException $e) {
+                $msg = $e->getMessage();
+            }
+        }
+    }
     if ($do === 'set_update') {
         $latest = update_version((string)($_POST['latest_version'] ?? ''));
         $next = $s;
@@ -235,6 +256,7 @@ if ($auth) {
         if ($accessReasons[$id] === '') $active++;
     }
     $inst = installer_info($s);
+    $skillNow = skill_info($s);
 }
 unlock_store($lock);
 if ($mail_request !== null) @mail(...$mail_request);
@@ -690,6 +712,25 @@ td:first-child { overflow-wrap: anywhere; }
             </div>
             <details class="preview"><summary>Pratinjau catatan pembaruan</summary><p data-preview><?=h($s['changelog'] !== '' ? $s['changelog'] : 'Belum ada catatan.')?></p></details>
             <button class="btn" type="submit">Simpan informasi</button>
+          </form>
+        </div>
+        <div class="form-panels">
+          <form method="post" action="admin.php#pembaruan" enctype="multipart/form-data" class="form-panel" id="skill-form">
+            <input type="hidden" name="do" value="upload_skill">
+            <input type="hidden" name="csrf" value="<?=h($uploadCsrf)?>">
+            <h3>Skill Story Creator</h3>
+            <?php if ($skillNow): ?>
+              <p><span class="pill">Skill aktif</span> <b>v<?=h($skillNow['version'])?></b> · <span class="mono"><?=h($skillNow['file'])?></span></p>
+              <p class="release-meta"><span><?=h(number_format($skillNow['size'] / 1024, 0, ',', '.'))?> KB</span><span><?=h(dt($skillNow['mtime']))?></span></p>
+            <?php else: ?>
+              <p><span class="pill warn">Skill belum tersedia</span></p>
+            <?php endif; ?>
+            <div class="field">
+              <label for="skill-file">File skill (.zip)</label>
+              <input class="inp" id="skill-file" type="file" name="skill" accept=".zip,application/zip" required aria-describedby="skill-hint">
+            </div>
+            <p class="hint" id="skill-hint">Nama file memuat versi, mis. <code>skill-untuk-Kolak_Durian-v3.5.zip</code>. Maks. 20 MB. Skill lama diganti, dan aplikasi pengguna langsung menampilkan versi baru di kotak Proyek Story Creator.</p>
+            <button class="btn primary" type="submit"><?=admin_icon($symbols['release'])?>Terbitkan skill</button>
           </form>
         </div>
         <details class="details">
