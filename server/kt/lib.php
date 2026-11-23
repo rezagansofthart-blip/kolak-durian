@@ -163,6 +163,63 @@ function replace_installer(array $s, array $upload, string $changelog): array {
     return ['file' => $name, 'version' => $version, 'size' => $size];
 }
 
+// ------------------------------------------------------------ skill Story Creator (ZIP untuk ChatGPT/Muse.ai)
+// Disimpan di dl/<token>/skill/ (folder acak yang sama dengan installer, dikunci dari daftar isi).
+// Versi dibaca dari nama file, mis. "skill-untuk-Kolak_Durian-v3.5.zip" → "3.5".
+const SKILL_MAX_BYTES = 20 * 1048576;
+
+function skill_dir(array $s): string { return installer_dir($s) . '/skill'; }
+
+function skill_version(string $name): ?string {
+    return preg_match('/(?<![\d.])v?(\d+(?:\.\d+){1,2})(?!\d|\.\d)/i', pathinfo($name, PATHINFO_FILENAME), $m) ? $m[1] : null;
+}
+
+function skill_info(array $s): ?array {
+    if (empty($s['dl_token'])) return null;
+    $root = realpath(__DIR__ . '/dl');
+    $base = realpath(skill_dir($s));
+    if ($root === false || $base === false || dirname($base, 2) !== $root) return null;
+    $found = [];
+    foreach (glob($base . '/*.[zZ][iI][pP]') ?: [] as $path) {
+        if (!is_file($path)) continue;
+        $name = basename($path);
+        $found[] = ['file' => $name, 'version' => skill_version($name) ?? '', 'size' => filesize($path),
+                    'mtime' => filemtime($path), 'path' => $path];
+    }
+    usort($found, fn($a, $b) => $b['mtime'] <=> $a['mtime']);
+    return $found[0] ?? null;
+}
+
+function replace_skill(array $s, array $upload): array {
+    $name = preg_replace('/[^A-Za-z0-9._-]/', '_', basename((string)($upload['name'] ?? '')));
+    if (strtolower(pathinfo($name, PATHINFO_EXTENSION)) !== 'zip') throw new RuntimeException('Pilih file skill berekstensi .zip.');
+    if (skill_version($name) === null) throw new RuntimeException('Nama file skill harus memuat nomor versi, mis. skill-untuk-Kolak_Durian-v3.5.zip.');
+    if (empty($s['dl_token'])) throw new RuntimeException('Folder unduhan belum dikonfigurasi.');
+    $size = (int)($upload['size'] ?? 0);
+    if ($size <= 0 || $size > SKILL_MAX_BYTES) throw new RuntimeException('Ukuran file skill harus di antara 1 byte dan 20 MB.');
+    $head = @file_get_contents((string)($upload['tmp_name'] ?? ''), false, null, 0, 4);
+    if ($head !== "PK\x03\x04") throw new RuntimeException('File ini bukan arsip ZIP yang valid.');
+    $dir = skill_dir($s);
+    if (!is_dir($dir) && !mkdir($dir, 0755, true)) throw new RuntimeException('Gagal menyiapkan folder skill.');
+    $previous = skill_info($s);
+    $stage = tempnam($dir, '.skill-');
+    if ($stage === false) throw new RuntimeException('Gagal menyiapkan file sementara.');
+    try {
+        if (!@move_uploaded_file($upload['tmp_name'], $stage) || filesize($stage) !== $size
+            || !touch($stage, max(time(), (int)($previous['mtime'] ?? 0) + 1))
+            || !@rename($stage, $dir . '/' . $name)) {
+            throw new RuntimeException('Gagal menyimpan skill baru. Skill sebelumnya masih tersedia.');
+        }
+    } finally {
+        if (is_file($stage)) unlink($stage);
+    }
+    // Versi lama dihapus setelah yang baru siap, supaya aplikasi selalu mengunduh skill terbaru.
+    foreach (glob($dir . '/*.[zZ][iI][pP]') ?: [] as $old) {
+        if (basename($old) !== $name) @unlink($old);
+    }
+    return ['file' => $name, 'version' => skill_version($name), 'size' => $size];
+}
+
 function device_access(array $s, array $device, array $licenses, string $device_id): array {
     $mode = $s['license_mode'] ?? (!empty($s['license_required']) ? 'all' : 'off');
     $required = $mode === 'all' || ($mode === 'per_device' && !empty($device['require_license']));

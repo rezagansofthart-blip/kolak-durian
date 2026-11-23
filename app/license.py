@@ -76,6 +76,7 @@ def check(cfg, store, force=False):
                 "reason": resp.get("reason", ""),
                 "license_required": bool(resp.get("license_required")),
                 "update": resp.get("update"),
+                "skill": resp.get("skill") if isinstance(resp.get("skill"), dict) else None,
                 "offline": False,
             }
             store.meta["license"] = state
@@ -106,6 +107,44 @@ def activate(cfg, store, key):
         store.save_meta()
         check(cfg, store, force=True)   # segarkan status
     return resp
+
+
+SKILL_MAX_BYTES = 20 * 1024 * 1024
+
+
+def download_skill(cfg, store, dest_dir):
+    """Unduh skill Story Creator (ZIP untuk ChatGPT/Muse.ai) terbaru dari server ke dest_dir.
+    Hanya dari server lisensi sendiri; file yang sama persis tidak diunduh dua kali."""
+    import re
+    from pathlib import Path
+
+    st = check(cfg, store, force=True)
+    skill = st.get("skill") if isinstance(st.get("skill"), dict) else None
+    if st.get("offline"):
+        raise RuntimeError("Server tidak bisa dihubungi. Periksa internet lalu coba lagi.")
+    if not st.get("allowed", True):
+        raise RuntimeError("Perangkat ini belum diizinkan mengunduh skill.")
+    if not skill or not skill.get("url"):
+        raise RuntimeError("Skill belum tersedia. Hubungi admin.")
+    url = str(skill["url"])
+    if not url.startswith(server_url(cfg) + "/download.php?"):
+        raise RuntimeError("Alamat unduhan skill tidak dikenali.")
+    with urllib.request.urlopen(urllib.request.Request(url), timeout=60) as r:
+        data = r.read(SKILL_MAX_BYTES + 1)
+    if len(data) > SKILL_MAX_BYTES or not data.startswith(b"PK\x03\x04"):
+        raise RuntimeError("File skill dari server tidak valid. Hubungi admin.")
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", Path(str(skill.get("file") or "skill.zip")).name) or "skill.zip"
+    if not name.lower().endswith(".zip"):
+        name += ".zip"
+    dest = Path(dest_dir) / name
+    n = 1
+    while dest.exists():
+        if dest.read_bytes() == data:
+            return dest, skill     # sudah pernah diunduh, isinya sama
+        dest = Path(dest_dir) / f"{Path(name).stem} ({n}).zip"
+        n += 1
+    dest.write_bytes(data)
+    return dest, skill
 
 
 def allowed(cfg, store):

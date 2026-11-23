@@ -197,7 +197,7 @@ Domain lain di hosting yang sama (`rizrezsuf.my.id`, `varatisan`) **jangan disen
 |---|---|
 | `api.php` | Dipanggil aplikasi. `POST action=check` (izin, wajib lisensi, info update), `action=license` (aktivasi kode), `action=report` (laporan prompt), `action=log` (log error). |
 | `admin.php` | Dashboard pemilik: login, lupa password (OTP email), mode lisensi, perangkat (terminate/hapus), kode lisensi, unggah installer, aktivitas prompt. |
-| `download.php` | Mengirim installer terbaru ke perangkat yang diizinkan. |
+| `download.php` | Mengirim installer terbaru ke perangkat yang diizinkan; `?f=skill` mengirim ZIP skill Story Creator. |
 | `lib.php` | Baca/tulis JSON, pengaturan bawaan, deteksi installer terbaru di `dl/<token>/`. |
 | `publish.php` | Penanda versi dari luar (pakai `publish_token`). |
 | `setup.php` | Sekali pakai untuk pemasangan baru; **hapus dari server setelah dipakai**. |
@@ -207,6 +207,11 @@ Protokol yang dipakai aplikasi (jangan diubah tanpa menjaga kompatibilitas versi
 
 - `check` mengirim `device_id`, `name`, `version`, `license` dan menerima JSON
   `{ok, allowed, reason ("terminated" | "license_required" | ""), license_required, update: {version, changelog, url, mandatory} | null}`.
+  Sejak 1.13.0 juga `skill: {version, file, size, updated, url} | null` (hanya untuk perangkat yang diizinkan).
+- **Skill Story Creator** (sejak 1.13.0): pemilik mengunggah ZIP skill di dashboard (kartu Pembaruan → "Skill Story
+  Creator"); nama file wajib memuat versi (mis. `skill-untuk-Kolak_Durian-v3.5.zip`), maks. 20 MB, disimpan di
+  `dl/<token>/skill/` dan versi lama dihapus. Aplikasi menampilkan versinya di bawah kotak Proyek Story Creator;
+  tombol **Unduh skill** menyimpan ZIP ke folder Downloads (`POST /api/skill/download`).
 - `report` mengirim `device_id`, `name`, `ref` (id job), `prompt` (disimpan s/d 6000 karakter), `mode`,
   `status` (`antre`/`selesai`/`gagal`), `account`, dan sejak 1.6.2 `model`, `ratio`, `duration`,
   `quality`, `resolution`, `images`, `project`, `scene`. Maksimal 50 laporan per PC, dihapus otomatis

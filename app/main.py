@@ -233,6 +233,7 @@ def _license_brief():
         "license_required": st.get("license_required", False),
         "has_key": bool(store.meta.get("license_key")),
         "update": st.get("update"),
+        "skill": st.get("skill"),
         "offline": st.get("offline", False),
         "progress": dict(UPDATE),
     }
@@ -1289,6 +1290,21 @@ def reset_depleted():
     for p in store.profiles:
         store.update_profile(p["id"], depleted=False)
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ skill Story Creator
+@app.post("/api/skill/download")
+def skill_download():
+    """Tombol 'Unduh skill': simpan ZIP skill terbaru ke folder Downloads lalu tampilkan di Explorer."""
+    if get_cfg().get("demo_mode"):
+        raise HTTPException(409, "Mode demo: skill tidak diunduh dari server.")
+    try:
+        path, skill = lic.download_skill(get_cfg(), store, video_dir(get_cfg()))
+    except Exception as e:
+        raise HTTPException(502, str(e) or "Skill gagal diunduh.")
+    store.log(f"Skill Story Creator v{skill.get('version') or '?'} disimpan di {path}.", "success")
+    _open_in_explorer(path)
+    return {"ok": True, "name": path.name, "folder": str(path.parent), "version": skill.get("version") or ""}
 
 
 # ------------------------------------------------------------------ kirim log ke admin

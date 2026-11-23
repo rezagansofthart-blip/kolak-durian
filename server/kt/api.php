@@ -143,6 +143,15 @@ if (version_compare($current, $latest, '<')) {
     $update = ['version' => $latest, 'changelog' => $s['changelog'] ?? '', 'url' => $url,
                'mandatory' => $url !== null && $minimum !== null && version_compare($current, $minimum, '<')];
 }
+// skill Story Creator terbaru (hanya untuk perangkat yang diizinkan)
+$skill = null;
+$sk = $allowed ? skill_info($s) : null;
+if ($sk !== null) {
+    $base = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off' ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? '');
+    $dir  = rtrim(str_replace('/api.php', '', $_SERVER['SCRIPT_NAME'] ?? '/kt/api.php'), '/');
+    $skill = ['version' => $sk['version'], 'file' => $sk['file'], 'size' => $sk['size'], 'updated' => $sk['mtime'],
+              'url' => $base . $dir . '/download.php?f=skill&id=' . rawurlencode($device_id)];
+}
 unlock_store($lock);
 
 json_out([
@@ -153,4 +162,5 @@ json_out([
     'lease_seconds' => 86400,            // izin berlaku 1 hari (cache di klien)
     'server_time' => $now,
     'update' => $update,
+    'skill' => $skill,                   // sejak app 1.13.0: {version, file, size, updated, url} | null
 ]);

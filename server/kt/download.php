@@ -12,10 +12,17 @@ $d = $devices[$device_id] ?? null;
 $ok = $reason === '';
 if (!$ok) { http_response_code(403); header('Content-Type: text/plain'); echo 'Akses ditolak.'; exit; }
 
-$inst = installer_info($s);
+if (($_GET['f'] ?? '') === 'skill') {
+    // Skill Story Creator (ZIP) untuk ChatGPT/Muse.ai
+    $inst = skill_info($s);
+    if ($inst === null) { http_response_code(404); header('Content-Type: text/plain; charset=utf-8'); echo 'Skill belum tersedia.'; exit; }
+    $inst['content_type'] = 'application/zip';
+} else {
+    $inst = installer_info($s);
+}
 if ($inst === null) { http_response_code(404); echo 'Installer belum tersedia.'; exit; }
 $requested = (string)($_GET['v'] ?? '');
-if ($requested !== '' && update_version($requested) !== $inst['version']) {
+if (($_GET['f'] ?? '') !== 'skill' && $requested !== '' && update_version($requested) !== $inst['version']) {
     http_response_code(409);
     header('Content-Type: text/plain; charset=utf-8');
     exit('Versi installer berubah. Periksa kembali pembaruan yang tersedia.');
@@ -26,7 +33,7 @@ if ($stream === false) { http_response_code(404); echo 'Installer belum tersedia
 $stat = fstat($stream);
 unlock_store($lock);
 
-header('Content-Type: application/octet-stream');
+header('Content-Type: ' . ($inst['content_type'] ?? 'application/octet-stream'));
 header('Content-Disposition: attachment; filename="' . str_replace(['"', "\r", "\n"], '_', $inst['file']) . '"');
 if ($stat !== false) header('Content-Length: ' . $stat['size']);
 header('X-Accel-Buffering: no');

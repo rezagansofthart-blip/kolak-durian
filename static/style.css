@@ -186,6 +186,17 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .zip-text b { font-size: 12px; }
 .zip-text span { font-size: 11px; color: var(--muted); }
 .zip-card .btn { flex: none; font-size: 11.5px; min-height: 32px; padding-inline: 8px; }
+/* Unduh skill Story Creator + cara pakai */
+.skill-card { margin-top: 10px; padding: 11px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+.skill-row { display: flex; align-items: center; gap: 9px; }
+.skill-row .btn { flex: none; font-size: 11.5px; min-height: 32px; padding-inline: 10px; }
+.skill-ver { margin-left: 4px; padding: 1px 6px; border-radius: 999px; background: var(--tint); color: var(--forest); font-size: 10.5px; font-weight: 650; }
+.skill-ver:empty { display: none; }
+.skill-help { margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--line); }
+.skill-help summary { cursor: pointer; font-size: 12px; font-weight: 650; color: var(--forest); }
+.skill-help ol { display: grid; gap: 5px; margin: 8px 0 0; padding-left: 20px; font-size: 12px; line-height: 1.45; color: var(--ink); }
+.skill-help q { font-weight: 650; color: var(--forest); }
+.skill-tip { margin: 8px 0 0; padding: 7px 9px; border-radius: 8px; background: var(--quiet); font-size: 11.5px; color: var(--muted); }
 #composer.zip-mode .zip-off { opacity: .47; }
 
 /* Antrean, gabungan, dan pemutar */
