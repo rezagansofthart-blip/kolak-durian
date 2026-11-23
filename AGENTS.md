@@ -133,7 +133,7 @@ Hal penting yang sering salah:
 - **Edit prompt & gambar** (`PUT /api/jobs/{id}/prompt` dan `PUT /api/jobs/{id}/images`): gambar baru disimpan di
   `uploads/` dengan nama `edit_<acak>`, gambar lama yang tidak dipakai kartu lain langsung dihapus, dan sisanya ikut
   terhapus oleh "Bersihkan". Fitur revisi prompt dengan AI (ChatGPT/Muse/Gemini + ekstensi Chrome) **sudah dihapus**
-  sejak 1.11.0; sisa profilnya (`data/ai_chrome`) dibuang oleh "Bersihkan". Jangan dikembalikan tanpa izin pemilik.
+  sejak 1.11.0; sisa profilnya (`data/ai_chrome`) dihapus otomatis saat aplikasi dibuka (`remove_ai_chrome_profiles`), dan sekali lagi oleh "Bersihkan". Jangan dikembalikan tanpa izin pemilik.
 - **Tombol "Bersihkan"** (`/api/jobs/delete-all` → `main.clean_storage`) menghapus kartu hasil, gambar `uploads/`
   dan `screenshots/` yang tidak dipakai job tersisa, cache Chrome tiap akun (daftar `PROFILE_CACHE_DIRS`), dan
   folder profil akun yang sudah dihapus. **Jangan pernah** menambahkan `Network`, `Login Data`, `Local Storage`,

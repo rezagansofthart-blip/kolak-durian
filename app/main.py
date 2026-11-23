@@ -70,12 +70,29 @@ worker = Worker(store, get_cfg)
 worker.start()
 
 
+def remove_ai_chrome_profiles():
+    """Hapus profil Chrome sisa fitur revisi AI (ChatGPT/Muse/Gemini), yang sudah dihapus sejak 1.11.0.
+    Chrome yang masih memakai profil itu ditutup dulu supaya filenya tidak terkunci."""
+    folder = DATA / "ai_chrome"
+    if not folder.exists():
+        return 0
+    chrome.kill_profile_chromes(folder)
+    freed = _remove(folder)
+    if not folder.exists():
+        store.log("Profil Chrome sisa fitur revisi AI dihapus.", "success")
+    return freed
+
+
 def _startup_cleanup():
     time.sleep(8)
     try:
         cleanup_orphan_profiles()
     except Exception as e:
         store.log(f"Pembersihan folder profil sisa gagal: {e}", "warn")
+    try:
+        remove_ai_chrome_profiles()
+    except Exception as e:
+        store.log(f"Penghapusan profil Chrome AI lama gagal: {e}", "warn")
 
 
 threading.Thread(target=_startup_cleanup, daemon=True).start()
@@ -824,8 +841,8 @@ def clean_storage():
         base = store.profile_dir(p)
         for rel in PROFILE_CACHE_DIRS:
             stats["freed"] += _remove(base / rel)
-    # profil Chrome sisa fitur revisi AI (sudah dihapus sejak 1.11.0)
-    stats["freed"] += _remove(DATA / "ai_chrome")
+    # profil Chrome sisa fitur revisi AI (jaga-jaga kalau saat dibuka masih terkunci)
+    stats["freed"] += remove_ai_chrome_profiles()
     # folder profil sisa akun yang sudah dihapus
     n, freed = cleanup_orphan_profiles()
     stats["orphans"] += n
