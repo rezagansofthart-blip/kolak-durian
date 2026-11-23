@@ -62,7 +62,15 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .nav-count { margin-left: auto; color: #e2f2df; font-size: 10px; padding: 2px 6px; background: #405d49; border-radius: 5px; }
 .nav-dot { display: none; width: 7px; height: 7px; border-radius: 50%; background: var(--lime); margin-left: auto; }
 .nav-dot.on { display: inline-block; }
-.rail-foot { display: flex; align-items: center; gap: 8px; margin-top: auto; padding: 15px 6px 0; border-top: 1px solid #3a5042; color: var(--rail-muted); font-size: 11px; }
+.rail-report { display: grid; gap: 12px; margin-top: auto; }
+.rail-report-btn { width: 100%; display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: 1px dashed #4a6352; border-radius: 10px; background: transparent; color: var(--rail-muted); text-align: left; }
+.rail-report-btn svg { width: 17px; height: 17px; color: var(--lime); }
+.rail-report-btn span { display: grid; gap: 1px; min-width: 0; line-height: 1.2; }
+.rail-report-btn b { color: #eef6ea; font-size: 12.5px; font-weight: 650; }
+.rail-report-btn small { font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail-report-btn:hover:not(:disabled) { background: #263e31; border-color: #5a7a62; }
+.rail-report-btn:focus-visible { outline-color: var(--lime); }
+.rail-foot { display: flex; align-items: center; gap: 8px; padding: 15px 6px 0; border-top: 1px solid #3a5042; color: var(--rail-muted); font-size: 11px; }
 .rail-foot .mono { margin-left: auto; }
 .live-dot { width: 8px; height: 8px; border-radius: 50%; background: #c98875; }
 .live-dot.on { background: var(--lime); }
@@ -344,31 +352,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .scene-dialog .modal-card { width: min(660px, 94vw); }
 .scene-dialog textarea { resize: vertical; }
 .scene-dialog pre { max-height: 150px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; margin: 7px 0; }
-.scene-ai { display: grid; gap: 8px; padding: 10px; background: #f1f5ec; border: 1px solid var(--line); border-radius: 10px; }
-.scene-ai-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.scene-ai-actions select { width: auto; min-width: 110px; }
-.scene-reference-option { display: flex; align-items: center; gap: 7px; font-size: 12.5px; }
-.scene-reference-option input { accent-color: var(--forest); }
-.scene-reference-preview { display: flex; gap: 6px; flex-wrap: wrap; }
-.scene-reference-preview img { width: 62px; height: 56px; object-fit: contain; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); }
-.scene-chatgpt-packet { display: grid; gap: 7px; border-top: 1px solid var(--line); padding-top: 8px; }
-.scene-chatgpt-packet h4 { margin: 0; font-size: 13px; }
-.scene-chatgpt-packet a { overflow-wrap: anywhere; }
 #sceneSuggestionBox { display: grid; gap: 6px; justify-items: start; }
 #sceneSuggestionBox label { width: 100%; }
-.ai-settings { margin-top: 14px; }
-.ai-settings .scene-ai-actions { margin: 8px 0; }
-.scene-ai-options { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
-.scene-ai-options .opt { flex: 1 1 140px; }
-.scene-result .opt { margin: 8px 0; }
-.ai-install-steps { margin: 8px 0 12px; padding-left: 22px; }
-.ai-install-steps li { margin: 6px 0; }
-.ai-settings summary, .scene-result summary { cursor: pointer; }
-.ai-handoff { display: grid; min-height: 100dvh; grid-template-columns: minmax(0, 1fr); place-items: center; padding: 18px; }
-.ai-handoff .modal-card { width: min(100%, 540px); }
-.ai-handoff h1 { font-size: 22px; margin: 0; }
-.ai-handoff .modal-actions { justify-content: flex-start; }
-.ai-handoff .ai-install-steps code { user-select: all; }
 .upd-ver { color: var(--muted); font: 650 12px var(--mono); }
 .upd-progress { display: grid; gap: 6px; }
 .upd-bar { overflow: hidden; height: 7px; border-radius: 10px; background: var(--quiet); }
@@ -393,6 +378,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   .nav-item { width: auto; min-height: 34px; padding: 4px 7px; gap: 5px; font-size: 11.5px; }
   .nav-item svg { width: 14px; height: 14px; }
   .rail-foot { display: none; }
+  .rail-report { margin-top: 0; }
+  .rail-report-btn { width: auto; padding: 4px 8px; }
+  .rail-report-btn small { display: none; }
 }
 @media (max-width: 690px) {
   .main { padding: 13px 12px 17px; }

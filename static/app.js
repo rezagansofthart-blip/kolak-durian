@@ -459,7 +459,7 @@ function cardHTML(j) {
   if (j.status === "done" && j.video_file && !j.project_id && ui.state?.merge_projects?.some((p) => p.missing_scenes?.length)) actions += `<button class="dl-btn" data-job-act="assign" data-id="${j.id}">Gunakan sebagai scene</button>`;
   if (j.manual_scene) actions += `<button class="dl-btn" data-job-act="unassign" data-id="${j.id}">Lepas dari proyek</button>`;
   else if (["failed", "cancelled", "done"].includes(j.status)) {
-    actions += `<button class="dl-btn" data-job-act="edit" data-id="${j.id}">Edit prompt</button>`;
+    actions += `<button class="dl-btn" data-job-act="edit" data-id="${j.id}">${MODES[j.mode]?.slots.length ? "Edit prompt & gambar" : "Edit prompt"}</button>`;
     actions += `<button class="icon-btn" title="Generate ulang (memakai kredit lagi)" data-job-act="retry" data-id="${j.id}">${ICONS.retry}</button>`;
   }
   actions += `<button class="icon-btn" title="Salin prompt" data-job-act="copy" data-id="${j.id}">${ICONS.copy}</button>`;
@@ -686,36 +686,115 @@ $("#results").addEventListener("click", async (e) => {
   } catch (err) { toast(err.message, "err"); }
 });
 
-/* ---------------- scene dan koneksi AI ---------------- */
+/* ---------------- edit prompt & gambar ---------------- */
+// Slot gambar dialog edit: { name } = gambar lama di uploads, { file, url } = gambar baru, null = kosong
+const sceneImg = { slots: [], pick: 0, changed: false };
+
+function sceneImageLabels(job) {
+  return MODES[job.mode]?.slots || [];
+}
+
+function freeSceneImagePreviews() {
+  sceneImg.slots.forEach((slot) => { if (slot?.url) URL.revokeObjectURL(slot.url); });
+}
+
+function renderSceneImages() {
+  const job = ui.editScene;
+  const labels = sceneImageLabels(job);
+  $("#sceneImages").classList.toggle("hidden", !labels.length);
+  if (!labels.length) return;
+  setT("#sceneImagesTitle", job.mode === "frames" ? "Frame gambar" : "Bahan / referensi");
+  setT("#sceneImageHint", job.mode === "frames"
+    ? "Klik gambar untuk mengganti. Frame awal wajib, frame akhir opsional."
+    : "Klik gambar untuk mengganti, ✕ untuk menghapus. Minimal 1 gambar.");
+  setT("#sceneImageCount", `${sceneImg.slots.filter(Boolean).length}/${labels.length}`);
+  $("#sceneImageSlots").style.gridTemplateColumns = `repeat(${labels.length},1fr)`;
+  $("#sceneImageSlots").innerHTML = labels.map((label, i) => {
+    const slot = sceneImg.slots[i];
+    if (slot) {
+      const src = slot.url || `/uploads/${encodeURIComponent(slot.name)}`;
+      const tag = slot.file ? `${label} · baru` : label;
+      return `<div class="slot" data-scene-slot="${i}"><button class="slot-pick" type="button" aria-label="Ganti ${label}"><img src="${src}" alt=""><span class="tag">${esc(tag)}</span></button><button type="button" class="rm" data-scene-rm="${i}" aria-label="Hapus ${label}">✕</button></div>`;
+    }
+    return `<div class="slot" data-scene-slot="${i}"><button class="slot-pick" type="button">
+      <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>
+      <span>${label}${job.mode === "frames" && i === 1 ? " (opsional)" : ""}</span></button></div>`;
+  }).join("");
+}
+
+$("#sceneImageSlots").addEventListener("click", (e) => {
+  const rm = e.target.closest("[data-scene-rm]");
+  if (rm) {
+    const i = Number(rm.dataset.sceneRm);
+    if (sceneImg.slots[i]?.url) URL.revokeObjectURL(sceneImg.slots[i].url);
+    sceneImg.slots[i] = null;
+    sceneImg.changed = true;
+    renderSceneImages();
+    $(`[data-scene-slot="${i}"] .slot-pick`)?.focus();
+    return;
+  }
+  const slot = e.target.closest("[data-scene-slot]");
+  if (!slot) return;
+  sceneImg.pick = Number(slot.dataset.sceneSlot);
+  $("#sceneImageInput").click();
+});
+$("#sceneImageInput").addEventListener("change", (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  if (!/image\/(png|jpe?g|webp)/.test(file.type)) { setT("#sceneEditError", "Pakai gambar PNG, JPG, atau WEBP."); return; }
+  if (file.size > 20 * 1048576) { setT("#sceneEditError", "Gambar lebih dari 20 MB. Pilih gambar yang lebih kecil."); return; }
+  const old = sceneImg.slots[sceneImg.pick];
+  if (old?.url) URL.revokeObjectURL(old.url);
+  sceneImg.slots[sceneImg.pick] = { file, url: URL.createObjectURL(file) };
+  sceneImg.changed = true;
+  setT("#sceneEditError", "");
+  renderSceneImages();
+});
+
 function openSceneEditor(job) {
   ui.editScene = job;
-  clearSceneChatGPTPacket();
-  $("#scenePrompt").value = job.prompt_draft || job.prompt || "";
-  $("#sceneInstruction").value = "";
-  $("#sceneSuggestion").value = "";
-  $("#sceneSuggestionBox").open = false;
-  setT("#sceneAIStatus", "");
-  const names = [...new Set([...(Array.isArray(job.images) ? job.images : []), job.storyboard_image])].filter(
+  freeSceneImagePreviews();
+  const labels = sceneImageLabels(job);
+  const names = (Array.isArray(job.images) ? job.images : []).filter(
     (name) => typeof name === "string" && name && !name.includes("/") && !name.includes("\\"));
-  $("#sceneIncludeReferences").checked = false;
-  $("#sceneReferenceOption").classList.toggle("hidden", names.length === 0);
-  setT("#sceneReferenceLabel", `Sertakan ${names.length} gambar referensi`);
-  $("#sceneReferencePreview").replaceChildren(...names.map((name, index) => {
-    const image = document.createElement("img");
-    image.src = `/uploads/${encodeURIComponent(name)}`;
-    image.alt = name === job.storyboard_image ? "Storyboard scene" : `Gambar referensi ${index + 1}`;
-    return image;
-  }));
-  $("#sceneReferencePreview").classList.add("hidden");
+  sceneImg.slots = labels.map((_, i) => (names[i] ? { name: names[i] } : null));
+  sceneImg.changed = false;
+  $("#scenePrompt").value = job.prompt_draft || job.prompt || "";
   $("#sceneEditDialog details").open = false;
   const history = [...new Set([job.original_prompt || job.prompt, ...(job.prompt_history || []), job.prompt])].filter(Boolean);
   setT("#sceneOriginal", history.join("\n\n────────\n\n"));
-  setT("#sceneEditInfo", [job.project_title, job.scene_id, job.model].filter(Boolean).join(" · "));
+  setT("#sceneEditInfo", [job.project_title, job.scene_id, job.model, MODES[job.mode]?.name].filter(Boolean).join(" · "));
   setT("#sceneFlowError", job.error || "");
   setT("#sceneEditError", "");
+  renderSceneImages();
   $("#sceneEditDialog").showModal();
-  renderSceneModel();
-  renderSceneBrowserDraft();
+}
+$("#sceneEditDialog").addEventListener("close", () => {
+  freeSceneImagePreviews();
+  sceneImg.slots = [];
+});
+
+// Kirim susunan gambar baru ke server (hanya kalau ada yang diubah)
+async function saveSceneImages(job) {
+  if (!sceneImg.changed) return;
+  const filled = sceneImg.slots.filter(Boolean);
+  if (job.mode === "frames" && !sceneImg.slots[0]) throw new Error("Isi frame awal dulu.");
+  if (job.mode === "ingredients" && !filled.length) throw new Error("Mode Referensi butuh minimal 1 gambar.");
+  const form = new FormData();
+  const order = [];
+  filled.forEach((slot) => {
+    if (slot.file) {
+      order.push({ file: form.getAll("files").length });
+      form.append("files", slot.file, slot.file.name);
+    } else order.push({ keep: slot.name });
+  });
+  form.append("order", JSON.stringify(order));
+  const r = await api(`/api/jobs/${job.id}/images`, { method: "PUT", body: form });
+  // setelah tersimpan, slot menunjuk ke file di server supaya simpan ulang tidak mengunggah dua kali
+  freeSceneImagePreviews();
+  sceneImg.slots = sceneImageLabels(job).map((_, i) => (r.images[i] ? { name: r.images[i] } : null));
+  sceneImg.changed = false;
 }
 
 function openSceneAssignment(job) {
@@ -754,264 +833,22 @@ async function saveScene(retry) {
   if (ui.savingScene || !form.reportValidity()) return;
   const job = ui.editScene;
   const prompt = $("#scenePrompt").value;
+  const imagesChanged = sceneImg.changed;
   ui.savingScene = true;
   setT("#sceneEditError", "");
   try {
+    await saveSceneImages(job);
     if (retry) await post(`/api/jobs/${job.id}/retry`, { prompt });
     else await put(`/api/jobs/${job.id}/prompt`, { prompt });
     if (ui.editScene === job) $("#sceneEditDialog").close();
-    toast(retry ? "Scene masuk antrean dengan prompt revisi." : "Draf prompt disimpan.", "ok");
+    const what = imagesChanged ? "prompt & gambar" : "prompt";
+    toast(retry ? `Scene masuk antrean dengan ${what} baru.` : `Draf ${what} disimpan.`, "ok");
     await refresh();
   } catch (error) { if (ui.editScene === job) setT("#sceneEditError", error.message); }
   finally { ui.savingScene = false; }
 }
 $("#sceneSaveDraft").onclick = () => saveScene(false);
 $("#sceneEditForm").onsubmit = (event) => { event.preventDefault(); saveScene(true); };
-
-function sceneRevisionInput() {
-  return { prompt: $("#scenePrompt").value, instruction: $("#sceneInstruction").value,
-    include_images: $("#sceneIncludeReferences").checked };
-}
-const AI_NAMES = { chatgpt: "ChatGPT", muse: "Muse", gemini: "Gemini" };
-const sceneBrowserDrafts = new Map();
-let sceneChatGPTRequest = null;
-
-function renderSceneModel() {
-  const provider = $("#sceneProvider").value;
-  const chatGPT = provider === "chatgpt";
-  setT("#sceneLoginAI", `Masuk ke ${AI_NAMES[provider]}`);
-  setT("#sceneSuggest", chatGPT ? "Siapkan paket revisi" : "Siapkan draf di Chrome");
-  $("#sceneSetupAI").classList.toggle("hidden", chatGPT);
-  if (chatGPT) {
-    setT("#sceneModelHelp", "Masuk langsung di chatgpt.com dan pilih model dari akunmu.");
-    return;
-  }
-  setT("#sceneModelHelp", provider === "muse" ? "Muse memakai model bawaan." :
-    "Pilih model yang tersedia di situs AI sesuai akun yang sedang masuk.");
-}
-
-function sceneBrowserKey(job, provider) {
-  return `${job.id}:${provider}`;
-}
-
-function renderSceneBrowserDraft() {
-  const provider = $("#sceneProvider").value;
-  const chatGPT = provider === "chatgpt";
-  const packetReady = chatGPT && sceneChatGPTRequest?.state === "ready";
-  $("#sceneChatGPTPacket").classList.toggle("hidden", !packetReady);
-  $("#sceneLoginAI").classList.toggle("hidden", packetReady);
-  if (chatGPT) {
-    const requesting = sceneChatGPTRequest?.state === "requesting";
-    $("#sceneSuggest").disabled = requesting;
-    $("#sceneShowAI").classList.add("hidden");
-    setT("#sceneAIStatus", requesting ? "Menyiapkan paket revisi…" : packetReady ? "Paket revisi siap." : "");
-    return;
-  }
-  const name = AI_NAMES[provider];
-  const draft = sceneBrowserDrafts.get(sceneBrowserKey(ui.editScene, provider));
-  const state = draft?.state;
-  const images = draft?.images;
-  const labels = {
-    requesting: `Menyiapkan draf di ${name}…`,
-    pending: `Menyiapkan draf di ${name}${images ? ` dengan ${images} gambar` : ""} di latar belakang…`,
-    ready: `Draf siap di ${name}. Buka Chrome untuk memeriksa isi dan mengirimnya.`,
-    composer: `Buka Chrome untuk masuk atau menyelesaikan verifikasi di ${name}, lalu siapkan ulang draf.`,
-    existing: `Sudah ada isi di tab ${name}. Buka Chrome untuk memeriksanya.`,
-    image: "Prompt sudah terisi. Buka Chrome untuk memeriksa lampiran.",
-    prompt: "Isi prompt perlu diperiksa di Chrome.",
-    setup: `Buka Chrome dan pasang ekstensi di profil ${name}, lalu siapkan ulang draf.`,
-    error: "Draf belum bisa dikonfirmasi. Periksa Chrome atau siapkan ulang.",
-    expired: "Draf sudah kedaluwarsa. Siapkan draf baru.",
-  };
-  $("#sceneSuggest").disabled = state === "requesting" || state === "pending";
-  $("#sceneShowAI").classList.toggle("hidden", !draft?.ticket || state === "expired");
-  setT("#sceneAIStatus", labels[state] || "");
-}
-
-function clearSceneChatGPTPacket() {
-  sceneChatGPTRequest = null;
-  $("#sceneChatGPTPrompt").value = "";
-  $("#sceneChatGPTFiles").replaceChildren();
-  $("#sceneChatGPTFiles").classList.add("hidden");
-  $("#sceneChatGPTPacket").classList.add("hidden");
-}
-
-function invalidateSceneChatGPTPacket() {
-  if (!sceneChatGPTRequest) return;
-  clearSceneChatGPTPacket();
-  renderSceneBrowserDraft();
-}
-
-async function prepareSceneChatGPTPacket(job) {
-  clearSceneChatGPTPacket();
-  const request = { state: "requesting" };
-  sceneChatGPTRequest = request;
-  setT("#sceneEditError", "");
-  renderSceneBrowserDraft();
-  try {
-    const packet = await post(`/api/jobs/${job.id}/manual-revision`, sceneRevisionInput());
-    if (sceneChatGPTRequest !== request) return;
-    $("#sceneChatGPTPrompt").value = packet.prompt;
-    $("#sceneChatGPTFiles").replaceChildren(...packet.images.map(({ name, base64 }) => {
-      const link = document.createElement("a");
-      link.className = "ghost-btn";
-      link.textContent = `Unduh ${name}`;
-      link.href = `data:image/jpeg;base64,${base64}`;
-      link.download = name;
-      return link;
-    }));
-    $("#sceneChatGPTFiles").classList.toggle("hidden", packet.images.length === 0);
-    request.state = "ready";
-  } catch (error) {
-    if (sceneChatGPTRequest !== request) return;
-    clearSceneChatGPTPacket();
-    setT("#sceneEditError", error.message);
-  }
-  renderSceneBrowserDraft();
-}
-
-async function pollSceneBrowserDraft(key, draft) {
-  const deadline = Date.now() + 65000;
-  while (sceneBrowserDrafts.get(key) === draft && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    if (sceneBrowserDrafts.get(key) !== draft) return;
-    try {
-      const result = await api(`/api/browser-ai/status/${encodeURIComponent(draft.ticket)}`);
-      draft.state = result.state;
-      draft.images = result.images;
-    } catch {
-      draft.state = "error";
-    }
-    if (ui.editScene && $("#sceneEditDialog").open) renderSceneBrowserDraft();
-    if (draft.state !== "pending") return;
-  }
-  if (sceneBrowserDrafts.get(key) === draft) {
-    draft.state = "error";
-    if (ui.editScene && $("#sceneEditDialog").open) renderSceneBrowserDraft();
-  }
-}
-
-async function openBrowserAIAccount(button, provider, note) {
-  if (button.disabled) return;
-  button.disabled = true;
-  setT(note, "");
-  try {
-    await post("/api/browser-ai/login", { provider });
-    toast(`Chrome dibuka untuk masuk ke ${AI_NAMES[provider]}.`, "ok");
-  } catch (error) {
-    setT(note, error.message);
-  } finally {
-    button.disabled = false;
-  }
-}
-
-$("#sceneProvider").onchange = () => {
-  clearSceneChatGPTPacket();
-  renderSceneModel();
-  renderSceneBrowserDraft();
-  setT("#sceneEditError", "");
-};
-$("#sceneLoginAI").onclick = (event) => {
-  openBrowserAIAccount(event.currentTarget, $("#sceneProvider").value, "#sceneEditError");
-};
-$$("[data-browser-ai-login]").forEach((button) => button.onclick = () => {
-  openBrowserAIAccount(button, button.dataset.browserAiLogin, "#aiSettingsError");
-});
-$("#sceneIncludeReferences").onchange = () => {
-  $("#sceneReferencePreview").classList.toggle("hidden", !$("#sceneIncludeReferences").checked);
-  invalidateSceneChatGPTPacket();
-};
-$("#scenePrompt").addEventListener("input", invalidateSceneChatGPTPacket);
-$("#sceneInstruction").addEventListener("input", invalidateSceneChatGPTPacket);
-$("#sceneEditDialog").addEventListener("close", clearSceneChatGPTPacket);
-$("#sceneChatGPTCopy").onclick = async () => {
-  const field = $("#sceneChatGPTPrompt");
-  if (!field.value) return;
-  setT("#sceneEditError", "");
-  try {
-    await navigator.clipboard.writeText(field.value);
-    toast("Prompt ChatGPT disalin.", "ok");
-  } catch {
-    field.focus();
-    field.select();
-    setT("#sceneEditError", "Prompt sudah dipilih. Tekan Ctrl+C untuk menyalinnya.");
-  }
-};
-$("#sceneChatGPTOpen").onclick = (event) => {
-  openBrowserAIAccount(event.currentTarget, "chatgpt", "#sceneEditError");
-};
-$("#sceneSetupAI").onclick = () => {
-  setT("#sceneSetupError", "");
-  $("#sceneSetupDialog").showModal();
-};
-$("#sceneSetupClose").onclick = () => $("#sceneSetupDialog").close();
-$$("[data-browser-ai-folder]").forEach((button) => button.onclick = async () => {
-  const note = button.closest("dialog") ? "#sceneSetupError" : "#aiSettingsError";
-  setT(note, "");
-  try { await post("/api/browser-ai/extension-folder"); }
-  catch (error) { setT(note, error.message); }
-});
-$("#sceneSuggest").onclick = async (event) => {
-  if (event.currentTarget.disabled || !$("#scenePrompt").reportValidity()) return;
-  const job = ui.editScene;
-  const provider = $("#sceneProvider").value;
-  if (provider === "chatgpt") return prepareSceneChatGPTPacket(job);
-  const key = sceneBrowserKey(job, provider);
-  const draft = { state: "requesting" };
-  sceneBrowserDrafts.set(key, draft);
-  setT("#sceneEditError", "");
-  renderSceneBrowserDraft();
-  try {
-    const result = await post(`/api/jobs/${job.id}/browser-draft`, { ...sceneRevisionInput(), provider });
-    draft.state = "pending";
-    draft.ticket = result.ticket;
-    draft.images = result.images;
-    if ($("#sceneEditDialog").open) renderSceneBrowserDraft();
-    await pollSceneBrowserDraft(key, draft);
-  } catch (error) {
-    sceneBrowserDrafts.delete(key);
-    if ($("#sceneEditDialog").open) renderSceneBrowserDraft();
-    if (ui.editScene === job && $("#sceneEditDialog").open && $("#sceneProvider").value === provider) {
-      setT("#sceneEditError", error.message);
-    }
-  }
-};
-$("#sceneShowAI").onclick = async (event) => {
-  const button = event.currentTarget;
-  const draft = sceneBrowserDrafts.get(sceneBrowserKey(ui.editScene, $("#sceneProvider").value));
-  if (button.disabled || !draft?.ticket) return;
-  button.disabled = true;
-  setT("#sceneEditError", "");
-  try {
-    await post(`/api/browser-ai/show/${encodeURIComponent(draft.ticket)}`);
-  } catch (error) {
-    setT("#sceneEditError", error.message);
-  } finally {
-    button.disabled = false;
-  }
-};
-$("#sceneReadClipboard").onclick = async () => {
-  setT("#sceneEditError", "");
-  try {
-    const value = (await navigator.clipboard.readText()).trim();
-    if (!value) throw new Error("Clipboard masih kosong. Salin prompt revisi dari Chrome dahulu.");
-    if (new TextEncoder().encode(value).length > 204800) throw new Error("Isi clipboard terlalu panjang untuk satu prompt scene.");
-    $("#sceneSuggestion").value = value;
-    $("#sceneSuggestion").focus();
-  } catch (error) {
-    setT("#sceneEditError", error.name === "NotAllowedError" ? "Chrome memblokir akses clipboard. Tempel hasil revisi ke kolom saran." : error.message);
-  }
-};
-$("#sceneApply").onclick = () => {
-  if (!$("#sceneSuggestion").value.trim()) {
-    setT("#sceneEditError", "Masukkan prompt revisi dahulu.");
-    return;
-  }
-  $("#scenePrompt").value = $("#sceneSuggestion").value;
-  invalidateSceneChatGPTPacket();
-  setT("#sceneEditError", "");
-  $("#scenePrompt").focus();
-};
 
 /* ---------------- accounts ---------------- */
 function accStatus(p, cost) {
@@ -1151,9 +988,18 @@ document.addEventListener("click", async (e) => {
     }
     if (a === "check-all") { await post("/api/profiles/check-all"); toast("Mengecek kredit semua akun…"); }
     if (a === "send-log") {
-      toast("Mengirim log…");
-      const r = await post("/api/send-log");
-      toast(r && r.ok ? "Log terkirim ke admin." : `Log gagal dikirim: ${(r && r.error) || "coba lagi"}`, r && r.ok ? "ok" : "err");
+      if (b.disabled) return;
+      if (!(await confirmBox("Kirim log ke admin?", "Log aktivitas dan screenshot error terakhir dikirim supaya masalahnya bisa diperbaiki. Tanpa password; email akun disamarkan.", "Kirim log"))) return;
+      b.disabled = true;
+      const label = b.querySelector("b");
+      if (label) label.textContent = "Mengirim…";
+      try {
+        const r = await post("/api/send-log");
+        toast(r && r.ok ? "Log terkirim. Kabari admin bahwa log sudah dikirim." : `Log gagal dikirim: ${(r && r.error) || "coba lagi"}`, r && r.ok ? "ok" : "err");
+      } finally {
+        b.disabled = false;
+        if (label) label.textContent = "Kirim log";
+      }
       return;
     }
     if (a === "reset-depleted") { await post("/api/profiles/reset-depleted"); toast("Status 'habis' direset.", "ok"); }

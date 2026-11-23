@@ -27,7 +27,10 @@
     <button type="button" class="nav-item" data-page="tutorial"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h4"/></svg><span>Tutorial</span></button>
     <button type="button" class="nav-item" data-page="settings"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg><span>Pengaturan</span></button>
   </nav>
+  <div class="rail-report">
+    <button type="button" class="rail-report-btn" data-action="send-log" id="sendLogBtn" title="Kirim log &amp; screenshot error terakhir ke admin"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 18v-6m-2.5 2.5L12 12l2.5 2.5"/></svg><span><b>Kirim log</b><small>Ada masalah? Lapor admin</small></span></button>
   <div class="rail-foot"><span class="live-dot" id="liveDot"></span><span id="localStatus">Menghubungkan…</span><span class="mono" id="appVer"></span></div>
+  </div>
 </header>
 
 <main class="main" id="workspace">
@@ -359,8 +362,7 @@
         <label class="set-row"><div><b>Biarkan Chrome terbuka saat gagal</b><span>Hanya berlaku kalau mode tersembunyi dimatikan.</span></div><span class="switch"><input type="checkbox" name="keep_open_on_error"><i></i></span></label>
         <label class="set-row"><div><b>Deteksi login otomatis</b><span>Jendela Chrome ditutup setelah sesi Flow terverifikasi.</span></div><span class="switch"><input type="checkbox" name="auto_detect_login"><i></i></span></label>
         <label class="set-row"><div><b>Mode demo</b><span>Simulasi tanpa membuka Chrome.</span></div><span class="switch"><input type="checkbox" name="demo_mode"><i></i></span></label>
-        <label class="set-row"><div><b>Kirim log error ke admin</b><span>Saat ada yang gagal, log &amp; screenshot terakhir dikirim otomatis (maks. 10 menit sekali) supaya bisa diperbaiki. Tanpa password; email akun disamarkan.</span></div><span class="switch"><input type="checkbox" name="send_error_logs"><i></i></span></label>
-        <div class="set-row"><div><b>Kirim log sekarang</b><span>Pakai ini kalau ada masalah lalu kabari admin.</span></div><button type="button" class="ghost-btn" data-action="send-log">Kirim log</button></div>
+        <label class="set-row"><div><b>Kirim log error ke admin</b><span>Saat ada yang gagal, log &amp; screenshot terakhir dikirim otomatis (maks. 10 menit sekali) supaya bisa diperbaiki. Tanpa password; email akun disamarkan. Untuk kirim manual, pakai tombol <b>Kirim log</b> di menu samping.</span></div><span class="switch"><input type="checkbox" name="send_error_logs"><i></i></span></label>
       </div>
       <div class="set-card">
         <h3>Flow</h3>
@@ -379,25 +381,6 @@
       </div>
       <div class="set-actions"><button class="primary-btn" type="submit">Simpan pengaturan</button></div>
     </form>
-    <section class="set-card ai-settings" aria-labelledby="aiSettingsTitle">
-      <h3 id="aiSettingsTitle">Asisten AI di Chrome</h3>
-      <p class="muted">Kolak Durian menyiapkan profil Chrome khusus untuk tiap layanan. Masuk dengan akunmu di situs resmi.</p>
-      <div class="scene-ai-actions" aria-label="Akun asisten AI">
-        <button type="button" class="ghost-btn" data-browser-ai-login="chatgpt">Masuk ke ChatGPT</button>
-        <button type="button" class="ghost-btn" data-browser-ai-login="muse">Masuk ke Muse</button>
-        <button type="button" class="ghost-btn" data-browser-ai-login="gemini">Masuk ke Gemini</button>
-      </div>
-      <details id="aiChromeSetup">
-        <summary>Pasang ekstensi untuk Muse dan Gemini</summary>
-        <ol class="ai-install-steps">
-          <li>Klik tombol masuk ke Muse atau Gemini, lalu buka <code>chrome://extensions</code> di jendela Chrome itu.</li>
-          <li>Aktifkan <b>Mode developer</b>, lalu klik <b>Muat yang belum dibongkar</b> (<b>Load unpacked</b>).</li>
-          <li>Pilih folder ekstensi dari tombol di bawah. Lakukan sekali pada setiap profil Muse atau Gemini yang kamu pakai.</li>
-        </ol>
-        <button type="button" class="ghost-btn" data-browser-ai-folder>Buka folder ekstensi</button>
-      </details>
-      <p class="form-error" id="aiSettingsError" role="alert"></p>
-    </section>
   </section>
   <footer class="app-footer">Dibuat dengan <span role="img" aria-label="hati">❤️</span> by <strong>Kacamata Kuda</strong></footer>
 </main>
@@ -427,58 +410,20 @@
 
 <dialog class="merge-dialog scene-dialog" id="sceneEditDialog" aria-labelledby="sceneEditTitle">
   <form class="modal-card" id="sceneEditForm">
-    <h3 id="sceneEditTitle">Edit prompt</h3>
+    <h3 id="sceneEditTitle">Edit prompt &amp; gambar</h3>
     <p class="muted" id="sceneEditInfo"></p>
     <p class="form-error" id="sceneFlowError"></p>
     <details><summary>Prompt asli dan riwayat</summary><pre id="sceneOriginal"></pre></details>
     <label class="opt"><span class="opt-label">Prompt yang akan dipakai</span><textarea class="input" id="scenePrompt" rows="6" maxlength="204800" required></textarea></label>
-    <div class="scene-ai">
-      <label class="opt"><span class="opt-label">Instruksi revisi</span><textarea class="input" id="sceneInstruction" rows="2" maxlength="4000" placeholder="Pertahankan dialog dan karakter. Ubah bagian visual yang ditolak Flow."></textarea></label>
-      <label class="scene-reference-option hidden" id="sceneReferenceOption"><input type="checkbox" id="sceneIncludeReferences"><span id="sceneReferenceLabel">Sertakan gambar referensi</span></label>
-      <div class="scene-reference-preview hidden" id="sceneReferencePreview" aria-label="Pratinjau gambar referensi"></div>
-      <div class="scene-ai-options">
-        <label class="opt"><span class="opt-label">Pilih AI</span><select class="input" id="sceneProvider"><option value="chatgpt">ChatGPT</option><option value="muse">Muse</option><option value="gemini">Gemini</option></select></label>
-        <button type="button" class="ghost-btn" id="sceneLoginAI">Masuk ke ChatGPT</button>
-      </div>
-      <p class="muted" id="sceneModelHelp"></p>
-      <div class="scene-ai-actions">
-        <button type="button" class="primary-btn" id="sceneSuggest">Siapkan paket revisi</button>
-        <button type="button" class="ghost-btn hidden" id="sceneShowAI" aria-describedby="sceneAIStatus">Lihat di Chrome</button>
-        <button type="button" class="ghost-btn hidden" id="sceneSetupAI">Cara pasang ekstensi</button>
-      </div>
-      <p class="muted" id="sceneAIStatus" aria-live="polite"></p>
-      <section class="scene-chatgpt-packet hidden" id="sceneChatGPTPacket" aria-labelledby="sceneChatGPTPacketTitle">
-        <h4 id="sceneChatGPTPacketTitle">Paket revisi untuk ChatGPT</h4>
-        <p class="muted">Tempel prompt di ChatGPT. Jika ada gambar referensi, unduh dari paket ini lalu unggah di chat.</p>
-        <label class="opt"><span class="opt-label">Prompt lengkap</span><textarea class="input" id="sceneChatGPTPrompt" rows="4" readonly></textarea></label>
-        <div class="scene-ai-actions">
-          <button type="button" class="ghost-btn" id="sceneChatGPTCopy">Salin prompt</button>
-          <button type="button" class="ghost-btn" id="sceneChatGPTOpen">Buka ChatGPT</button>
-        </div>
-        <div class="scene-ai-actions hidden" id="sceneChatGPTFiles" role="group" aria-label="Unduh gambar referensi"></div>
-      </section>
-      <details class="scene-result" id="sceneSuggestionBox">
-        <summary>Masukkan hasil revisi</summary>
-        <label class="opt"><span class="opt-label">Saran revisi</span><textarea class="input" id="sceneSuggestion" rows="5" maxlength="204800" placeholder="Salin bagian prompt revisi di chat AI, lalu ambil di sini."></textarea></label>
-        <div class="scene-ai-actions"><button type="button" class="ghost-btn" id="sceneReadClipboard">Ambil dari clipboard</button><button type="button" class="ghost-btn" id="sceneApply">Pakai saran</button></div>
-      </details>
-    </div>
+    <section class="scene-images hidden" id="sceneImages" aria-labelledby="sceneImagesTitle">
+      <div class="label-row"><span id="sceneImagesTitle">Gambar</span><span class="muted mono" id="sceneImageCount">0/3</span></div>
+      <p class="attach-hint" id="sceneImageHint"></p>
+      <div class="slots" id="sceneImageSlots"></div>
+      <input type="file" id="sceneImageInput" accept="image/png,image/jpeg,image/webp" hidden>
+    </section>
     <p class="form-error" id="sceneEditError" role="alert"></p>
     <div class="modal-actions"><button type="button" class="ghost-btn" id="sceneEditClose">Tutup</button><button type="button" class="ghost-btn" id="sceneSaveDraft">Simpan draf</button><button type="submit" class="primary-btn">Simpan &amp; coba ulang</button></div>
   </form>
-</dialog>
-
-<dialog class="merge-dialog" id="sceneSetupDialog" aria-labelledby="sceneSetupTitle">
-  <div class="modal-card">
-    <h3 id="sceneSetupTitle">Pasang ekstensi untuk Muse dan Gemini</h3>
-    <ol class="ai-install-steps">
-      <li>Klik tombol masuk ke Muse atau Gemini, lalu buka <code>chrome://extensions</code> di jendela Chrome itu.</li>
-      <li>Aktifkan <b>Mode developer</b> dan klik <b>Muat yang belum dibongkar</b> (<b>Load unpacked</b>).</li>
-      <li>Pilih folder ekstensi yang dibuka lewat tombol di bawah.</li>
-    </ol>
-    <p class="form-error" id="sceneSetupError" role="alert"></p>
-    <div class="modal-actions"><button type="button" class="ghost-btn" id="sceneSetupClose">Tutup</button><button type="button" class="primary-btn" data-browser-ai-folder>Buka folder ekstensi</button></div>
-  </div>
 </dialog>
 
 <dialog class="merge-dialog" id="assignSceneDialog" aria-labelledby="assignSceneTitle">
