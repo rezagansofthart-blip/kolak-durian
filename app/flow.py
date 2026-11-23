@@ -133,6 +133,11 @@ DEFAULT_UI = {
     "agent_chip_on": ("button.switch[aria-pressed='true'][aria-label='Agen Flow'], "
                       "button.switch[aria-pressed='true'][aria-label='Flow Agent'], "
                       "button.agent-mode-chip[aria-pressed='true'], button.agent-mode-chip-checked"),
+    # Tampilan Flow baru: agen bisa dipindah ke panel samping kanan ("Untitled session" / "Apa yang ingin Anda buat?").
+    # Di sana tidak ada sakelar Agen maupun chip setelan → panel ditutup dulu (ikon right_panel_close), composer
+    # kembali ke bawah dengan sakelar Agen menyala, lalu sakelar itu dimatikan seperti biasa. (Dicek di Flow asli.)
+    "agent_side_panel_close": ("button:has-text('right_panel_close'), "
+                               "button[aria-label='Tutup panel samping'], button[aria-label='Close side panel']"),
     "model_button": "button[aria-label='Pilih rangkaian model'], button[aria-label='Select model family']",
     "duration": "input[type='range'][aria-label='Durasi'], input[type='range'][aria-label='Duration'], input[type='range'][aria-label='Length']",
     "submit": ("button.generate-icon-button, button[aria-label='Mulai pembuatan'], "
@@ -635,6 +640,12 @@ class FlowRunner:
     def ensure_classic_mode(self):
         """Gunakan composer standar dengan mematikan sakelar Agen yang aktif."""
         self.dismiss_popups(rounds=2)
+        side_panel = self._visible_css(self.ui["agent_side_panel_close"])
+        if side_panel.is_visible():
+            self.check()
+            side_panel.click(timeout=5000)
+            self.log("Panel samping Agen Flow ditutup.")
+            self.visible(self.ui["agent_chip_on"], timeout=4000)   # tunggu composer kembali ke bawah
         active_agent = self._visible_css(self.ui["agent_chip_on"])
         if active_agent.is_visible():
             self.check()
