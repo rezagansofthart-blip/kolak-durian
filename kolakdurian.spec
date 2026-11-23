@@ -2,7 +2,7 @@
 # Jalankan:  pyinstaller kolakdurian.spec --noconfirm
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
-datas = [("static", "static"), ("chrome-extension", "chrome-extension"), ("config.json", ".")]
+datas = [("static", "static"), ("config.json", ".")]
 binaries = []
 hiddenimports = collect_submodules("app") + collect_submodules("uvicorn") + ["multipart", "python_multipart"]
 

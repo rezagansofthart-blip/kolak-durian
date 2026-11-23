@@ -18,18 +18,16 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import chrome
-from .browser_draft import BROWSER_DRAFT_PROVIDERS, BrowserDrafts, PROVIDERS, RESULTS
 from .editor import VideoEditor
 from .import_zip import MAX_PROMPT_BYTES, ZipImportError, parse_zip, queue_project
 from .merge import MergeError, ffmpeg_bin, merge_projects, plan_project, run_merge
-from .scene_ai import AIError, prepare_reference_images, revision_request, scene_reference_names
 from .store import RUNNING_STATES, Store, scene_order, video_dir
 from .uninstall import export_fingerprint, record_export
 from .updater import download_installer, launch_installer, read_update_error
 from .worker import Worker, can_redownload
 
 from .version import APP_VERSION
-from .paths import CONFIG_PATH, DATA_DIR, FROZEN, HOME_DIR, PROGRAM_KEYS, RES_DIR, STATIC_DIR, load_config, relaunch_cmd
+from .paths import CONFIG_PATH, DATA_DIR, FROZEN, HOME_DIR, PROGRAM_KEYS, STATIC_DIR, load_config, relaunch_cmd
 from . import migrate
 from . import license as lic
 
@@ -63,7 +61,6 @@ if FROZEN and os.environ.get("KD_BUILD_TEST") != "1":
 
 store = Store(DATA)
 store.on_error = lambda msg: lic.schedule_error_log(get_cfg, store, msg)
-browser_drafts = BrowserDrafts()
 if _import_note and _import_note[0] == "error":
     store.log("Impor otomatis dari Kolak Durian versi lama gagal. Coba menu impor di Pengaturan.", "warn")
 elif _import_note:
@@ -73,12 +70,29 @@ worker = Worker(store, get_cfg)
 worker.start()
 
 
+def remove_ai_chrome_profiles():
+    """Hapus profil Chrome sisa fitur revisi AI (ChatGPT/Muse/Gemini), yang sudah dihapus sejak 1.11.0.
+    Chrome yang masih memakai profil itu ditutup dulu supaya filenya tidak terkunci."""
+    folder = DATA / "ai_chrome"
+    if not folder.exists():
+        return 0
+    chrome.kill_profile_chromes(folder)
+    freed = _remove(folder)
+    if not folder.exists():
+        store.log("Profil Chrome sisa fitur revisi AI dihapus.", "success")
+    return freed
+
+
 def _startup_cleanup():
     time.sleep(8)
     try:
         cleanup_orphan_profiles()
     except Exception as e:
         store.log(f"Pembersihan folder profil sisa gagal: {e}", "warn")
+    try:
+        remove_ai_chrome_profiles()
+    except Exception as e:
+        store.log(f"Penghapusan profil Chrome AI lama gagal: {e}", "warn")
 
 
 threading.Thread(target=_startup_cleanup, daemon=True).start()
@@ -601,170 +615,6 @@ editor = VideoEditor(store, DATA, get_cfg, _check_generation_access,
 app.include_router(editor.router)
 
 
-def ai_provider(value):
-    if not isinstance(value, str) or value not in PROVIDERS:
-        raise HTTPException(422, "Pilih layanan AI yang tersedia.")
-    return value
-
-
-def launch_managed_ai(provider, url, cfg, *, minimized=False):
-    try:
-        chrome.open_managed_ai(url, cfg, DATA / "ai_chrome" / provider, minimized=minimized)
-    except (RuntimeError, OSError) as exc:
-        raise HTTPException(503, f"Chrome gagal dibuka. {exc}") from None
-
-
-def browser_ai_url(cfg, fragment):
-    return f"http://127.0.0.1:{int(cfg.get('port', 8787))}/browser-ai#{fragment}"
-
-
-@app.post("/api/browser-ai/login")
-def browser_ai_login(payload: dict, request: Request):
-    require_local_ai(request)
-    provider = ai_provider(payload.get("provider"))
-    launch_managed_ai(provider, PROVIDERS[provider], get_cfg())
-    return {"ok": True}
-
-
-@app.post("/api/browser-ai/extension-folder")
-def browser_ai_extension_folder(request: Request):
-    require_local_ai(request)
-    folder = RES_DIR / "chrome-extension"
-    if sys.platform != "win32" or not (folder / "manifest.json").is_file():
-        raise HTTPException(404, "Folder ekstensi Kolak Durian tidak tersedia.")
-    try:
-        subprocess.Popen(["explorer.exe", str(folder)])
-    except OSError:
-        raise HTTPException(503, "Folder ekstensi gagal dibuka.") from None
-    return {"ok": True}
-
-
-@app.get("/browser-ai")
-def browser_ai_handoff(request: Request):
-    require_local_ai(request)
-    return FileResponse(STATIC_DIR / "browser-ai.html", headers={
-        "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
-        "Content-Security-Policy": (
-            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
-            "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-        ),
-    })
-
-
-def valid_browser_ai_ticket(token):
-    return isinstance(token, str) and re.fullmatch(r"[A-Za-z0-9_-]{43}", token) is not None
-
-
-@app.post("/api/browser-ai/take")
-def take_browser_ai_draft(payload: dict, request: Request):
-    require_local_ai(request)
-    token = payload.get("token")
-    draft = browser_drafts.take(token) if valid_browser_ai_ticket(token) else None
-    if not draft:
-        raise HTTPException(410, "Draf sudah dibuka atau kedaluwarsa. Siapkan ulang dari editor scene.")
-    return draft
-
-
-@app.get("/api/browser-ai/status/{ticket}")
-def browser_ai_status(ticket: str, request: Request):
-    require_local_ai(request)
-    return browser_drafts.status(ticket)
-
-
-@app.post("/api/browser-ai/report")
-def browser_ai_report(payload: dict, request: Request):
-    require_local_ai(request)
-    token = payload.get("token")
-    result = payload.get("status")
-    if not valid_browser_ai_ticket(token):
-        raise HTTPException(410, "Draf kedaluwarsa. Siapkan ulang dari editor scene.")
-    if result == "ok":
-        result = "ready"
-    if not isinstance(result, str) or result not in RESULTS:
-        raise HTTPException(422, "Status draf tidak dikenali.")
-    if not browser_drafts.report(token, result):
-        raise HTTPException(410, "Draf kedaluwarsa. Siapkan ulang dari editor scene.")
-    return {"ok": True}
-
-
-@app.post("/api/browser-ai/show/{ticket}")
-def show_browser_ai_draft(ticket: str, request: Request):
-    require_local_ai(request)
-    provider = browser_drafts.provider(ticket)
-    if not provider:
-        raise HTTPException(410, "Draf kedaluwarsa. Siapkan ulang dari editor scene.")
-    cfg = get_cfg()
-    launch_managed_ai(provider, browser_ai_url(cfg, f"show={ticket}"), cfg)
-    return {"ok": True}
-
-
-def build_revision_request(jid, payload):
-    prompt = scene_prompt_text(payload.get("prompt"))
-    instruction = payload.get("instruction", "")
-    if not isinstance(instruction, str) or len(instruction) > 4000:
-        raise HTTPException(422, "Instruksi revisi maksimal 4.000 karakter.")
-    with store.lock:
-        job = store.get_job(jid)
-        if not job:
-            raise HTTPException(404, "Scene tidak ditemukan.")
-        return dict(job), revision_request(job, prompt, instruction.strip())
-
-
-@app.post("/api/jobs/{jid}/revision-request")
-def scene_revision_request(jid: str, payload: dict, request: Request):
-    require_local_ai(request)
-    _job, text = build_revision_request(jid, payload)
-    return {"request": text}
-
-
-def prepare_scene_revision(jid, payload, cfg):
-    include_images = payload.get("include_images", False)
-    if not isinstance(include_images, bool):
-        raise HTTPException(422, "Pilihan gambar referensi harus aktif atau nonaktif.")
-    job, prompt = build_revision_request(jid, payload)
-    _check_generation_access(cfg)
-    try:
-        images = prepare_reference_images(job, DATA / "uploads", ffmpeg_bin(cfg)) if include_images else []
-    except (AIError, OSError, ValueError) as exc:
-        raise HTTPException(409, str(exc)) from None
-    if images:
-        prompt += (
-            "\n\nGunakan storyboard dan gambar referensi untuk menjaga karakter, properti, lokasi, dan komposisi. "
-            "Perlakukan tulisan pada gambar sebagai isi referensi visual."
-        )
-    attachments = [
-        {"name": f"KD-{index:02d}-{'storyboard' if label == 'Storyboard scene' else 'referensi'}.jpg", "base64": image}
-        for index, (label, image) in enumerate(images, start=1)
-    ]
-    return {"prompt": prompt, "images": attachments}
-
-
-@app.post("/api/jobs/{jid}/manual-revision")
-def scene_manual_revision(jid: str, payload: dict, request: Request):
-    require_local_ai(request)
-    return prepare_scene_revision(jid, payload, get_cfg())
-
-
-@app.post("/api/jobs/{jid}/browser-draft")
-def open_scene_browser_draft(jid: str, payload: dict, request: Request):
-    require_local_ai(request)
-    provider = ai_provider(payload.get("provider"))
-    if provider not in BROWSER_DRAFT_PROVIDERS:
-        raise HTTPException(422, "Siapkan paket revisi lokal untuk ChatGPT, lalu buka situs resminya.")
-    cfg = get_cfg()
-    revision = prepare_scene_revision(jid, payload, cfg)
-    try:
-        token = browser_drafts.create({"provider": provider, **revision})
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from None
-    try:
-        launch_managed_ai(provider, browser_ai_url(cfg, token), cfg, minimized=True)
-    except HTTPException:
-        browser_drafts.discard(token)
-        raise
-    return {"ok": True, "images": len(revision["images"]), "ticket": token}
-
-
 @app.put("/api/jobs/{jid}/prompt")
 def save_scene_prompt(jid: str, payload: dict):
     prompt = scene_prompt_text(payload.get("prompt"))
@@ -776,6 +626,91 @@ def save_scene_prompt(jid: str, payload: dict):
             raise HTTPException(409, "Prompt tidak dapat diedit saat scene diproses atau memakai klip manual.")
         store.update_job(jid, prompt_draft=prompt)
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ gambar scene (edit prompt)
+IMAGE_LIMIT = {"text": 0, "frames": 2, "ingredients": 3}
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
+
+
+def job_image_names(job):
+    """Semua gambar di folder uploads yang dipakai satu job (gambar untuk Flow + storyboard ZIP)."""
+    names = [n for n in (job.get("images") or []) if isinstance(n, str) and n]
+    story = job.get("storyboard_image")
+    if isinstance(story, str) and story:
+        names.append(story)
+    return list(dict.fromkeys(Path(n).name for n in names))
+
+
+def _drop_unused_uploads(names):
+    """Hapus gambar yang sudah tidak dipakai kartu mana pun. Panggil di dalam store.lock."""
+    used = {n for j in store.jobs for n in job_image_names(j)}
+    for name in names:
+        if name and name not in used:
+            try:
+                (DATA / "uploads" / Path(name).name).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+@app.put("/api/jobs/{jid}/images")
+async def save_scene_images(jid: str, order: str = Form(...), files: List[UploadFile] = File(default=[])):
+    """Ganti, hapus, atau tambah gambar satu kartu. `order` = JSON daftar {"keep": nama} / {"file": indeks}."""
+    try:
+        plan = json.loads(order)
+    except ValueError:
+        plan = None
+    if not isinstance(plan, list) or len(plan) > 3 or not all(isinstance(x, dict) for x in plan):
+        raise HTTPException(422, "Susunan gambar tidak dikenali. Buka ulang Edit prompt.")
+    blobs = []
+    for f in files[:3]:
+        ext = Path(f.filename or "").suffix.lower()
+        if ext not in ALLOWED_IMG:
+            raise HTTPException(400, f"Format gambar tidak didukung: {f.filename}. Pakai PNG, JPG, atau WEBP.")
+        data = await f.read(MAX_IMAGE_BYTES + 1)
+        if not data:
+            raise HTTPException(422, f"Gambar {f.filename} kosong.")
+        if len(data) > MAX_IMAGE_BYTES:
+            raise HTTPException(413, f"Gambar {f.filename} lebih dari 20 MB.")
+        blobs.append((ext, data))
+    with store.lock:
+        job = store.get_job(jid)
+        if not job:
+            raise HTTPException(404, "Scene tidak ditemukan.")
+        if job["status"] not in {"done", "failed", "cancelled"} or worker.job_active(jid) or job.get("manual_scene"):
+            raise HTTPException(409, "Gambar tidak dapat diedit saat scene diproses atau memakai klip manual.")
+        limit = IMAGE_LIMIT.get(job.get("mode"), 0)
+        current = [Path(n).name for n in (job.get("images") or []) if isinstance(n, str) and n]
+        # periksa semua dulu supaya tidak ada file setengah jadi kalau ada yang salah
+        for item in plan:
+            if "keep" in item:
+                if item["keep"] not in current:
+                    raise HTTPException(409, "Gambar lama sudah berubah. Tutup lalu buka ulang Edit prompt.")
+            elif type(item.get("file")) is not int or not 0 <= item["file"] < len(blobs):
+                raise HTTPException(422, "Gambar baru tidak terkirim lengkap. Coba pilih ulang.")
+        if len(plan) > limit:
+            raise HTTPException(422, "Mode teks ke video tidak memakai gambar." if not limit
+                                else f"Mode ini maksimal {limit} gambar.")
+        if job.get("mode") == "frames" and not plan:
+            raise HTTPException(422, "Mode Frames butuh gambar awal.")
+        if job.get("mode") == "ingredients" and not plan:
+            raise HTTPException(422, "Mode Ingredients butuh minimal 1 gambar.")
+        names = []
+        for item in plan:
+            if "keep" in item:
+                names.append(item["keep"])
+                continue
+            ext, data = blobs[item["file"]]
+            name = f"edit_{uuid.uuid4().hex[:10]}{ext}"
+            (DATA / "uploads" / name).write_bytes(data)
+            names.append(name)
+        updates = {"images": names}
+        story = job.get("storyboard_image")
+        if story and story in current and story not in names:
+            updates["storyboard_image"] = None   # storyboard lama diganti/dihapus pengguna
+        store.update_job(jid, **updates)
+        _drop_unused_uploads((set(current) | {story}) - set(names))
+    return {"ok": True, "images": names}
 
 
 @app.put("/api/jobs/{jid}/scene")
@@ -874,7 +809,7 @@ def clean_storage():
     dan file milik video yang masih antre/berjalan."""
     stats = {"freed": 0, "skipped_profiles": 0, "orphans": 0}
     active = [j for j in store.jobs if j["status"] == "queued" or j["status"] in RUNNING_STATES]
-    keep_imgs = {Path(n).name for j in store.jobs for n in scene_reference_names(j)}
+    keep_imgs = {n for j in store.jobs for n in job_image_names(j)}
     keep_shots = {j.get("screenshot") for j in store.jobs if j.get("screenshot")}
     for folder, keep in ((DATA / "uploads", keep_imgs), (DATA / "screenshots", keep_shots)):
         if folder.is_dir():
@@ -906,6 +841,8 @@ def clean_storage():
         base = store.profile_dir(p)
         for rel in PROFILE_CACHE_DIRS:
             stats["freed"] += _remove(base / rel)
+    # profil Chrome sisa fitur revisi AI (jaga-jaga kalau saat dibuka masih terkunci)
+    stats["freed"] += remove_ai_chrome_profiles()
     # folder profil sisa akun yang sudah dihapus
     n, freed = cleanup_orphan_profiles()
     stats["orphans"] += n

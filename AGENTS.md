@@ -130,6 +130,10 @@ Hal penting yang sering salah:
   tertinggal, Chrome baru untuk profil itu langsung berhenti. `chrome.kill_profile_chromes()` membersihkannya
   (saat aplikasi dibuka, ditutup, dan saat Chrome baru gagal). Jangan pernah mematikan semua `chrome.exe`:
   Chrome pribadi pengguna dan jendela aplikasi (profil `app_window`) harus aman.
+- **Edit prompt & gambar** (`PUT /api/jobs/{id}/prompt` dan `PUT /api/jobs/{id}/images`): gambar baru disimpan di
+  `uploads/` dengan nama `edit_<acak>`, gambar lama yang tidak dipakai kartu lain langsung dihapus, dan sisanya ikut
+  terhapus oleh "Bersihkan". Fitur revisi prompt dengan AI (ChatGPT/Muse/Gemini + ekstensi Chrome) **sudah dihapus**
+  sejak 1.11.0; sisa profilnya (`data/ai_chrome`) dihapus otomatis saat aplikasi dibuka (`remove_ai_chrome_profiles`), dan sekali lagi oleh "Bersihkan". Jangan dikembalikan tanpa izin pemilik.
 - **Tombol "Bersihkan"** (`/api/jobs/delete-all` → `main.clean_storage`) menghapus kartu hasil, gambar `uploads/`
   dan `screenshots/` yang tidak dipakai job tersisa, cache Chrome tiap akun (daftar `PROFILE_CACHE_DIRS`), dan
   folder profil akun yang sudah dihapus. **Jangan pernah** menambahkan `Network`, `Login Data`, `Local Storage`,
@@ -211,7 +215,7 @@ Protokol yang dipakai aplikasi (jangan diubah tanpa menjaga kompatibilitas versi
   `shot` (PNG screenshot error terakhir, opsional). Hanya untuk PC yang sudah terdaftar, paling cepat 1x per
   60 detik, maks. 3 MB. Disimpan di `data/logs/<device_id>/`: 10 terakhir per PC, 14 hari, total maks. 50 MB.
   Dilihat di dashboard lewat tombol **Log** di tabel Perangkat. Aplikasi mengirim otomatis saat ada log
-  error (maks. 10 menit sekali, bisa dimatikan di Pengaturan) dan lewat tombol **Kirim log**.
+  error (maks. 10 menit sekali, bisa dimatikan di Pengaturan) dan lewat tombol **Kirim log** di menu samping (sidebar), di atas status koneksi.
 - Aplikasi cek ulang ke server tiap 2 menit saat dipakai, tiap 5 menit di latar belakang, dan tiap
   15 detik selama layar lisensi/blokir tampil. Kalau server mati, izin terakhir berlaku s/d 1 hari.
 
