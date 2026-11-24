@@ -30,6 +30,7 @@ from .version import APP_VERSION
 from .paths import CONFIG_PATH, DATA_DIR, FROZEN, HOME_DIR, PROGRAM_KEYS, STATIC_DIR, load_config, relaunch_cmd
 from . import migrate
 from . import license as lic
+from . import safejson
 
 DATA = DATA_DIR
 
@@ -46,7 +47,7 @@ def save_cfg(new):
     global _cfg
     with _cfg_lock:
         _cfg = new
-        CONFIG_PATH.write_text(json.dumps(new, indent=2, ensure_ascii=False), encoding="utf-8")
+        safejson.write_json(CONFIG_PATH, new, force_backup=True)
 
 
 # Versi installer membawa akun dan riwayat dari versi portabel jika belum ada akun.
@@ -956,6 +957,14 @@ def clean_storage():
     n, freed = cleanup_orphan_profiles()
     stats["orphans"] += n
     stats["freed"] += freed
+    # Cadangan data ikut diperbarui supaya kartu yang sudah dihapus tidak tersimpan di file .bak,
+    # lalu sisa file rusak/sementara dari laptop mati mendadak ikut dibuang.
+    with store.lock:
+        store.save(force_backup=True)
+        store.save_meta(force_backup=True)
+        safejson.write_json(DATA / "merges.json", store.merges, force_backup=True)
+    for f in list(DATA.glob("*.json.rusak-*")) + list(DATA.glob(".*.json*.tmp")):
+        stats["freed"] += _remove(f)
     store.log(f"Bersihkan: {stats['freed'] / 1048576:.0f} MB dilepas.")
     return stats
 

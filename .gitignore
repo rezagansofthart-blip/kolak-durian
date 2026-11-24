@@ -4,6 +4,10 @@ data/*
 .venv/
 __pycache__/
 *.pyc
+# Cadangan/sisa simpan aman (app/safejson.py) saat menjalankan dari source
+config.json.bak
+config.json.rusak-*
+.config.json.*.tmp
 
 # Hasil build
 build/

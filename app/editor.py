@@ -1,7 +1,6 @@
 """API lokal Editor Video dan penyimpanan draft per proyek."""
 
 import hashlib
-import json
 import logging
 import re
 import shutil
@@ -20,6 +19,7 @@ from .editor_captions import caption_setup_status, transcribe_scenes
 from .editor_fonts import font_groups
 from .editor_render import encode_scene_preview, music_waveform, probe_editor_media, render_editor
 from .editor_state import normalize_draft, ordered_scenes
+from . import safejson
 from .merge import MergeError, _completed_jobs, _video_path, ffmpeg_bin, merge_projects, plan_project
 from .store import MAX_PROJECT_SCENES, safe_name, scene_order
 
@@ -112,21 +112,14 @@ def _write_upload(file, target, limit, message):
 
 
 def _read_json(path):
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-        return value if isinstance(value, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    # File rusak (laptop mati saat menyimpan) dianggap kosong, sisa file sementaranya dibuang.
+    return safejson.read_json(path, {})
 
 
 def _write_json(path, value):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(f".{uuid4().hex}.tmp")
-    try:
-        temp.write_text(json.dumps(value, ensure_ascii=False, allow_nan=False), encoding="utf-8")
-        temp.replace(path)
-    finally:
-        temp.unlink(missing_ok=True)
+    # Dipaksa masuk disk dulu (fsync) baru mengganti file asli; tanpa .bak supaya folder editor
+    # tidak menumpuk file cadangan.
+    safejson.write_json(path, value, indent=None, allow_nan=False, backup=False)
 
 
 def _remove_old(path):
