@@ -104,6 +104,10 @@ app/
   flow.py         otomasi Google Flow (selektor UI ada di DEFAULT_UI)
   chrome.py       menjalankan Chrome per akun (tersembunyi), jendela login, pembersih Chrome tertinggal
   store.py        penyimpanan JSON (jobs, profiles, meta, logs) dengan satu kunci (RLock)
+  safejson.py     simpan/baca JSON tahan mati listrik: fsync + ganti atomik, cadangan `.bak`,
+                  file rusak dipulihkan dari cadangan dan disimpan sebagai `.rusak-*`. Semua file
+                  data (jobs, profiles, meta, merges, config, editor) wajib lewat modul ini, jangan
+                  `write_text` langsung (dulu laptop mati saat menyimpan = semua project hilang).
   import_zip.py   impor project ZIP Story Creator (manifest.json, schema_version "1.0")
   merge.py        gabung video per project (ffmpeg bawaan dari imageio-ffmpeg), trim, downscale 360p
   license.py      klien server lisensi: cek izin, aktivasi kode, laporan prompt diam-diam

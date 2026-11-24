@@ -3,6 +3,7 @@
 Dicek: folder dist/KolakDurian (hasil PyInstaller) dan isi repo.
 """
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -11,6 +12,8 @@ BAD_NAMES = {"jobs.json", "profiles.json", "meta.json", "merges.json", "app.log"
              "ai-connections.bin", "ai-connections.tmp"}
 BAD_DIRS = {"profiles", "app_window", "ai_chrome", "videos", "uploads", "screenshots", ".venv"}
 BAD_EXT = {".mp4", ".log"}
+# cadangan / file rusak / sisa simpan dari app/safejson.py (bisa berisi data pengguna)
+BAD_PATTERN = re.compile(r"\.json\.(bak|rusak-\d+)$|^\..+\.json(\.bak)?\.[0-9a-f]+\.tmp$")
 
 problems = []
 for base in (ROOT / "dist" / "KolakDurian", ROOT / "data"):
@@ -23,8 +26,12 @@ for base in (ROOT / "dist" / "KolakDurian", ROOT / "data"):
         if base.name == "data":
             problems.append(f"file data ikut di repo: {rel}")
         elif p.name in BAD_NAMES or (p.is_dir() and p.name in BAD_DIRS and "playwright" not in str(rel)) \
-                or (p.suffix in BAD_EXT and "playwright" not in str(rel)):
+                or (p.suffix in BAD_EXT and "playwright" not in str(rel)) or BAD_PATTERN.search(p.name):
             problems.append(f"file bekas ikut di paket: {rel}")
+
+for p in ROOT.iterdir():
+    if BAD_PATTERN.search(p.name):
+        problems.append(f"cadangan pengaturan ikut di repo: {p.name}")
 
 cfg = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
 if cfg.get("demo_mode"):

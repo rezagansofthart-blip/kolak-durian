@@ -12,6 +12,8 @@ import sys
 import time
 from pathlib import Path
 
+from . import safejson
+
 FROZEN = bool(getattr(sys, "frozen", False))
 APP_NAME = "Kolak Durian"
 RES_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
@@ -30,10 +32,14 @@ OLD_DATA_FOLDERS = ("Kontools",)  # nama lama: dipindah otomatis ke DATA_FOLDER
 
 
 def _has_accounts(home):
-    try:
-        return bool(json.loads((home / "data" / "profiles.json").read_text(encoding="utf-8")))
-    except (OSError, ValueError):
-        return False
+    # Cek juga cadangan .bak: profiles.json bisa rusak kalau laptop mati saat menyimpan.
+    for name in ("profiles.json", "profiles.json.bak"):
+        try:
+            if json.loads((home / "data" / name).read_text(encoding="utf-8")):
+                return True
+        except (OSError, ValueError):
+            pass
+    return False
 
 
 def _pick_home():
@@ -85,17 +91,12 @@ def load_config():
     defaults["app_name"] = APP_NAME
     if CONFIG_PATH == DEFAULT_CONFIG_PATH:
         return defaults
-    user = {}
-    if CONFIG_PATH.exists():
-        try:
-            user = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-        except Exception:
-            user = {}
-    if not isinstance(user, dict):
-        user = {}
+    # config.json yang rusak (laptop mati saat menyimpan) dipulihkan dari config.json.bak,
+    # supaya kunci lisensi dan pengaturan tidak kembali ke awal.
+    user = safejson.read_json(CONFIG_PATH, {})
     merged = {**defaults, **user, **{k: defaults[k] for k in PROGRAM_KEYS if k in defaults}}
     if not CONFIG_PATH.exists() or merged != user:
-        CONFIG_PATH.write_text(json.dumps(merged, indent=2, ensure_ascii=False), encoding="utf-8")
+        safejson.write_json(CONFIG_PATH, merged, force_backup=True)
     return merged
 
 

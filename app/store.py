@@ -1,12 +1,17 @@
 """Penyimpanan sederhana berbasis file JSON untuk job, profil, dan log."""
-import json
 import re
 import threading
 import time
 import uuid
 from pathlib import Path
 
+from . import safejson
+
 RUNNING_STATES = {"opening", "preparing", "generating", "downloading", "checking"}
+# Perubahan kolom ini langsung disalin ke cadangan jobs.json.bak. Kalau laptop mati, scene yang sedang
+# berjalan tetap tercatat "berjalan" (lalu ditandai terputus), tidak kembali "antre" dan diulang
+# otomatis sehingga kredit terpakai dua kali.
+BACKUP_FIELDS = ("status", "image_status", "video_file", "image_file", "profile_id", "image_profile_id")
 MAX_PROJECT_SCENES = 100
 
 
@@ -51,11 +56,14 @@ class Store:
         (self.dir / "profiles").mkdir(exist_ok=True)
         (self.dir / "screenshots").mkdir(exist_ok=True)
         self.lock = threading.RLock()
+        self.logs = []
         self.jobs = self._load("jobs.json", [])
         self.profiles = self._load("profiles.json", [])
         self.merges = self._load("merges.json", [])
-        self.logs = []
         self.meta = self._load("meta.json", {})
+        # Catat kalau ada file yang rusak (mis. laptop mati saat menyimpan) dan sudah dipulihkan.
+        while safejson.recovered:
+            self.log(safejson.recovered.pop(0), "warn")
         # Job yang terputus saat aplikasi ditutup ditandai gagal (tidak diulang otomatis
         # supaya kredit tidak terpakai dua kali).
         for j in self.jobs:
@@ -97,28 +105,22 @@ class Store:
 
     # ---------- file ----------
     def _load(self, name, default):
-        p = self.dir / name
-        if p.exists():
-            try:
-                return json.loads(p.read_text(encoding="utf-8"))
-            except Exception:
-                pass
-        return default
+        # File rusak tidak lagi dianggap kosong lalu ditimpa: dipulihkan dari cadangan .bak.
+        return safejson.read_json(self.dir / name, default)
 
-    def _write(self, name, data):
-        p = self.dir / name
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(p)
+    def _write(self, name, data, force_backup=False):
+        # Ditulis ke file sementara, dipaksa masuk disk, baru mengganti file asli.
+        safejson.write_json(self.dir / name, data, force_backup=force_backup)
 
-    def save(self):
+    def save(self, force_backup=False):
         with self.lock:
-            self._write("jobs.json", self.jobs)
-            self._write("profiles.json", self.profiles)
+            self._write("jobs.json", self.jobs, force_backup)
+            self._write("profiles.json", self.profiles, force_backup)
 
-    def save_meta(self):
+    def save_meta(self, force_backup=True):
+        # meta.json kecil; cadangan selalu diperbarui (status gambar master ikut aman).
         with self.lock:
-            self._write("meta.json", self.meta)
+            self._write("meta.json", self.meta, force_backup)
 
     def save_merges(self):
         with self.lock:
@@ -206,8 +208,9 @@ class Store:
         with self.lock:
             j = self.get_job(jid)
             if j:
+                important = any(k in BACKUP_FIELDS and j.get(k) != v for k, v in fields.items())
                 j.update(fields)
-                self.save()
+                self.save(force_backup=important)
             return j
 
     def cancel_jobs(self, running_states):
@@ -222,7 +225,7 @@ class Store:
                 elif j.get("status") in running_states:
                     j["step"] = "Membatalkan…"
                     running.append(j["id"])
-            self.save()
+            self.save(force_backup=True)
         return running
 
     def mark_step(self, jid, key, label, status=None):
@@ -233,9 +236,10 @@ class Store:
             if key not in j["steps_done"]:
                 j["steps_done"].append(key)
             j["step"] = label
+            changed = bool(status) and j.get("status") != status
             if status:
                 j["status"] = status
-            self.save()
+            self.save(force_backup=changed)
 
     def next_queued(self):
         with self.lock:
