@@ -108,6 +108,39 @@ jobs:
           Get-Process KolakDurian -ErrorAction SilentlyContinue | Stop-Process -Force
           Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Kontools","$env:LOCALAPPDATA\KolakDurian" -ErrorAction SilentlyContinue
 
+      - name: Uji uninstall (simpan data / hapus data)
+        shell: pwsh
+        env:
+          KD_BUILD_TEST: "1"
+        run: |
+          $setup = (Get-ChildItem installer\Output\*.exe | Select-Object -First 1).FullName
+          $dir = "$env:LOCALAPPDATA\Programs\Kolak Durian"
+          $data = "$env:LOCALAPPDATA\KolakDurian\data"
+          function Install-App {
+            $p = Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -PassThru
+            if (-not $p.WaitForExit(180000)) { Write-Error "Pemasangan macet"; exit 1 }
+            Start-Sleep 5
+          }
+          function Uninstall-App($mode) {
+            $unins = (Get-ChildItem "$dir\unins*.exe" | Select-Object -First 1).FullName
+            Start-Process $unins -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/KDDATA=$mode" | Out-Null
+            # uninstaller asli berjalan dari salinan sementara: tunggu sampai exe aplikasi terhapus
+            for ($i = 0; $i -lt 120; $i++) { if (-not (Test-Path "$dir\KolakDurian.exe")) { break }; Start-Sleep 1 }
+            Start-Sleep 5
+            if (Test-Path "$dir\KolakDurian.exe") { Write-Error "Uninstall ($mode) tidak menghapus aplikasi"; exit 1 }
+          }
+          if (-not (Test-Path "$dir\KolakDurian.exe")) { Install-App }
+          New-Item -ItemType Directory -Force "$data\profiles\profile_1a2b3c4d" | Out-Null
+          Set-Content "$data\profiles\profile_1a2b3c4d\penanda.txt" "login akun"
+          Uninstall-App "keep"
+          if (-not (Test-Path "$data\profiles\profile_1a2b3c4d\penanda.txt")) { Write-Error "Pilihan Simpan data ikut menghapus login akun"; exit 1 }
+          Write-Host "Uninstall + Simpan data: OK (login akun tetap ada)"
+          Install-App
+          Get-Process KolakDurian -ErrorAction SilentlyContinue | Stop-Process -Force
+          Uninstall-App "remove"
+          if (Test-Path "$data\profiles\profile_1a2b3c4d") { Write-Error "Pilihan Hapus data tidak menghapus data"; exit 1 }
+          Write-Host "Uninstall + Hapus data: OK"
+
       - name: Lampirkan installer uji (bukan rilis)
         uses: actions/upload-artifact@v4
         with:

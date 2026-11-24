@@ -4,6 +4,10 @@ import sys
 
 def main():
     flags = set(sys.argv[1:])
+    if flags == {"--uninstall-dialog"}:  # jendela pilihan data saat uninstall (lihat app/uninstall_ui.py)
+        from app.uninstall_ui import run as run_dialog
+
+        return run_dialog()
     choices = {"--uninstall-local-data", "--include-exported-videos"}
     if flags & choices:
         if flags - choices:

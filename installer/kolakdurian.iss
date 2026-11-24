@@ -127,17 +127,68 @@ begin
   Result := StopForData(ExpandConstant('{localappdata}\Kontools\data'), IncludeAiProfiles) and Result;
 end;
 
+{ Pilihan dari tombol Uninstall di aplikasi: /KDDATA=keep | remove | remove_videos (dipakai dengan /SILENT). }
+function DataParam(): String;
+var
+  I: Integer;
+  S: String;
+begin
+  Result := '';
+  for I := 1 to ParamCount do
+  begin
+    S := Lowercase(ParamStr(I));
+    if Pos('/kddata=', S) = 1 then
+      Result := Copy(S, 9, Length(S));
+  end;
+end;
+
+{ Jendela pilihan dengan tampilan Kolak Durian. Kode: 10 simpan, 11 hapus data, 12 hapus data + video,
+  2 batal; selain itu (mis. Chrome tidak ada) pakai dialog Windows biasa di bawah. }
+function AppDialogChoice(): Integer;
+var
+  ExitCode: Integer;
+begin
+  Result := -1;
+  if FileExists(ExpandConstant('{app}\KolakDurian.exe')) and
+     Exec(ExpandConstant('{app}\KolakDurian.exe'), '--uninstall-dialog', ExpandConstant('{app}'),
+          SW_SHOW, ewWaitUntilTerminated, ExitCode) then
+    Result := ExitCode;
+end;
+
 function InitializeUninstall(): Boolean;
 var
   Choice: Integer;
+  Param: String;
 begin
   RemoveLocalData := False;
   RemoveExportedVideos := False;
+  Param := DataParam();
+  if (Param = 'remove') or (Param = 'remove_videos') then
+  begin
+    RemoveLocalData := True;
+    RemoveExportedVideos := Param = 'remove_videos';
+  end;
   Result := True;
   if UninstallSilent() or ((not DirExists(ExpandConstant('{localappdata}\KolakDurian'))) and
                             (not DirExists(ExpandConstant('{localappdata}\Kontools')))) then
     exit;
 
+  Choice := AppDialogChoice();
+  if Choice = 10 then
+    exit;
+  if (Choice = 11) or (Choice = 12) then
+  begin
+    RemoveLocalData := True;
+    RemoveExportedVideos := Choice = 12;
+    exit;
+  end;
+  if Choice = 2 then
+  begin
+    Result := False;
+    exit;
+  end;
+
+  { Cadangan kalau jendela aplikasi tidak bisa dibuka: dialog Windows biasa. }
   Choice := TaskDialogMsgBox('Data Kolak Durian saat uninstall',
     'Hapus data lokal untuk menghapus pengaturan, data lisensi lokal, riwayat, video internal, ' +
     'serta profil Chrome Kolak Durian beserta sesi login dan cache-nya.' + #13#10#13#10 +
