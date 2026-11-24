@@ -256,7 +256,8 @@ menambal file secara otomatis.
 - **Auto Caption** (`app/editor_captions.py`): whisper-cli dijalankan dengan `--output-json-full --dtw small
   --no-flash-attn --threads N` (dulu hanya 2 inti CPU). Waktu token di JSON masih memakai linimasa audio yang
   heningnya dipotong VAD, jadi dipetakan balik dengan baris `vad_segment_info` dari log (`_map_time`, rumus sama
-  dengan whisper.cpp). Kata dikelompokkan seperti CapCut (`_group_words`: maks. 24 huruf untuk 9:16, 38 untuk
+  dengan whisper.cpp; waktu SELESAI di jeda VAD → akhir suara sebelumnya, bukan awal suara berikutnya, dan
+  akhir kata dibatasi akhir potongan suara VAD supaya caption hilang saat orang diam). Kata dikelompokkan seperti CapCut (`_group_words`: maks. 24 huruf untuk 9:16, 38 untuk
   16:9, pindah di akhir kalimat/jeda/koma, tanpa kata yatim). Kalau scene punya naskah (`expected_dialogue` dari
   ZIP), teks disamakan dengan naskah (`_apply_script`), waktunya tetap dari suara. Kalau mesin menolak argumen
   baru, otomatis diulang dengan mode lama (`legacy=True`). Model tetap `ggml-small-q5_1` (preset DTW `small`
