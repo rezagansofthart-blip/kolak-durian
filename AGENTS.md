@@ -90,7 +90,9 @@ Aturan installer:
 Pengaman otomatis:
 - Build **gagal** kalau versi di `app/version.py` sudah pernah dirilis (supaya installer lama tidak
   tertimpa diam-diam). Naikkan versinya.
-- Perubahan yang **hanya** menyentuh `server/**` atau file `*.md` **tidak** memicu build installer.
+- Perubahan yang **hanya** menyentuh `server/**`, file `*.md`, atau `.github/**` **tidak** memicu build installer.
+- Installer resmi hanya disimpan di **Releases** (bukan artifact). Installer uji dari PR disimpan sebagai
+  artifact **1 hari** saja. Jangan menambah artifact besar lagi: jatah penyimpanan Actions akun ini 0,5 GB.
 
 ---
 

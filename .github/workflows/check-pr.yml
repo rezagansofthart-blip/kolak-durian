@@ -146,4 +146,5 @@ jobs:
         with:
           name: UJI-KolakDurian-Setup-${{ env.APP_VERSION }}
           path: installer/Output/*.exe
-          retention-days: 7
+          # cukup 1 hari: hanya untuk uji di PC pemilik, dan jatah penyimpanan Actions cuma 0,5 GB
+          retention-days: 1
