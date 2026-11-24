@@ -153,3 +153,17 @@
 .ve-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 .ve-drop-hint { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
 .video-editor.ve-dragging .ve-empty, .video-editor.ve-dragging .ve-timeline { outline: 2px dashed var(--forest); outline-offset: -6px; background: var(--tint); }
+
+/* Layar penuh pratinjau */
+.ve-preview.ve-fullscreen { display: flex; flex-direction: column; width: 100vw; height: 100vh; border-radius: 0; background: #0d1a14; }
+.ve-preview.ve-fullscreen .ve-card-head { display: none; }
+.ve-preview.ve-fullscreen .ve-stage { flex: 1 1 auto; height: auto; background: #000; }
+.ve-preview.ve-fullscreen .ve-stage video { background: #000; }
+.ve-preview.ve-fullscreen .ve-transport { background: #0d1a14; color: #eef3e8; }
+.ve-preview.ve-fullscreen .ve-transport output { color: #c4d4c8; }
+.ve-preview.ve-fullscreen .ve-transport .ghost-btn { background: #1d3328; color: #eef3e8; border-color: #2f4a3c; }
+/* Penggeser ukuran tulisan & volume */
+.ve-range { width: 100%; margin: 2px 0 4px; accent-color: var(--forest); cursor: pointer; }
+.ve-db-row { display: flex; align-items: center; gap: 8px; }
+.ve-db-row .ve-range { flex: 1 1 auto; }
+.ve-db-reset { flex: none; min-height: 28px; padding: 3px 9px; font-size: 11px; }

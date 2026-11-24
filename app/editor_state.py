@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from .editor_fonts import font_family
 
+MAX_GAIN = 10.0  # +20 dB
 _COLOR = re.compile(r"#[0-9a-fA-F]{6}\Z")
 _ID = re.compile(r"[A-Za-z0-9_-]{1,80}\Z")
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]")
@@ -112,7 +113,8 @@ def normalize_draft(value, scenes, music_asset):
             "start": start,
             "trim_start": trim_start,
             "trim_end": trim_end,
-            "volume": _number(raw_music.get("volume"), 0.35, 0, 2),
+            # 0 dB (gain 1) = volume asli; batas −60…+20 dB seperti CapCut (gain 0–10)
+            "volume": _number(raw_music.get("volume"), 1, 0, MAX_GAIN),
             "fade_in": _number(raw_music.get("fade_in"), 0, 0, playable),
             "fade_out": _number(raw_music.get("fade_out"), 0, 0, playable),
             "loop": loop,
@@ -122,7 +124,7 @@ def normalize_draft(value, scenes, music_asset):
     return {
         "scene_order": [scene["order"] for scene in ordered_scenes(scenes, draft.get("scene_order"))],
         "speeds": speeds,
-        "dialogue_volume": _number(draft.get("dialogue_volume"), 1, 0, 2),
+        "dialogue_volume": _number(draft.get("dialogue_volume"), 1, 0, MAX_GAIN),
         "music": music,
         "captions": _overlays(draft.get("captions"), duration, lengths),
         "captions_enabled": _enabled(draft.get("captions_enabled"), True),

@@ -1,6 +1,121 @@
 {
   "groups": [
     {
+      "label": "Populer (gaya CapCut)",
+      "families": [
+        {
+          "name": "Montserrat",
+          "faces": [
+            {
+              "file": "Montserrat-Regular.ttf",
+              "weight": 400,
+              "style": "normal"
+            },
+            {
+              "file": "Montserrat-Bold.ttf",
+              "weight": 700,
+              "style": "normal"
+            },
+            {
+              "file": "Montserrat-Italic.ttf",
+              "weight": 400,
+              "style": "italic"
+            },
+            {
+              "file": "Montserrat-BoldItalic.ttf",
+              "weight": 700,
+              "style": "italic"
+            }
+          ]
+        },
+        {
+          "name": "Kanit",
+          "faces": [
+            {
+              "file": "Kanit-Regular.ttf",
+              "weight": 400,
+              "style": "normal"
+            },
+            {
+              "file": "Kanit-Bold.ttf",
+              "weight": 700,
+              "style": "normal"
+            },
+            {
+              "file": "Kanit-Italic.ttf",
+              "weight": 400,
+              "style": "italic"
+            },
+            {
+              "file": "Kanit-BoldItalic.ttf",
+              "weight": 700,
+              "style": "italic"
+            }
+          ]
+        },
+        {
+          "name": "Bebas Neue",
+          "faces": [
+            {
+              "file": "BebasNeue-Regular.ttf",
+              "weight": 400,
+              "style": "normal"
+            }
+          ]
+        },
+        {
+          "name": "Anton",
+          "faces": [
+            {
+              "file": "Anton-Regular.ttf",
+              "weight": 400,
+              "style": "normal"
+            }
+          ]
+        },
+        {
+          "name": "Luckiest Guy",
+          "faces": [
+            {
+              "file": "LuckiestGuy-Regular.ttf",
+              "weight": 400,
+              "style": "normal"
+            }
+          ]
+        },
+        {
+          "name": "Bangers",
+          "faces": [
+            {
+              "file": "Bangers-Regular.ttf",
+              "weight": 400,
+              "style": "normal"
+            }
+          ]
+        },
+        {
+          "name": "Lilita One",
+          "faces": [
+            {
+              "file": "LilitaOne-Regular.ttf",
+              "weight": 400,
+              "style": "normal"
+            }
+          ]
+        },
+        {
+          "name": "Titan One",
+          "faces": [
+            {
+              "file": "TitanOne-Regular.ttf",
+              "weight": 400,
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "label": "Sans serif",
       "families": [
         {
@@ -77,6 +192,16 @@
               "style": "italic"
             }
           ]
+        },
+        {
+          "name": "Russo One",
+          "faces": [
+            {
+              "file": "RussoOne-Regular.ttf",
+              "weight": 400,
+              "style": "normal"
+            }
+          ]
         }
       ]
     },
@@ -147,6 +272,16 @@
               "style": "normal"
             }
           ]
+        },
+        {
+          "name": "Alfa Slab One",
+          "faces": [
+            {
+              "file": "AlfaSlabOne-Regular.ttf",
+              "weight": 400,
+              "style": "normal"
+            }
+          ]
         }
       ]
     },
@@ -172,6 +307,41 @@
               "style": "normal"
             }
           ]
+        },
+        {
+          "name": "Paytone One",
+          "faces": [
+            {
+              "file": "PaytoneOne-Regular.ttf",
+              "weight": 400,
+              "style": "normal"
+            }
+          ]
+        },
+        {
+          "name": "Bungee",
+          "faces": [
+            {
+              "file": "Bungee-Regular.ttf",
+              "weight": 400,
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "Unik & lucu",
+      "families": [
+        {
+          "name": "Chewy",
+          "faces": [
+            {
+              "file": "Chewy-Regular.ttf",
+              "weight": 400,
+              "style": "normal"
+            }
+          ]
         }
       ]
     },
@@ -193,6 +363,26 @@
           "faces": [
             {
               "file": "Pacifico-Regular.ttf",
+              "weight": 400,
+              "style": "normal"
+            }
+          ]
+        },
+        {
+          "name": "Permanent Marker",
+          "faces": [
+            {
+              "file": "PermanentMarker-Regular.ttf",
+              "weight": 400,
+              "style": "normal"
+            }
+          ]
+        },
+        {
+          "name": "Lobster",
+          "faces": [
+            {
+              "file": "Lobster-Regular.ttf",
               "weight": 400,
               "style": "normal"
             }

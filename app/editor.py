@@ -737,8 +737,19 @@ class VideoEditor:
             scenes = self._all_scenes(plan, folder, state)
             if not any(scene["has_audio"] for scene in scenes):
                 raise HTTPException(422, "Tidak ada audio dialog dalam proyek ini.")
-            caption_scenes = ordered_scenes(scenes, (state.get("draft") or {}).get("scene_order"))
+            caption_scenes = [{**scene, "script": self._script(scene.get("job_id"))}
+                              for scene in ordered_scenes(scenes, (state.get("draft") or {}).get("scene_order"))]
             return self._begin(project_key, "captions", cfg, scenes, operation)
+
+    def _script(self, job_id):
+        """Naskah dialog scene dari ZIP Story Creator (dialogue/scene_XX.json), untuk menyamakan teks caption."""
+        job = self.store.get_job(job_id) if job_id else None
+        dialogue = (job or {}).get("expected_dialogue")
+        lines = dialogue.get("lines") if isinstance(dialogue, dict) else dialogue
+        if not isinstance(lines, list):
+            return []
+        texts = [line.get("text") if isinstance(line, dict) else line for line in lines[:200]]
+        return [text.strip()[:500] for text in texts if isinstance(text, str) and text.strip()]
 
     def get_captions(self, project_key: str):
         with self.lock:

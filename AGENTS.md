@@ -251,6 +251,22 @@ menambal file secara otomatis.
 - [ ] Tidak ada data pribadi, token, email, atau file dari folder `data/`.
 - [ ] Deskripsi PR: apa yang diubah, kenapa, bagaimana diuji.
 
+## 14. Editor Video: caption presisi, volume dB, font, layar penuh (dibuat di 1.16.0)
+
+- **Auto Caption** (`app/editor_captions.py`): whisper-cli dijalankan dengan `--output-json-full --dtw small
+  --no-flash-attn --threads N` (dulu hanya 2 inti CPU). Waktu token di JSON masih memakai linimasa audio yang
+  heningnya dipotong VAD, jadi dipetakan balik dengan baris `vad_segment_info` dari log (`_map_time`, rumus sama
+  dengan whisper.cpp). Kata dikelompokkan seperti CapCut (`_group_words`: maks. 24 huruf untuk 9:16, 38 untuk
+  16:9, pindah di akhir kalimat/jeda/koma, tanpa kata yatim). Kalau scene punya naskah (`expected_dialogue` dari
+  ZIP), teks disamakan dengan naskah (`_apply_script`), waktunya tetap dari suara. Kalau mesin menolak argumen
+  baru, otomatis diulang dengan mode lama (`legacy=True`). Model tetap `ggml-small-q5_1` (preset DTW `small`
+  harus cocok dengan model).
+- **Volume** musik dan suara video dalam dB: 0 dB = suara asli, −60…+20 dB (gain 0–10, `MAX_GAIN`), tombol
+  "0 dB". Musik baru mulai di 0 dB. Video mono disalin penuh ke stereo (`pan`), dulu hasil ekspor 3 dB lebih pelan.
+- **Font**: 15 keluarga baru gaya CapCut di `static/editor-fonts` (OFL/Apache, lisensi di folder itu),
+  penggeser ukuran 12–150, preset baru. Montserrat dibuat statis dengan fontTools (lihat README font).
+- **Layar penuh** pratinjau: tombol di samping waktu, klik dua kali pada video, atau tombol F.
+
 ## 13. Uninstall dengan tampilan aplikasi (dibuat di 1.15.0)
 
 - **Dari aplikasi:** Pengaturan → Data → *Uninstall…* membuka jendela pilihan (simpan data / hapus semua
