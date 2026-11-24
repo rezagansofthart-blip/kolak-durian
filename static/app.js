@@ -470,13 +470,18 @@ function cardHTML(j) {
     actions += `<button class="dl-btn" title="Ganti gambar dengan gambar sendiri" data-job-act="edit" data-id="${j.id}">Ganti gambar</button>`;
   }
   if (j.image_prompt && !running) {
-    actions += `<button class="dl-btn" title="Buat ulang gambar dengan prompt yang sama (memakai jatah gambar, tanpa kredit)" data-job-act="img-regen" data-id="${j.id}">Buat ulang gambar</button>`;
-    actions += `<button class="dl-btn" data-job-act="img-edit" data-id="${j.id}">Edit prompt gambar</button>`;
+    // Video sudah jadi → gambar baru berarti video scene ini dibuat ulang juga (memakai kredit video)
+    const redoVideo = j.status === "done" && j.video_file;
+    actions += `<button class="dl-btn" title="${redoVideo ? "Buat gambar baru dengan prompt yang sama, lalu video scene ini dibuat ulang. Gambar gratis, video memakai kredit." : "Buat gambar baru dengan prompt yang sama. Gratis, hanya memakai jatah gambar."}" data-job-act="img-regen" data-id="${j.id}">Buat ulang gambar</button>`;
+    actions += `<button class="dl-btn" title="Ubah teks prompt untuk gambar (Nano Banana), lalu gambar dibuat ulang${redoVideo ? " dan videonya juga" : ""}." data-job-act="img-edit" data-id="${j.id}">Edit prompt gambar</button>`;
   }
   if (j.manual_scene) actions += `<button class="dl-btn" data-job-act="unassign" data-id="${j.id}">Lepas dari proyek</button>`;
   else if (["failed", "cancelled", "done"].includes(j.status)) {
-    actions += `<button class="dl-btn" data-job-act="edit" data-id="${j.id}">${MODES[j.mode]?.slots.length ? "Edit prompt & gambar" : "Edit prompt"}</button>`;
-    actions += `<button class="icon-btn" title="Generate ulang (memakai kredit lagi)" data-job-act="retry" data-id="${j.id}">${ICONS.retry}</button>`;
+    // Kartu dengan tahap gambar Flow: tombol ini khusus prompt VIDEO (gambar bisa diganti dengan gambar sendiri)
+    const editLabel = j.image_prompt ? "Edit prompt video" : MODES[j.mode]?.slots.length ? "Edit prompt & gambar" : "Edit prompt";
+    const editTitle = j.image_prompt ? "Ubah prompt untuk video, atau ganti gambarnya dengan gambar sendiri" : "Ubah prompt video dan gambar bahannya";
+    actions += `<button class="dl-btn" title="${editTitle}" data-job-act="edit" data-id="${j.id}">${editLabel}</button>`;
+    actions += `<button class="icon-btn" title="Buat ulang video dengan prompt & gambar yang sama (memakai kredit)" data-job-act="retry" data-id="${j.id}">${ICONS.retry}</button>`;
   }
   actions += `<button class="icon-btn" title="Salin prompt" data-job-act="copy" data-id="${j.id}">${ICONS.copy}</button>`;
   if (running || j.status === "queued") actions += `<button class="icon-btn danger" title="Batalkan" data-job-act="cancel" data-id="${j.id}">${ICONS.stop}</button>`;
@@ -692,7 +697,10 @@ $("#results").addEventListener("click", async (e) => {
   try {
     if (act === "edit") { openSceneEditor(job); return; }
     if (act === "img-edit") { openImagePrompt(job); return; }
-    if (act === "img-regen") { await post(`/api/jobs/${id}/image/regenerate`); toast("Gambar dibuat ulang (tanpa kredit).", "ok"); }
+    if (act === "img-regen") {
+      await post(`/api/jobs/${id}/image/regenerate`);
+      toast(job.status === "done" && job.video_file ? "Gambar baru sedang dibuat, lalu videonya dibuat ulang." : "Gambar baru sedang dibuat (gratis).", "ok");
+    }
     if (act === "img-approve") { await post(`/api/jobs/${id}/image/approve`); toast("Gambar disetujui → lanjut ke video.", "ok"); }
     if (act === "assign") { openSceneAssignment(job); return; }
     if (act === "unassign") { await put(`/api/jobs/${id}/scene`, { project_id: null }); toast("Klip dilepas dari proyek."); }
@@ -714,6 +722,9 @@ function openImagePrompt(job) {
   $("#imagePromptText").value = job.image_prompt || "";
   setT("#imagePromptInfo", [job.project_title, job.scene_id, job.orientation === "portrait" ? "9:16" : "16:9"].filter(Boolean).join(" · "));
   setT("#imagePromptError", "");
+  setT("#imagePromptNote", job.status === "done" && job.video_file
+    ? "Video scene ini sudah jadi. Setelah gambar baru selesai, videonya dibuat ulang memakai gambar baru (memakai kredit video)."
+    : "Pembuatan gambar gratis, hanya memakai jatah gambar akun (maks. 40 per hari).");
   const history = (job.image_history || []).filter(Boolean);
   $("#imageHistoryBox").classList.toggle("hidden", !history.length);
   $("#imageHistory").innerHTML = history.map((name) =>
@@ -727,7 +738,7 @@ $("#imagePromptForm").onsubmit = async (event) => {
   try {
     await post(`/api/jobs/${job.id}/image/regenerate`, { image_prompt: $("#imagePromptText").value });
     $("#imagePromptDialog").close();
-    toast("Prompt gambar disimpan · gambar dibuat ulang.", "ok");
+    toast(job.status === "done" && job.video_file ? "Prompt gambar disimpan · gambar & video dibuat ulang." : "Prompt gambar disimpan · gambar baru sedang dibuat.", "ok");
     refresh();
   } catch (error) { setT("#imagePromptError", error.message); }
 };
@@ -766,7 +777,7 @@ function renderSceneImages() {
   const labels = sceneImageLabels(job);
   $("#sceneImages").classList.toggle("hidden", !labels.length);
   if (!labels.length) return;
-  setT("#sceneImagesTitle", job.mode === "frames" ? "Frame gambar" : "Bahan / referensi");
+  setT("#sceneImagesTitle", job.image_prompt ? "Gambar (opsional: ganti dengan gambar sendiri)" : job.mode === "frames" ? "Frame gambar" : "Bahan / referensi");
   setT("#sceneImageHint", job.mode === "frames"
     ? "Klik gambar untuk mengganti. Frame awal wajib, frame akhir opsional."
     : "Klik gambar untuk mengganti, ✕ untuk menghapus. Minimal 1 gambar.");
@@ -825,6 +836,7 @@ $("#sceneImageInput").addEventListener("change", (e) => {
 
 function openSceneEditor(job) {
   ui.editScene = job;
+  setT("#sceneEditTitle", job.image_prompt ? "Edit prompt video" : sceneImageLabels(job).length ? "Edit prompt & gambar" : "Edit prompt");
   freeSceneImagePreviews();
   const labels = sceneImageLabels(job);
   const names = (Array.isArray(job.images) ? job.images : []).filter(

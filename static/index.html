@@ -459,7 +459,8 @@
   <form class="modal-card" id="imagePromptForm">
     <h3 id="imagePromptTitle">Edit prompt gambar</h3>
     <p class="muted" id="imagePromptInfo"></p>
-    <label class="opt"><span class="opt-label">Prompt gambar (Nano Banana 2.1)</span><textarea id="imagePromptText" rows="7" required></textarea></label>
+    <p class="attach-hint" id="imagePromptNote"></p>
+    <label class="opt"><span class="opt-label">Prompt untuk gambar (dibuat di Flow dengan Nano Banana 2.1)</span><textarea id="imagePromptText" rows="7" required></textarea></label>
     <section class="image-history hidden" id="imageHistoryBox" aria-labelledby="imageHistoryTitle">
       <div class="label-row"><span id="imageHistoryTitle">Riwayat gambar</span><span class="muted">Klik untuk memakai kembali</span></div>
       <div class="image-history-list" id="imageHistory"></div>
@@ -467,7 +468,7 @@
     <p class="form-error" id="imagePromptError" role="alert"></p>
     <div class="modal-actions">
       <button type="button" class="ghost-btn" id="imagePromptClose">Tutup</button>
-      <button type="submit" class="primary-btn">Buat ulang gambar</button>
+      <button type="submit" class="primary-btn">Simpan &amp; buat ulang gambar</button>
     </div>
   </form>
 </dialog>
