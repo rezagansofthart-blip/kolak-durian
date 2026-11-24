@@ -194,15 +194,19 @@ _VAD_LOG = re.compile(rb"vad_segment_info: orig_start: ([\d.]+), orig_end: ([\d.
 _SENTENCE_END = re.compile(r"[.!?…]+[\"')\]]*\Z")
 _CLAUSE_END = re.compile(r"[,;:–—]+[\"')\]]*\Z")
 _WORD_KEY = re.compile(r"[^\w]+", re.UNICODE)
-_CAPTION_PAD = 0.12      # caption tetap tampil sedikit setelah kata terakhir selesai
+_CAPTION_PAD = 0.1       # caption tetap tampil sedikit setelah kata terakhir selesai
 _JOIN_GAP = 0.3          # jeda lebih pendek dari ini: caption berikutnya langsung menyambung
 _PAUSE_BREAK = 0.5       # jeda bicara selama ini memulai caption baru
 _MAX_CAPTION_SECONDS = 3.2
 _MIN_CAPTION_SECONDS = 0.4
 
 
-def _map_time(cs, segments):
-    """Waktu (centidetik) di audio hasil potongan VAD → waktu asli."""
+def _map_time(cs, segments, end=False):
+    """Waktu (centidetik) di audio hasil potongan VAD → waktu asli.
+
+    whisper.cpp menyisipkan jeda hening pendek di antara potongan suara. Waktu MULAI yang jatuh di jeda
+    itu dipetakan ke awal suara berikutnya, waktu SELESAI ke akhir suara sebelumnya (end=True). Dulu
+    keduanya bisa melompat ke suara berikutnya, sehingga caption tetap tampil saat orang sudah diam."""
     if not segments:
         return cs
     if cs <= segments[0][2]:
@@ -214,9 +218,16 @@ def _map_time(cs, segments):
             span = vad_end - vad_start
             return orig_start if span <= 0 else orig_start + (cs - vad_start) * (orig_end - orig_start) / span
         if index + 1 < len(segments) and vad_end < cs < segments[index + 1][2]:
-            middle = (vad_end + segments[index + 1][2]) / 2
-            return orig_end if cs <= middle else segments[index + 1][0]
+            return orig_end if end else segments[index + 1][0]
     return cs
+
+
+def _speech_end(seconds, segments):
+    """Akhir potongan suara (VAD, waktu asli) tempat kata ini diucapkan; None kalau tidak diketahui."""
+    for orig_start, orig_end, _, _ in segments:
+        if orig_start / 100 - 0.1 <= seconds <= orig_end / 100:
+            return orig_end / 100
+    return None
 
 
 def _special(text):
@@ -241,7 +252,7 @@ def _segment_words(segment, vad):
         start = dtw if isinstance(dtw, (int, float)) and dtw >= 0 else (t0 / 10 if isinstance(t0, int) and t0 >= 0 else None)
         stop = t1 / 10 if isinstance(t1, int) and t1 >= 0 else None
         start = None if start is None else _map_time(start, vad) / 100
-        stop = None if stop is None else _map_time(stop, vad) / 100
+        stop = None if stop is None else _map_time(stop, vad, end=True) / 100
         glued = not text.startswith(" ") and words and (not text[:1].isalnum() or not words[-1]["text"][-1:].isspace())
         if glued and (words[-1]["text"][-1:].isalnum() or not text[:1].isalnum()):
             words[-1]["text"] += text.strip()
@@ -271,6 +282,10 @@ def _segment_words(segment, vad):
         stop = word["stop"] if word["stop"] is not None else following
         # Kata selesai saat kata berikutnya mulai, kecuali ada jeda (stop lebih awal).
         stop = min(max(stop, begin + 0.06), following if index + 1 < len(words) else seg_end)
+        # Tidak melewati akhir suara yang dideteksi VAD: caption hilang saat orang berhenti bicara.
+        limit = _speech_end(begin, vad)
+        if limit is not None:
+            stop = min(stop, max(limit, begin + 0.06))
         result.append({"text": word["text"], "start": begin, "end": max(stop, begin + 0.06)})
     return result
 
