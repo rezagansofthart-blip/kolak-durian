@@ -288,6 +288,33 @@ class Store:
         (self.dir / "profiles" / prof["dir"]).mkdir(parents=True, exist_ok=True)
         return prof
 
+    def restore_profile(self, folder_name, email=None):
+        """Kembalikan akun dari folder login yang masih ada tapi tidak tercatat (mis. daftar akun
+        hilang karena laptop mati). Login Google di folder itu tetap terpakai."""
+        with self.lock:
+            used = {p["id"] for p in self.profiles}
+            pid = folder_name[len("profile_"):]
+            if not re.fullmatch(r"[0-9a-f]{8}", pid) or pid in used:
+                pid = uuid.uuid4().hex[:8]
+            number = sum(1 for p in self.profiles if p.get("restored") and not p.get("email")) + 1
+            prof = {
+                "id": pid,
+                "name": email or f"Akun dipulihkan {number}",
+                "dir": folder_name,
+                "enabled": True,
+                "credits": None,
+                "depleted": False,
+                "last_checked": None,
+                "videos_made": 0,
+                "note": "Dipulihkan otomatis dari folder login yang masih ada.",
+                "restored": True,
+            }
+            if email:
+                prof["email"] = email
+            self.profiles.append(prof)
+            self.save(force_backup=True)
+        return prof
+
     def get_profile(self, pid):
         with self.lock:
             return next((p for p in self.profiles if p["id"] == pid), None)

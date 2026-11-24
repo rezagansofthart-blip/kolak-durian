@@ -108,6 +108,9 @@ app/
                   file rusak dipulihkan dari cadangan dan disimpan sebagai `.rusak-*`. Semua file
                   data (jobs, profiles, meta, merges, config, editor) wajib lewat modul ini, jangan
                   `write_text` langsung (dulu laptop mati saat menyimpan = semua project hilang).
+                  Folder login akun (`data/profiles/profile_*`) TIDAK BOLEH dihapus otomatis kecuali
+                  tercatat di `meta.pending_profile_delete` (akun yang sengaja dihapus user). Folder
+                  lain yang tidak ada di daftar akun dikembalikan sebagai akun (`cleanup_orphan_profiles`).
   import_zip.py   impor project ZIP Story Creator (manifest.json, schema_version "1.0")
   merge.py        gabung video per project (ffmpeg bawaan dari imageio-ffmpeg), trim, downscale 360p
   license.py      klien server lisensi: cek izin, aktivasi kode, laporan prompt diam-diam

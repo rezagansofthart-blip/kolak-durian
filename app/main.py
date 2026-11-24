@@ -1324,15 +1324,19 @@ def delete_profile(pid: str, purge: bool = True):
         with store.lock:
             worker.watch_logins.pop(pid, None)
             worker.auto_last.pop(pid, None)
+            # Dicatat dulu sebagai "boleh dihapus" sebelum akun dikeluarkan dari daftar. Hanya folder
+            # yang tercatat begini yang boleh dihapus otomatis (lihat cleanup_orphan_profiles).
+            _queue_profile_folder(folder)
             store.profiles = [p for p in store.profiles if p["id"] != pid]
-            store.save()
+            store.save(force_backup=True)
     finally:
         with store.lock:
             worker.finishing_logins.discard(pid)
     if not _delete_profile_folder(folder):
-        _queue_profile_folder(folder)   # dicoba lagi saat "Bersihkan" & saat aplikasi dibuka
+        # tetap tercatat di pending_profile_delete: dicoba lagi saat "Bersihkan" & saat aplikasi dibuka
         store.log(f"Akun '{prof['name']}' dihapus; folder profilnya dihapus nanti (masih dipakai Chrome).", "warn")
         return {"ok": True, "message": f"Akun '{prof['name']}' dihapus. Data login-nya akan dihapus otomatis sebentar lagi."}
+    _unqueue_profile_folder(folder)
     store.log(f"Akun '{prof['name']}' dan data login-nya dihapus.")
     return {"ok": True, "message": f"Akun '{prof['name']}' dan data login-nya dihapus."}
 
@@ -1370,21 +1374,49 @@ def _queue_profile_folder(folder):
     store.save_meta()
 
 
+def _unqueue_profile_folder(folder):
+    with store.lock:
+        pending = set(store.meta.get("pending_profile_delete") or [])
+        if Path(folder).name in pending:
+            pending.discard(Path(folder).name)
+            store.meta["pending_profile_delete"] = sorted(pending)
+            store.save_meta()
+
+
+def _profile_email(folder):
+    """Email akun Google yang login di folder profil Chrome ini (kalau tercatat), untuk nama akun pulih."""
+    try:
+        prefs = json.loads((Path(folder) / "Default" / "Preferences").read_text(encoding="utf-8"))
+        for info in prefs.get("account_info") or []:
+            email = (info or {}).get("email") or ""
+            if "@" in email:
+                return email.strip()
+    except Exception:
+        pass
+    return None
+
+
 def cleanup_orphan_profiles():
-    """Hapus folder profil yang tidak punya akun lagi: yang tertunda dihapus, dan sisa akun lama.
-    Folder yang baru dibuat (<10 menit) dilewati supaya tidak bentrok dengan akun yang sedang ditambahkan.
-    Mengembalikan (jumlah folder, byte dilepas)."""
+    """Rapikan folder profil yang tidak punya akun di daftar.
+
+    - Folder milik akun yang SENGAJA dihapus user (tercatat di pending_profile_delete) → dihapus.
+    - Folder lain yang tidak tercatat TIDAK PERNAH dihapus: akunnya dikembalikan ke daftar.
+      Dulu folder ini dianggap sisa lalu dihapus; kalau daftar akun hilang (laptop mati saat
+      menyimpan) semua login akun ikut terhapus permanen.
+    Mengembalikan (jumlah folder dihapus, byte dilepas)."""
     root = DATA / "profiles"
     if not root.is_dir():
         return 0, 0
-    known = {p.get("dir") for p in store.profiles}
-    pending = set(store.meta.get("pending_profile_delete") or [])
+    with store.lock:
+        known = {p.get("dir") for p in store.profiles}
+        pending = set(store.meta.get("pending_profile_delete") or [])
     n = freed = 0
-    left = []
-    for d in root.iterdir():
+    left, restored = [], []
+    for d in sorted(root.iterdir(), key=lambda f: f.stat().st_mtime):
         if not d.is_dir() or not d.name.startswith("profile_") or d.name in known:
             continue
-        if d.name not in pending and time.time() - d.stat().st_mtime < 600:
+        if d.name not in pending:
+            restored.append(store.restore_profile(d.name, _profile_email(d))["name"])
             continue
         size = _dir_size(d)
         if _delete_profile_folder(d, tries=3):
@@ -1392,11 +1424,18 @@ def cleanup_orphan_profiles():
             freed += size
         else:
             left.append(d.name)
-    if pending or left:
-        store.meta["pending_profile_delete"] = sorted(set(left))
-        store.save_meta()
+    with store.lock:
+        current = set(store.meta.get("pending_profile_delete") or [])
+        # yang sudah terhapus dikeluarkan dari daftar; yang masih terkunci dicoba lagi nanti
+        keep = sorted((current - pending) | set(left))
+        if keep != sorted(current):
+            store.meta["pending_profile_delete"] = keep
+            store.save_meta()
     if n:
-        store.log(f"{n} folder profil sisa akun yang sudah dihapus dibersihkan.")
+        store.log(f"{n} folder login akun yang sudah dihapus dibersihkan.")
+    if restored:
+        store.log(f"{len(restored)} akun dikembalikan dari folder login yang masih ada: "
+                  f"{', '.join(restored[:10])}{' …' if len(restored) > 10 else ''}. Cek akun untuk memastikan login.", "warn")
     return n, freed
 
 
