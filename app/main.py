@@ -833,6 +833,8 @@ def clean_storage():
             if busy_jobs and time.time() - f.stat().st_mtime < 600:
                 continue
             stats["freed"] += _remove(f)
+    # Editor Video: folder proyek yang kartunya sudah dihapus (video tambahan, musik, export, draft)
+    stats["freed"] += editor.cleanup_orphans()
     # cache akun: lewati akun yang Chrome-nya sedang dipakai (file cache-nya terkunci)
     in_use = {j.get("profile_id") for j in active if j.get("profile_id")}
     with store.lock:

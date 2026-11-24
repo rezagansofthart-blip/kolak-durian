@@ -6,13 +6,14 @@ import logging
 import re
 import shutil
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
 from .editor_captions import caption_setup_status, transcribe_scenes
@@ -27,6 +28,7 @@ _MUSIC_EXTENSIONS = {".mp3", ".m4a", ".wav", ".aac", ".flac", ".ogg", ".opus"}
 _MAX_MUSIC_BYTES = 150 * 1024 * 1024
 _SCENE_TYPES = {".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm"}
 _MAX_SCENE_BYTES = 512 * 1024 * 1024
+_MAX_BATCH_FILES = 50   # video per sekali pilih / seret
 _PREVIEW_CACHE = {"Cache-Control": "private, max-age=120"}
 _PROBE_POOL = ThreadPoolExecutor(max_workers=3, thread_name_prefix="video-editor-probe")
 _IDLE = {"status": "idle", "progress": 0}
@@ -165,6 +167,7 @@ class VideoEditor:
         self.router = APIRouter(prefix="/api/video-editor", dependencies=[Depends(require_local)])
         for path, handler, method in (
             ("/projects", self.projects, "GET"),
+            ("/projects/new", self.new_local_project, "POST"),
             ("/{project_key}", self.get_project, "GET"),
             ("/{project_key}", self.save_draft, "PUT"),
             ("/{project_key}", self.remove_project, "DELETE"),
@@ -190,6 +193,17 @@ class VideoEditor:
         with self.lock:
             return any(task["status"] == "running" and job_id in task["job_ids"]
                        for task in self.tasks.values())
+
+    # ---------------------------------------------------- proyek "video sendiri" (tanpa kartu Studio)
+    def _local_path(self):
+        return self.root / "local_projects.json"
+
+    def _local_projects(self):
+        rows = _read_json(self._local_path())
+        return {k: v for k, v in rows.items() if _KEY.fullmatch(k) and isinstance(v, dict)}
+
+    def _is_local(self, project_key):
+        return project_key in self._local_projects()
 
     def _metadata_path(self, project_key):
         if not _KEY.fullmatch(project_key):
@@ -249,11 +263,58 @@ class VideoEditor:
                 except OSError:
                     _LOG.debug("Daftar pembersihan proyek belum dapat disimpan.", exc_info=True)
 
+    def cleanup_orphans(self):
+        """Dipanggil oleh "Bersihkan": hapus folder & status Editor Video milik proyek yang kartunya sudah dihapus,
+        folder generasi lama (sisa reset/hapus), dan file sementara. Cache model caption (`speech/`) dibiarkan.
+        Mengembalikan jumlah byte yang dilepas."""
+        def size(path):
+            try:
+                return sum(f.stat().st_size for f in path.rglob("*") if f.is_file()) if path.is_dir() else path.stat().st_size
+            except OSError:
+                return 0
+
+        freed = 0
+        with self.store.lock, self.lock:
+            if self.busy():
+                return 0
+            live = {_project_key(j["project_id"]) for j in self.store.jobs if j.get("project_id")}
+            live |= set(self._local_projects())
+            current = {}
+            states = self.root / "project_state"
+            if states.is_dir():
+                for path in states.iterdir():
+                    key = path.stem
+                    if path.is_file() and path.suffix == ".json" and _KEY.fullmatch(key) and key in live:
+                        current[key] = _read_json(path).get("generation")
+                        continue
+                    if path.is_file() and (path.suffix == ".json" or path.name.endswith(".tmp")):
+                        freed += size(path)
+                        _remove_old(path)
+            projects = self.root / "projects"
+            if projects.is_dir():
+                for folder in projects.iterdir():
+                    key, _, generation = folder.name.partition("-")
+                    keep = key in live and (current.get(key) or "") == generation
+                    if keep or not folder.is_dir():
+                        continue
+                    n = size(folder)
+                    try:
+                        shutil.rmtree(folder)
+                        freed += n
+                    except OSError:
+                        _LOG.debug("Editor Video: folder masih dipakai: %s", folder)
+            for key in list(self.tasks):
+                if key[0] not in live:
+                    self.tasks.pop(key, None)
+        return freed
+
     def _change_project(self, project_key, generation, action):
         with self.export_lock, self.store.lock, self.lock:
             self._find_project_id(project_key)
             if self.busy() or self.paused():
                 raise HTTPException(409, "Tunggu proses Editor Video atau pembaruan selesai.")
+            if self._is_local(project_key):
+                return self._change_local(project_key, generation, action)
             metadata = self._project_metadata(project_key)
             previous = metadata.get("generation")
             self._check_generation(previous, generation)
@@ -278,6 +339,19 @@ class VideoEditor:
         self._cleanup_retired(project_key)
         return {"ok": True, "generation": next_generation}
 
+    def _change_local(self, project_key, generation, action):
+        """Proyek video sendiri: 'Hapus dari Editor' menghapus semuanya (video, musik, export, draft)."""
+        self._check_generation(self._project_metadata(project_key).get("generation"), generation)
+        if action != "remove":
+            raise HTTPException(409, "Proyek video sendiri tidak bisa dimulai dari awal. Hapus lalu buat proyek baru.")
+        rows = self._local_projects()
+        rows.pop(project_key, None)
+        _write_json(self._local_path(), rows)
+        for kind in ("export", "captions"):
+            self.tasks.pop((project_key, kind), None)
+        self.cleanup_orphans()
+        return {"ok": True, "generation": None, "deleted": True}
+
     def reset_project(self, project_key: str, generation: EditorGeneration = None):
         return self._change_project(project_key, generation, "reset")
 
@@ -288,6 +362,11 @@ class VideoEditor:
         return self._change_project(project_key, generation, "restore")
 
     def _plan(self, project_key, cfg):
+        local = self._local_projects().get(project_key)
+        if local is not None:
+            # semua scene berasal dari video yang diunggah (lihat _uploaded_scenes)
+            return {"project_id": f"local:{project_key}", "title": str(local.get("title") or "Proyek video")[:120],
+                    "scenes": []}
         try:
             with self.store.lock:
                 project_id = self._find_project_id(project_key)
@@ -299,6 +378,8 @@ class VideoEditor:
 
     def _find_project_id(self, project_key):
         self._metadata_path(project_key)
+        if self._is_local(project_key):
+            return f"local:{project_key}"
         for job in self.store.jobs:
             project_id = job.get("project_id")
             if project_id and _project_key(project_id) == project_key:
@@ -364,6 +445,15 @@ class VideoEditor:
                 rows.append({**item, "editor_key": project_key, "generation": metadata.get("generation")})
                 if metadata.get("retired"):
                     self._cleanup_retired(project_key)
+            for project_key, row in sorted(self._local_projects().items(), key=lambda kv: -float(kv[1].get("created") or 0)):
+                generation = self._project_metadata(project_key).get("generation")
+                folder = self._generation_folder(project_key, generation)
+                count = sum(1 for _ in _uploaded_scenes(folder, self._state(folder)))
+                available.append({
+                    "project_id": f"local:{project_key}", "title": str(row.get("title") or "Proyek video")[:120],
+                    "ready": count > 0, "scene_count": count, "completed_scenes": count, "missing_scenes": [],
+                    "merging": False, "editor_key": project_key, "generation": generation, "local": True,
+                })
         return {"projects": available, "removed": removed}
 
     def get_project(self, project_key: str):
@@ -381,6 +471,7 @@ class VideoEditor:
                 "caption_setup": caption_setup_status(self.caption_cache),
                 "font_groups": font_groups(),
                 "generation": self._project_metadata(project_key).get("generation"),
+                "local": self._is_local(project_key),
             }
 
     def save_draft(self, project_key: str, payload: dict, generation: EditorGeneration = None):
@@ -434,49 +525,95 @@ class VideoEditor:
             self.uploading = True
             return folder
 
-    def add_scene(self, project_key: str, file: UploadFile = File(...), generation: EditorGeneration = None):
+    @staticmethod
+    def _batch(file, files):
+        batch = [f for f in ([file] if file is not None else []) + list(files or []) if f is not None]
+        if not batch:
+            raise HTTPException(422, "Pilih minimal satu video.")
+        if len(batch) > _MAX_BATCH_FILES:
+            raise HTTPException(413, f"Maksimal {_MAX_BATCH_FILES} video sekali tambah.")
+        for f in batch:
+            if Path(_file_name(f)).suffix.lower() not in _SCENE_TYPES:
+                raise HTTPException(415, f"{_file_name(f) or 'File'}: pilih video MP4, MOV, atau WebM.")
+        # urutan awal mengikuti nama file (scene2 sebelum scene10)
+        natural = lambda f: [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", _file_name(f))]
+        return sorted(batch, key=natural)
+
+    def add_scene(self, project_key: str, file: UploadFile | None = File(None),
+                  files: list[UploadFile] | None = File(None), generation: EditorGeneration = None):
+        """Tambah satu atau banyak video dari PC ke linimasa (semua atau tidak sama sekali)."""
         cfg = self.get_cfg()
         self.check_access(cfg)
-        name = _file_name(file)
-        suffix = Path(name).suffix.lower()
-        if suffix not in _SCENE_TYPES:
-            raise HTTPException(415, "Pilih video MP4, MOV, atau WebM.")
+        batch = self._batch(file, files)
         plan, ffmpeg = self._prepared(project_key, cfg)
         folder = self._reserve_upload(project_key, generation)
-        item = {"id": uuid4().hex, "suffix": suffix, "name": name[:180]}
-        source = _asset_path(folder, item)
-        preview = _asset_path(folder, item, preview=True)
-        saved = False
+        items, written, saved = [], [], False
         try:
-            _write_upload(file, source, _MAX_SCENE_BYTES, "Ukuran video maksimal 512 MB per scene.")
-            try:
-                info = _media_info(ffmpeg, source)
-                if not (info["width"] and info["height"]):
-                    raise ValueError("File tidak berisi gambar video.")
-                if not info["preview_compatible"]:
-                    encode_scene_preview(ffmpeg, source, preview, info["duration"])
-            except (OSError, RuntimeError, ValueError):
-                raise HTTPException(422, "Video tidak dapat dibaca atau pratinjaunya gagal disiapkan.") from None
+            for upload in batch:
+                name = _file_name(upload)
+                item = {"id": uuid4().hex, "suffix": Path(name).suffix.lower(), "name": name[:180]}
+                source = _asset_path(folder, item)
+                preview = _asset_path(folder, item, preview=True)
+                written += [source, preview]
+                _write_upload(upload, source, _MAX_SCENE_BYTES, f"{name}: ukuran video maksimal 512 MB per scene.")
+                try:
+                    info = _media_info(ffmpeg, source)
+                    if not (info["duration"] > 0 and info["width"] and info["height"]):
+                        raise ValueError("File tidak berisi gambar video.")
+                    if not info["preview_compatible"]:
+                        encode_scene_preview(ffmpeg, source, preview, info["duration"])
+                except (OSError, RuntimeError, ValueError):
+                    raise HTTPException(422, f"{name}: video tidak dapat dibaca atau pratinjaunya gagal disiapkan.") from None
+                item.update(info, proxy=not info["preview_compatible"])
+                items.append(item)
             with self.store.lock, self.lock:
                 self._check_scenes(plan["scenes"], self._plan(project_key, cfg)["scenes"])
                 state = self._state(folder)
                 rows = _asset_rows(state)
-                numbered = [row["order"] for row in rows if type(row.get("order")) is int]
-                order = max([MAX_PROJECT_SCENES, *numbered]) + 1
-                item.update(info, order=order, proxy=not info["preview_compatible"])
-                new_state = {**state, "scene_assets": [*rows, item]}
+                order = max([MAX_PROJECT_SCENES, *[r["order"] for r in rows if type(r.get("order")) is int]])
+                for item in items:
+                    order += 1
+                    item["order"] = order
+                new_state = {**state, "scene_assets": [*rows, *items]}
                 scenes = self._all_scenes(plan, folder, new_state)
                 draft = normalize_draft(state.get("draft"), scenes, self._music(state, folder, project_key))
                 _write_json(folder / "draft.json", {**new_state, "draft": draft})
                 saved = True
                 public = [self._public_scene(project_key, scene) for scene in scenes]
-                return {"scenes": public, "draft": draft, "scene": public[-1]}
+                added = {item["order"] for item in items}
+                return {"scenes": public, "draft": draft,
+                        "scene": next((s for s in public if s["order"] in added), public[-1]),
+                        "added": len(items)}
         finally:
             if not saved:
-                _remove_old(source)
-                _remove_old(preview)
+                for path in written:
+                    _remove_old(path)
             with self.lock:
                 self.uploading = False
+
+    def new_local_project(self, files: list[UploadFile] = File(...), title: str = Form("")):
+        """'Proyek baru dari video': buat proyek editor dari video PC tanpa generate di Flow."""
+        cfg = self.get_cfg()
+        self.check_access(cfg)
+        batch = self._batch(None, files)
+        name = re.sub(r"\s+", " ", title or Path(_file_name(batch[0])).stem or "Proyek video").strip()[:120]
+        key = hashlib.sha256(f"local:{uuid4().hex}".encode()).hexdigest()
+        with self.lock:
+            if self.busy():
+                raise HTTPException(409, "Tunggu proses Editor Video yang sedang berjalan.")
+            rows = self._local_projects()
+            rows[key] = {"title": name or "Proyek video", "created": time.time()}
+            _write_json(self._local_path(), rows)
+        try:
+            self.add_scene(key, None, batch)
+        except BaseException:
+            with self.lock:
+                rows = self._local_projects()
+                rows.pop(key, None)
+                _write_json(self._local_path(), rows)
+            self.cleanup_orphans()
+            raise
+        return {"ok": True, "editor_key": key, "title": name}
 
     def add_music(self, project_key: str, file: UploadFile = File(...), generation: EditorGeneration = None):
         cfg = self.get_cfg()

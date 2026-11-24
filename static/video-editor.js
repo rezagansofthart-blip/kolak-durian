@@ -98,6 +98,8 @@
     toggle("veProjectActions", Boolean(state.project));
     toggle("veRestoreOpen", state.removedProjects.length > 0);
     byId("veResetProject").disabled = blocked;
+    byId("veResetProject").classList.toggle("hidden", Boolean(state.project?.local));
+    byId("veNewProject").disabled = blocked || state.busy;
     byId("veDeleteProject").disabled = blocked;
     byId("veRestoreOpen").disabled = blocked;
   }
@@ -116,7 +118,9 @@
     byId("veProjectDialogTitle").textContent = projectActions[action].title;
     byId("veProjectDialogMessage").textContent = restoring
       ? "Pilih proyek dari Studio untuk membuat draf baru."
-      : `Draf “${state.project.title}”, musik, klip tambahan, teks, caption, dan hasil ekspor di Editor akan dihapus. Video di Studio dan MP4 yang sudah disimpan tetap tersedia.`;
+      : state.project.local
+        ? `Proyek “${state.project.title}” beserta semua video, musik, teks, caption, dan hasil ekspor di Editor akan dihapus permanen. MP4 yang sudah disimpan di Downloads tetap aman.`
+        : `Draf “${state.project.title}”, musik, klip tambahan, teks, caption, dan hasil ekspor di Editor akan dihapus. Video di Studio dan MP4 yang sudah disimpan tetap tersedia.`;
     toggle("veRestoreField", restoring);
     if (restoring) {
       restorePicker.replaceChildren(...state.removedProjects.map((project) => new Option(project.title, project.project_id)));
@@ -300,7 +304,7 @@
       } else if (state.removedProjects.length) {
         showEmpty("Siap mulai lagi", "Pilih Mulai lagi dari Studio untuk membuat draf baru dari video sumber.");
       } else {
-        showEmpty("Belum ada proyek siap diedit", "Impor ZIP di Studio dan selesaikan semua scene proyek.");
+        showEmpty("Belum ada proyek siap diedit", "Impor ZIP di Studio dan selesaikan semua scene proyek, atau buat proyek dari video di PC.");
       }
     } catch (err) {
       if (request !== state.projectRequest) return;
@@ -1534,16 +1538,51 @@
     }
   }
 
-  async function uploadScene(file) {
-    if (!file || !active() || state.busy) return;
+  const VIDEO_FILE = /\.(mp4|mov|webm)$/i;
+
+  function videoFiles(list) {
+    const files = [...(list || [])];
+    const ok = files.filter((file) => VIDEO_FILE.test(file.name));
+    if (files.length && ok.length < files.length) toast(`${files.length - ok.length} file dilewati: hanya MP4, MOV, atau WebM.`, "err");
+    return ok;
+  }
+
+  // "Proyek dari video": proyek editor baru dari video di PC, tanpa generate di Flow
+  async function newProjectFromVideos(list) {
+    const files = videoFiles(list);
+    if (!files.length || state.busy || projectActionsBlocked()) return;
+    if (files.length > 50) { toast("Maksimal 50 video sekali pilih.", "err"); return; }
+    pause();
+    if (state.project && await saveDraft() === false) return;
+    const button = byId("veNewProject");
+    button.disabled = true;
+    saveStatus(`Menyiapkan ${files.length} video…`);
+    try {
+      const data = new FormData();
+      for (const file of files) data.append("files", file, file.name);
+      const response = await api("/api/video-editor/projects/new", { method: "POST", body: data });
+      await loadProjects(`local:${response.editor_key}`, true);
+      toast(`Proyek “${response.title}” dibuat dari ${files.length} video.`, "ok");
+    } catch (error) {
+      saveStatus("Proyek gagal dibuat", true);
+      toast(error.message, "err");
+    } finally {
+      button.disabled = false;
+      byId("veNewFiles").value = "";
+    }
+  }
+
+  async function uploadScene(list) {
+    const files = videoFiles(list instanceof File ? [list] : list);
+    if (!files.length || !active() || state.busy) return;
     const project = state.project;
     pause();
     setBusy(true);
     try {
       if (!await saveDraft()) return;
-      saveStatus("Menambahkan scene…");
+      saveStatus(files.length > 1 ? `Menambahkan ${files.length} video…` : "Menambahkan scene…");
       const data = new FormData();
-      data.append("file", file);
+      for (const file of files) data.append("files", file, file.name);
       const response = await api(path("/scenes"), { method: "POST", headers: generationHeaders(project), body: data });
       if (project !== state.project) return;
       const orders = new Set(project.scenes.map((scene) => scene.order));
@@ -1555,7 +1594,7 @@
       recalculate();
       if (added) selectScene(added.order);
       renderAll();
-      saveStatus("Scene ditambahkan");
+      saveStatus(files.length > 1 ? `${files.length} video ditambahkan` : "Scene ditambahkan");
     } catch (error) {
       saveStatus("Scene gagal ditambahkan");
       toast(error.message, "err");
@@ -1863,7 +1902,38 @@
     if (id) loadProjects(id);
   });
   byId("veMusicFile").addEventListener("change", (event) => uploadMusic(event.target.files[0]));
-  byId("veSceneFile").addEventListener("change", (event) => uploadScene(event.target.files[0]));
+  byId("veSceneFile").addEventListener("change", (event) => uploadScene(event.target.files));
+  byId("veNewProject").addEventListener("click", () => byId("veNewFiles").click());
+  byId("veEmptyNew").addEventListener("click", () => byId("veNewFiles").click());
+  byId("veNewFiles").addEventListener("change", (event) => newProjectFromVideos(event.target.files));
+  // Seret & lepas video dari folder Windows: ke linimasa proyek yang terbuka, atau jadi proyek baru
+  const editorPage = byId("page-editor");
+  const hasFiles = (event) => [...(event.dataTransfer?.types || [])].includes("Files");
+  let dragDepth = 0;
+  editorPage.addEventListener("dragenter", (event) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    dragDepth++;
+    editorPage.classList.add("ve-dragging");
+  });
+  editorPage.addEventListener("dragover", (event) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  });
+  editorPage.addEventListener("dragleave", (event) => {
+    if (!hasFiles(event)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) editorPage.classList.remove("ve-dragging");
+  });
+  editorPage.addEventListener("drop", (event) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    dragDepth = 0;
+    editorPage.classList.remove("ve-dragging");
+    if (active()) uploadScene(event.dataTransfer.files);
+    else newProjectFromVideos(event.dataTransfer.files);
+  });
   byId("veTimelineMusic").addEventListener("click", () => {
     selectTab("music");
     byId("veMusicFile").click();

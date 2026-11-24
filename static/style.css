@@ -67,7 +67,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .rail-report-btn svg { width: 17px; height: 17px; color: var(--lime); }
 .rail-report-btn span { display: grid; gap: 1px; min-width: 0; line-height: 1.2; }
 .rail-report-btn b { color: #eef6ea; font-size: 12.5px; font-weight: 650; }
-.rail-report-btn small { font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail-report-btn small { font-size: 10.5px; line-height: 1.25; }
 .rail-report-btn:hover:not(:disabled) { background: #263e31; border-color: #5a7a62; }
 .rail-report-btn:focus-visible { outline-color: var(--lime); }
 .rail-foot { display: flex; align-items: center; gap: 8px; padding: 15px 6px 0; border-top: 1px solid #3a5042; color: var(--rail-muted); font-size: 11px; }
