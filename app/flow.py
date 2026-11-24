@@ -1095,7 +1095,14 @@ class FlowRunner:
             time.sleep(0.4)
 
     def generate_image(self, prompt, refs, orientation, dest, timeout_sec=300):
-        """Buat 1 gambar (x1) dari prompt + gambar referensi (mis. master), lalu unduh 1K ke dest."""
+        """Buat 1 gambar (x1) dari prompt + gambar referensi (mis. master), lalu unduh 1K ke dest.
+        Tiap gambar di project Flow sendiri. Tombol 'Project baru' hanya ada di beranda Flow, jadi kalau
+        sesi masih di dalam project (mis. baru membuat gambar master) → kembali ke beranda dulu."""
+        if "/project/" in (self.p.url or ""):
+            self.check()
+            self.p.goto(self.cfg["flow_url"], wait_until="domcontentloaded")
+            self.visible(self.ui["new_project"], timeout=20000)
+            self.dismiss_popups()
         self.new_project()
         self.apply_image_settings(orientation)
         if refs:
