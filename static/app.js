@@ -1061,6 +1061,7 @@ document.addEventListener("click", async (e) => {
       toast("Chrome dibuka. Masuk ke Google sampai Flow terbuka, lalu klik Selesai login.", "ok");
       go("accounts");
     }
+    if (a === "uninstall") { openUninstall(); return; }
     if (a === "import-old") {
       const c = await api("/api/import-old");
       if (!c.candidates.length) { toast("Kolak Durian versi lama tidak ditemukan di Downloads, Desktop, atau Documents.", "err"); return; }
@@ -1396,5 +1397,57 @@ $("#updateNow")?.addEventListener("click", async () => {
     ui.startingUpdate = false;
     renderLicense(ui.state?.license || {});
     refresh();
+  }
+});
+
+/* ---------------- uninstall dari aplikasi (Pengaturan → Data) ---------------- */
+function unPick() {
+  const choice = document.querySelector('input[name="unChoice"]:checked').value;
+  const remove = choice === "remove";
+  document.querySelectorAll(".un-choice").forEach((el) => el.classList.toggle("on", el.dataset.c === choice));
+  $("#unExtra").classList.toggle("hidden", !remove);
+  $("#unGo").classList.toggle("danger", remove);
+  $("#unGo").textContent = remove ? "Hapus data & uninstall" : "Uninstall";
+  $("#unGo").disabled = !$("#uninstallDialog").dataset.ok || (remove && !$("#unSure").checked);
+}
+
+async function openUninstall() {
+  const dlg = $("#uninstallDialog");
+  $("#uninstallForm").reset();
+  $("#unError").textContent = "";
+  dlg.dataset.ok = "";
+  $("#unBusy").classList.add("hidden");
+  unPick();
+  dlg.showModal();
+  try {
+    const info = await api("/api/uninstall");
+    if (!info.available) {
+      $("#unError").textContent = "Uninstall dari sini hanya untuk Kolak Durian yang dipasang dengan installer.";
+    } else {
+      dlg.dataset.ok = "1";
+    }
+    if (info.active_jobs) {
+      $("#unBusy").textContent = `Masih ada ${info.active_jobs} video yang antre atau sedang dibuat. Prosesnya akan berhenti kalau Anda lanjut uninstall.`;
+      $("#unBusy").classList.remove("hidden");
+    }
+  } catch (e) {
+    $("#unError").textContent = e.message;
+  }
+  unPick();
+}
+
+document.querySelectorAll('#uninstallForm input').forEach((i) => i.addEventListener("change", unPick));
+$("#unCancel").addEventListener("click", () => $("#uninstallDialog").close());
+$("#uninstallForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const remove = document.querySelector('input[name="unChoice"]:checked').value === "remove";
+  $("#unGo").disabled = true;
+  $("#unGo").textContent = "Memulai uninstall…";
+  try {
+    await post("/api/uninstall", { remove_data: remove, remove_videos: remove && $("#unVideos").checked });
+    $("#uninstallForm").innerHTML = `<h3>Menghapus Kolak Durian…</h3><p class="muted">${remove ? "Aplikasi dan datanya" : "Aplikasinya"} sedang dihapus. Jendela ini akan tertutup sendiri.</p>`;
+  } catch (e) {
+    $("#unError").textContent = e.message;
+    unPick();
   }
 });

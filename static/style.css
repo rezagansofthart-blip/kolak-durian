@@ -441,3 +441,20 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .001ms !important; transition-duration: .001ms !important; }
 }
 
+/* Uninstall dari aplikasi (Pengaturan → Data) */
+.un-dialog .modal-card { width: min(520px, 94vw); display: flex; flex-direction: column; gap: 10px; }
+.un-choice { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border: 1.5px solid var(--line); border-radius: 13px; background: var(--paper); cursor: pointer; transition: border-color .15s, background .15s; }
+.un-choice:hover { border-color: var(--line-strong); }
+.un-choice input { margin: 3px 0 0; width: 17px; height: 17px; accent-color: var(--forest); }
+.un-choice b { display: block; font-size: 13.5px; }
+.un-choice span { color: var(--muted); font-size: 12.5px; }
+.un-choice.on { border-color: var(--forest); background: var(--tint); }
+.un-choice.danger input { accent-color: var(--red); }
+.un-choice.danger.on { border-color: var(--red); background: #f7e9e8; }
+.un-badge { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 99px; background: var(--lime); color: var(--forest); font-size: 10.5px; font-style: normal; font-weight: 650; vertical-align: 1px; }
+.un-extra { display: flex; flex-direction: column; gap: 8px; margin-left: 30px; }
+.un-extra.hidden { display: none; }
+.un-check { display: flex; gap: 9px; align-items: flex-start; font-size: 12.5px; cursor: pointer; }
+.un-check input { margin: 2px 0 0; width: 16px; height: 16px; accent-color: var(--red); }
+.un-note { margin: 0; font-size: 12px; }
+.un-dialog .primary-btn.danger { background: var(--red); border-color: var(--red); }

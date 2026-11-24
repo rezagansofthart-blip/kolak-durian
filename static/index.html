@@ -407,6 +407,7 @@
       <div class="set-card">
         <h3>Data</h3>
         <div class="set-row"><div><b>Impor akun dari Kolak Durian versi lama</b><span>Bawa akun, riwayat, dan pengaturan dari versi folder/.bat di komputer ini. Data di versi ini akan ditimpa.</span></div><button type="button" class="ghost-btn" data-action="import-old">Impor sekarang</button></div>
+        <div class="set-row"><div><b>Uninstall Kolak Durian</b><span>Hapus aplikasi dari komputer ini. Anda bisa memilih tetap menyimpan akun Flow dan data, atau menghapus semuanya.</span></div><button type="button" class="danger-btn" data-action="uninstall">Uninstall…</button></div>
       </div>
       <div class="set-actions"><button class="primary-btn" type="submit">Simpan pengaturan</button></div>
     </form>
@@ -426,6 +427,25 @@
     </div>
   </div>
 </div>
+
+<dialog class="merge-dialog un-dialog" id="uninstallDialog" aria-labelledby="unTitle">
+  <form class="modal-card" id="uninstallForm">
+    <h3 id="unTitle">Uninstall Kolak Durian</h3>
+    <p class="muted">Aplikasinya akan dihapus dari komputer ini. Bagaimana dengan data Kolak Durian?</p>
+    <label class="un-choice on" data-c="keep"><input type="radio" name="unChoice" value="keep" checked>
+      <div><b>Simpan data <i class="un-badge">Disarankan</i></b><span>Akun Flow tetap login, riwayat project, pengaturan, dan lisensi tetap ada. Kalau Kolak Durian dipasang lagi, semuanya langsung bisa dipakai.</span></div></label>
+    <label class="un-choice danger" data-c="remove"><input type="radio" name="unChoice" value="remove">
+      <div><b>Hapus semua data</b><span>Menghapus akun Flow beserta login-nya, riwayat project, pengaturan, lisensi lokal, dan video internal dari komputer ini.</span></div></label>
+    <div class="un-extra hidden" id="unExtra">
+      <label class="un-check"><input type="checkbox" id="unVideos"><span>Hapus juga video yang sudah diunduh (hanya video buatan Kolak Durian di Downloads atau folder unduhan pilihan Anda)</span></label>
+      <label class="un-check"><input type="checkbox" id="unSure"><span><b>Saya mengerti</b> semua akun Flow harus ditambahkan dan login ulang kalau Kolak Durian dipasang lagi.</span></label>
+    </div>
+    <p class="attach-hint hidden" id="unBusy"></p>
+    <p class="muted un-note">Akun Google dan kredit Flow Anda tidak terpengaruh.</p>
+    <p class="form-error" id="unError" role="alert"></p>
+    <div class="modal-actions"><button type="button" class="ghost-btn" id="unCancel">Batal</button><button type="submit" class="primary-btn" id="unGo">Uninstall</button></div>
+  </form>
+</dialog>
 
 <dialog class="merge-dialog" id="mergeDialog" aria-labelledby="mergeTitle">
   <form class="modal-card" id="mergeForm">

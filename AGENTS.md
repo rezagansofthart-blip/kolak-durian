@@ -249,6 +249,16 @@ menambal file secara otomatis.
 - [ ] Tidak ada data pribadi, token, email, atau file dari folder `data/`.
 - [ ] Deskripsi PR: apa yang diubah, kenapa, bagaimana diuji.
 
+## 13. Uninstall dengan tampilan aplikasi (dibuat di 1.15.0)
+
+- **Dari aplikasi:** Pengaturan → Data → *Uninstall…* membuka jendela pilihan (simpan data / hapus semua
+  data, + hapus salinan video). `POST /api/uninstall` menjalankan `unins000.exe /SILENT /KDDATA=keep|remove|remove_videos`.
+- **Dari Windows (Aplikasi & fitur):** uninstaller menjalankan `KolakDurian.exe --uninstall-dialog`
+  (`app/uninstall_ui.py`): jendela Chrome mode aplikasi dengan pilihan yang sama. Kode keluar 10 simpan,
+  11 hapus data, 12 hapus data + video, 2 batal. Kode lain (mis. Chrome tidak ada) → dialog Windows lama
+  di `InitializeUninstall` tetap dipakai sebagai cadangan. Jangan hapus cadangan itu.
+- `/SILENT` tanpa `/KDDATA` tetap berarti **simpan data** (dipakai update otomatis dan uji GitHub).
+
 ## 12. Gambar → video dan input video di Editor (dibuat di 1.14.0)
 
 ### Generate gambar di Flow lalu langsung jadi video

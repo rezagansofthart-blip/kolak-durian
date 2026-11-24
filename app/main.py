@@ -1516,6 +1516,42 @@ def import_old_now(payload: dict = Body(default={})):
     return {"ok": True, "accounts": n, "from": str(src)}
 
 
+# ------------------------------------------------------------------ uninstall dari aplikasi
+def _uninstaller():
+    """unins000.exe buatan Inno Setup di folder program (hanya ada di versi yang dipasang dengan installer)."""
+    if not FROZEN:
+        return None
+    found = sorted(Path(sys.executable).parent.glob("unins*.exe"), key=lambda f: f.stat().st_mtime)
+    return found[-1] if found else None
+
+
+@app.get("/api/uninstall")
+def uninstall_info():
+    with store.lock:
+        active = sum(1 for j in store.jobs if j["status"] == "queued" or j["status"] in RUNNING_STATES)
+    return {"available": _uninstaller() is not None, "active_jobs": active}
+
+
+@app.post("/api/uninstall")
+def start_uninstall(payload: dict = Body(default={})):
+    """Jalankan uninstaller dengan pilihan dari jendela di aplikasi (tanpa dialog Windows lagi).
+    Uninstaller menutup Kolak Durian dan Chrome-nya sendiri, lalu menghapus data sesuai pilihan."""
+    exe = _uninstaller()
+    if exe is None:
+        raise HTTPException(400, "Uninstall dari aplikasi hanya untuk Kolak Durian yang dipasang dengan installer.")
+    mode = "keep"
+    if payload.get("remove_data"):
+        mode = "remove_videos" if payload.get("remove_videos") else "remove"
+    flags = 0x00000008 | 0x00000200 if sys.platform.startswith("win") else 0  # DETACHED | NEW_PROCESS_GROUP
+    try:
+        subprocess.Popen([str(exe), "/SILENT", "/NORESTART", f"/KDDATA={mode}"], cwd=str(exe.parent),
+                         creationflags=flags, close_fds=True)
+    except OSError:
+        raise HTTPException(500, "Uninstaller tidak bisa dijalankan.") from None
+    store.log(f"Uninstall dimulai dari aplikasi (data: {'disimpan' if mode == 'keep' else 'dihapus'}).", "warn")
+    return {"ok": True, "mode": mode}
+
+
 # ------------------------------------------------------------------ mulai ulang (memuat kode terbaru)
 def _merge_or_update_active():
     with store.lock:
