@@ -242,49 +242,32 @@ menambal file secara otomatis.
 - [ ] Tidak ada data pribadi, token, email, atau file dari folder `data/`.
 - [ ] Deskripsi PR: apa yang diubah, kenapa, bagaimana diuji.
 
-## 12. Rencana fitur (BELUM DIKERJAKAN — tunggu perintah pemilik)
+## 12. Gambar → video dan input video di Editor (dibuat di 1.14.0)
 
-### Generate gambar di Flow lalu langsung jadi video (dicatat 24 Nov 2026)
-Pemilik meminta ini **dicatat dulu, jangan dikerjakan**. Tanpa PRD; keputusan di bawah sudah disepakati.
+### Generate gambar di Flow lalu langsung jadi video
+- **ZIP**: scene dengan `storyboard` memakai file itu; scene dengan `image_prompt` (file .txt) saja → gambar dibuat
+  dulu di Flow. Boleh dicampur. `master_prompt` (.txt) dipakai kalau tidak ada `master_reference`: gambar master dibuat
+  **sekali** di awal (status di `meta.json → image_masters[project_id]`, bukan kartu) lalu jadi referensi semua scene.
+- **Setelan Flow** (`FlowRunner.apply_image_settings` / `generate_image`, dicek di Flow asli 24 Nov 2026): radio
+  Gambar/Image, rasio dari ZIP (9:16/16:9), x1, model "Nano Banana 2.1" (tanpa cadangan model video), 0 kredit.
+  Hasil `flow-image-tile` (proses: `flow-pending-tile`), unduh "Download → 1K Ukuran asli".
+- **Kolom job**: `image_prompt`, `image_status` (`pending` → `review`/`done`), `image_file`, `image_history` (maks. 5),
+  `image_profile_id`, `image_master`, `image_tried`. `images` diisi worker setelah gambar jadi
+  (frames: `[gambar]`, ingredients: `[master, gambar]`). Satu kartu per scene; chip tahap Gambar/Video.
+- **Akun**: `Worker._pick_image_profile` — akun yang sudah mengerjakan scene proyek ini diisi sampai
+  `images_per_account` (bawaan 4) baru pindah akun; jatah `image_daily_limit` (bawaan 40) per akun per hari dihitung di
+  profil (`images_used`, `images_day`, `image_limited`) dan reset di jam reset harian. `ImageLimit` → tandai akun, pindah.
+- **Revisi**: `POST /api/jobs/{id}/image/regenerate` (prompt sama/baru), `/image/approve`, `/image/use` (riwayat),
+  `/api/images/approve-all`. Pengaturan `review_images` (bawaan mati) = berhenti di "Tinjau gambar".
+- **Bersihkan**: gambar scene, riwayat, dan master proyek yang sudah dihapus ikut dibuang.
+- **Belum dilihat langsung**: teks pesan batas 40 gambar (dicocokkan longgar lewat `image_limit_texts`, ID + EN).
+- **Skill Story Creator v3.6**: pilihan "Gambar dibuat di Kolak Durian" → `image_prompts/master.txt` +
+  `image_prompts/scene_XX.txt`, validator menerima mode ini.
 
-- **ZIP**: per scene berisi prompt gambar + prompt video. Satu pengimpor menerima dua jenis isi dan boleh dicampur:
-  scene dengan file gambar → langsung dipakai; scene dengan prompt gambar saja → gambar dibuat dulu di Flow.
-- **Gambar master** (konsistensi karakter): satu per proyek, **mengikuti isi ZIP** tanpa pengaturan tambahan —
-  ada file master → dipakai; hanya prompt master → dibuat sekali di Flow di awal lalu jadi referensi semua scene;
-  tidak ada keduanya → tanpa master. Master yang sudah dibuat disimpan supaya tidak dibuat ulang saat pindah akun/ulang.
-- **Setelan gambar di Flow**: model **Nano Banana 2.1**; rasio gambar **mengikuti `aspect_ratio` ZIP** (9:16 atau 16:9),
-  sama dengan rasio videonya.
-- **Pembagian akun**: satu akun mengerjakan **4 scene berbeda, masing-masing 1 gambar** (jatah terpakai 4 gambar per
-  akun), lalu scene berikutnya pindah ke akun lain. Contoh 18 scene → 5 akun (4+4+4+4+2). Angka 4 dijadikan pengaturan
-  "Gambar per akun" (bawaan 4). Akun berjalan paralel sesuai `max_parallel`.
-- **Batas Flow**: gambar tidak memakai kredit, tapi maksimal **40 gambar per akun per hari**. Hitung per akun per hari
-  (terpisah dari kredit video); kalau Flow menampilkan pesan batas atau hitungan sudah 40 → tandai "Batas gambar habis",
-  pindah akun, ulangi gambar yang gagal; tanda hilang saat batas harian direset.
-- **Revisi gambar cacat**: bawaan **otomatis penuh** (gambar → video tanpa berhenti). Sakelar Pengaturan
-  "Tinjau gambar sebelum video" (bawaan mati): berhenti di status "Menunggu persetujuan gambar" dengan pilihan Setujui /
-  Buat ulang gambar / Edit prompt gambar / Ganti gambar sendiri, plus "Setujui semua". Riwayat gambar disimpan.
-  Setelah video jadi tetap bisa revisi lewat Edit prompt & gambar.
-- **Tampilan**: tidak ada tab baru. **Satu kartu per scene** di antrean yang sama: tahap "Gambar" (membuat → gambar jadi,
-  thumbnail = gambar) lalu tahap "Video" (thumbnail berganti video). Chip tahap Gambar/Video; filter "Menunggu gambar" dan
-  tombol "Setujui semua" hanya muncul saat mode tinjau menyala.
-- **Gambar jelek → selalu bisa diperbaiki** (mode otomatis maupun tinjau, sebelum atau sesudah video jadi), langsung dari
-  kartu: **Buat ulang gambar** (prompt sama, hanya memakai jatah gambar) dan **Edit prompt gambar** (ubah lalu generate
-  ulang). Kalau videonya sudah jadi, setelah gambar baru disetujui/jadi → video scene itu dibuat ulang. Gambar lama masuk
-  riwayat dan bisa dipilih kembali.
-- **Belum dicek di Flow asli** (lakukan pertama kali, lewat Chrome pemilik): tombol/alur pembuatan gambar, apakah gambar
-  referensi bisa dipakai saat membuat gambar, apakah generate x4 dihitung 1 atau 4 gambar, teks pesan batas 40 gambar
-  (Indonesia + Inggris).
-- **Skill Story Creator** perlu diperbarui supaya menulis format ZIP baru (prompt gambar + prompt video per scene).
-- Urutan kerja: cek Flow → format ZIP & pembagian akun → otomasi gambar di Flow → sambung ke video → uji & rilis.
-
-### Editor Video: masukkan video sendiri dari PC (dicatat 24 Nov 2026)
-Pemilik meminta ini **dicatat dulu, jangan dikerjakan**. Kondisi sekarang: tombol "+ Tambah scene" di Linimasa sudah bisa
-menambah 1 video (MP4/MOV/WEBM) dari PC (`POST /api/video-editor/{project}/scenes`), tapi hanya di proyek yang videonya
-dibuat di aplikasi, dan satu per satu.
-
-- **Proyek baru dari video PC**: tombol "Proyek baru dari video" di Editor Video → pilih beberapa video sekaligus →
-  proyek editor langsung jadi tanpa generate di Flow; musik, caption, teks, dan export berjalan seperti biasa.
-- **Pilih banyak video sekaligus** di "+ Tambah scene"; urutan awal mengikuti nama file, bisa digeser di linimasa.
-- **Seret & lepas** video dari folder Windows langsung ke linimasa.
-- Tidak bergantung pada Flow → bisa diuji di mode demo tanpa akun. File video ikut terhapus saat proyek editor dihapus
-  atau "Bersihkan" (jangan menumpuk sebagai cache).
+### Editor Video: video sendiri dari PC
+- "+ Proyek dari video": proyek editor tanpa kartu Studio, disimpan di `video_editor/local_projects.json`
+  (`POST /api/video-editor/projects/new`). "Hapus dari Editor" menghapus semuanya; "Mulai dari awal" disembunyikan.
+- "+ Tambah scene" menerima banyak video sekaligus (urut nama file, semua atau tidak sama sekali); seret & lepas ke
+  halaman editor.
+- **Bersihkan** (`VideoEditor.cleanup_orphans`) menghapus folder/status editor milik proyek yang kartunya sudah dihapus,
+  folder generasi lama, dan file sementara; cache model caption (`speech/`) dibiarkan.

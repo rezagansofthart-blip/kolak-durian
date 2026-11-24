@@ -3,6 +3,12 @@
 Isi ZIP: manifest.json, master_reference.png, storyboards/scene_XX.png,
 prompts/scene_XX.txt, dan dialogue/scene_XX.json (opsional).
 
+Sejak 1.14.0 gambar bisa dibuat di Flow (Nano Banana 2.1) sebelum video:
+- scene tanpa `storyboard` tapi punya `image_prompt` (file .txt) → gambar scene dibuat dulu di Flow;
+  scene dengan `storyboard` tetap memakai file itu (boleh dicampur dalam satu ZIP).
+- `master_prompt` (file .txt) di manifest dipakai kalau tidak ada `master_reference`: gambar master dibuat
+  sekali di awal lalu jadi referensi semua gambar scene (dan bahan video di mode ingredients).
+
 Modul ini hanya mem-parse dan memvalidasi isi ZIP. Penulisan gambar ke folder
 uploads dan pembuatan job dilakukan server supaya bisa dites tanpa memanggil Flow.
 """
@@ -189,15 +195,28 @@ def parse_zip(raw_zip, cfg):
         if outputs < 1 or outputs > MAX_OUTPUTS:
             raise ZipImportError(f"outputs_per_scene harus 1–{MAX_OUTPUTS}.")
 
+        def read_text(name, field):
+            name = _safe_path(name, field)
+            try:
+                text = _read_entry(zf, name, MAX_PROMPT_BYTES).decode("utf-8-sig").strip()
+            except UnicodeDecodeError:
+                raise ZipImportError(f"Prompt bukan UTF-8: {name}") from None
+            if not text:
+                raise ZipImportError(f"Prompt kosong: {name}")
+            return text
+
         master = None
+        master_prompt = None
         master_name = manifest.get("master_reference")
         if master_name:
             master_name = _safe_path(master_name, "master_reference")
             master_data = _read_entry(zf, master_name)
             master = {"name": master_name, "data": master_data,
                       "suffix": _image_suffix(master_name, master_data)}
-        if mode == "ingredients" and not master:
-            raise ZipImportError("Mode ingredients wajib menyertakan master_reference.")
+        elif manifest.get("master_prompt"):
+            master_prompt = read_text(manifest["master_prompt"], "master_prompt")
+        if mode == "ingredients" and not master and not master_prompt:
+            raise ZipImportError("Mode ingredients wajib menyertakan master_reference atau master_prompt.")
         if mode == "frames" and not manifest.get("scenes"):
             raise ZipImportError("Mode frames butuh storyboard.")
 
@@ -226,9 +245,16 @@ def parse_zip(raw_zip, cfg):
                 raise ZipImportError(f"order scene duplikat: {order}")
             seen_orders.add(order)
 
-            storyboard_name = _safe_path(item.get("storyboard"), f"{sid}.storyboard")
+            image_prompt = None
+            if item.get("storyboard"):
+                storyboard_name = _safe_path(item.get("storyboard"), f"{sid}.storyboard")
+                storyboard_data = _read_entry(zf, storyboard_name)
+            elif item.get("image_prompt"):
+                storyboard_name, storyboard_data = None, None
+                image_prompt = read_text(item["image_prompt"], f"{sid}.image_prompt")
+            else:
+                raise ZipImportError(f"{sid}: isi storyboard (file gambar) atau image_prompt (prompt gambar).")
             prompt_name = _safe_path(item.get("prompt"), f"{sid}.prompt")
-            storyboard_data = _read_entry(zf, storyboard_name)
             prompt_data = _read_entry(zf, prompt_name, MAX_PROMPT_BYTES)
             try:
                 prompt = prompt_data.decode("utf-8-sig").strip()
@@ -265,7 +291,8 @@ def parse_zip(raw_zip, cfg):
                 "prompt": prompt,
                 "storyboard_name": storyboard_name,
                 "storyboard_data": storyboard_data,
-                "storyboard_suffix": _image_suffix(storyboard_name, storyboard_data),
+                "storyboard_suffix": _image_suffix(storyboard_name, storyboard_data) if storyboard_data else None,
+                "image_prompt": image_prompt,
                 "dialogue": dialogue,
             })
 
@@ -286,6 +313,8 @@ def parse_zip(raw_zip, cfg):
         "quality": quality,
         "outputs_per_scene": outputs,
         "master": master,
+        "master_prompt": master_prompt,
+        "image_scenes": sum(1 for scene in scenes if scene["image_prompt"]),
         "scenes": scenes,
     }
 
@@ -307,15 +336,31 @@ def queue_project(store, project, data_dir, import_id=None):
     master_name = None
     if project["master"]:
         master_name = save_upload(data_dir, project["master"]["data"], project["master"]["suffix"], "zipmaster")
+    needs_master = bool(project.get("master_prompt")) and not master_name
+    if needs_master:
+        # gambar master dibuat sekali oleh worker sebelum gambar scene pertama (lihat Worker._image_master)
+        masters = store.meta.setdefault("image_masters", {})
+        masters[project["project_id"]] = {"prompt": project["master_prompt"], "status": "pending",
+                                          "orientation": project["orientation"]}
+        store.save_meta()
     created = []
     for scene in project["scenes"]:
-        story_name = save_upload(data_dir, scene["storyboard_data"], scene["storyboard_suffix"], "zipscene")
-        if project["mode"] == "ingredients":
-            images = [master_name, story_name]
-        elif project["mode"] == "frames":
-            images = [story_name]
-        else:
+        image_stage = {}
+        if scene.get("image_prompt"):
+            # gambar scene dibuat dulu di Flow; images diisi worker setelah gambar jadi
+            story_name = None
             images = []
+            image_stage = {"image_prompt": scene["image_prompt"], "image_status": "pending",
+                           "image_history": [], "image_master": needs_master or None,
+                           "step": "Menunggu pembuatan gambar"}
+        else:
+            story_name = save_upload(data_dir, scene["storyboard_data"], scene["storyboard_suffix"], "zipscene")
+            if project["mode"] == "ingredients":
+                images = [name for name in (master_name, story_name) if name]
+            elif project["mode"] == "frames":
+                images = [story_name]
+            else:
+                images = []
         for part in range(project["outputs_per_scene"]):
             job = store.add_job(
                 prompt=scene["prompt"],
@@ -336,6 +381,7 @@ def queue_project(store, project, data_dir, import_id=None):
                 project_scene_count=len(project["scenes"]),
                 output_index=part + 1,
                 source="zip",
+                **image_stage,
             )
             created.append(job["id"])
     return import_id, created

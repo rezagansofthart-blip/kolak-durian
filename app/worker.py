@@ -13,13 +13,16 @@ from .merge import downscale_video, trim_video
 from .store import RUNNING_STATES, safe_name
 from . import license as lic
 from .flow import (
-    Cancelled, FlowError, FlowRejected, FlowRunner, NotLoggedIn, OutOfCredits,
+    Cancelled, FlowError, FlowRejected, FlowRunner, ImageLimit, NotLoggedIn, OutOfCredits,
     is_flow_login_url, is_google_login_url,
 )
 
 
 MAX_SLOTS = 6
 
+
+IMAGE_DAILY_LIMIT = 40   # batas gambar Flow per akun per hari (tanpa kredit)
+IMAGES_PER_ACCOUNT = 4   # bawaan "Gambar per akun": tiap akun mengerjakan 4 scene berbeda per proyek
 
 MAX_REJECTS = 4  # ulangi otomatis di akun yang sama sebanyak ini kalau Flow menolak, baru pindah ke akun lain
 
@@ -264,6 +267,13 @@ class Worker:
                 jid = job["id"]
                 if self.job_active(jid):
                     continue
+                if job.get("image_status") == "review":
+                    continue  # menunggu pengguna menyetujui gambar
+                if job.get("image_status") == "pending":
+                    claimed = self._claim_image(job, slot, logins)
+                    if claimed:
+                        return claimed
+                    continue
                 cost = self.cost_for(job["model"], job.get("duration"), job.get("quality"))
                 tried = set(job.get("tried_profiles") or [])
                 free = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles) | logins)
@@ -285,6 +295,202 @@ class Worker:
                 # Jika akun job ini masih sibuk, slot tetap bisa mengerjakan job berikutnya.
         return None
 
+    # ------------------------------------------------------------ tahap gambar (Nano Banana di Flow)
+    def image_quota(self, prof):
+        """(terpakai, batas) gambar akun ini sejak reset harian terakhir."""
+        limit = int(self.get_cfg().get("image_daily_limit") or IMAGE_DAILY_LIMIT)
+        if prof.get("images_day") != self.last_reset_boundary().timestamp():
+            return 0, limit
+        if prof.get("image_limited"):
+            return limit, limit
+        return int(prof.get("images_used") or 0), limit
+
+    def _count_image(self, pid, n=1):
+        with self.store.lock:
+            prof = self.store.get_profile(pid)
+            if not prof:
+                return
+            day = self.last_reset_boundary().timestamp()
+            used = (int(prof.get("images_used") or 0) if prof.get("images_day") == day else 0) + n
+            self.store.update_profile(pid, images_day=day, images_used=used,
+                                      image_limited=prof.get("image_limited") if prof.get("images_day") == day else False)
+
+    def _pick_image_profile(self, job, exclude):
+        """Akun untuk gambar: login, aktif, masih punya jatah gambar hari ini. Satu akun mengerjakan maks.
+        'Gambar per akun' scene di proyek yang sama (bawaan 4), baru pindah ke akun berikutnya."""
+        per_account = max(1, int(self.get_cfg().get("images_per_account") or IMAGES_PER_ACCOUNT))
+        project = job.get("project_id")
+        usage = {}
+        for j in self.store.jobs:
+            if project and j.get("project_id") == project and j.get("image_profile_id") and j["id"] != job["id"]:
+                usage[j["image_profile_id"]] = usage.get(j["image_profile_id"], 0) + 1
+        best = None
+        for order, p in enumerate(self.store.profiles):
+            if not p["enabled"] or p.get("logged_in") is False or p["id"] in exclude:
+                continue
+            used, limit = self.image_quota(p)
+            if used >= limit:
+                continue
+            n = usage.get(p["id"], 0)
+            key = (n >= per_account, n if n >= per_account else -n, order)
+            if best is None or key < best[0]:
+                best = (key, p)
+        return best[1] if best else None
+
+    def _claim_image(self, job, slot, logins):
+        jid = job["id"]
+        master = (self.store.meta.get("image_masters") or {}).get(job.get("project_id")) if job.get("image_master") else None
+        if master and master.get("status") == "running":
+            if job.get("step") != "Menunggu gambar master":
+                self.store.update_job(jid, step="Menunggu gambar master")
+            return None
+        if master and master.get("status") == "failed":
+            self.store.update_job(jid, status="failed", step="Gambar master gagal", finished=time.time(),
+                                  error=f"Gambar master gagal dibuat: {master.get('error') or 'coba lagi'}. "
+                                        "Klik 'Buat ulang gambar' untuk mencoba lagi.")
+            return None
+        tried = set(job.get("image_tried") or [])
+        free = self._pick_image_profile(job, tried | set(self.busy_profiles) | logins)
+        if free:
+            if master and master.get("status") == "pending":
+                master["status"] = "running"
+                self.store.save_meta()
+            self.busy_profiles[free["id"]] = slot
+            self.running[slot] = jid
+            self.store.update_job(jid, status="opening", step=f"Membuat gambar ({free['name']})")
+            return ("image", free["id"], job)
+        if not self._pick_image_profile(job, tried) and not self._waiting_for_login(logins, tried):
+            self.store.update_job(jid, status="failed", step="Batas gambar habis", finished=time.time(),
+                                  error="Semua akun Flow sudah mencapai batas gambar harian atau belum login. "
+                                        "Tunggu reset harian atau tambah akun, lalu klik 'Buat ulang gambar'.")
+            self.store.log("Tidak ada akun dengan jatah gambar tersisa.", "error", jid)
+        return None
+
+    def _process_image(self, job, pid, slot):
+        """Buat gambar scene (dan gambar master kalau belum ada) di akun yang sudah dikunci."""
+        jid = job["id"]
+        S = self.store
+        cfg = self.get_cfg()
+        prof = S.get_profile(pid)
+        project = job.get("project_id")
+        masters = S.meta.setdefault("image_masters", {})
+        master = masters.get(project) if job.get("image_master") else None
+        tried = set(job.get("image_tried") or []) | {pid}
+        S.update_job(jid, image_profile_id=pid, image_profile_name=prof["name"], image_tried=list(tried),
+                     started=time.time(), error=None, slot=slot + 1, status="preparing")
+        sess = None
+        try:
+            if self._is_cancelled(jid):
+                raise Cancelled()
+            uploads = S.dir / "uploads"
+            uploads.mkdir(parents=True, exist_ok=True)
+            runner = None
+            if not cfg.get("demo_mode"):
+                if pid in self.login_profiles():
+                    raise NotLoggedIn()
+                S.log(f"Membuka Chrome profil '{prof['name']}' untuk gambar", job_id=jid, profile=prof["name"])
+                sess = chrome.ChromeSession(cfg, S.profile_dir(prof), S.log, self.port_for(slot))
+                runner = FlowRunner(sess.page, cfg, lambda m, lvl="info": S.log(m, lvl, jid, prof["name"]),
+                                    lambda: self._is_cancelled(jid))
+                runner.open_flow()
+
+            def make(prompt, refs, dest, label):
+                S.update_job(jid, step=f"{label} ({prof['name']})", status="generating")
+                if runner is None:  # mode demo: gambar contoh, tanpa Chrome
+                    time.sleep(1.5)
+                    import shutil
+                    from .paths import STATIC_DIR
+                    shutil.copyfile(STATIC_DIR / "icon.png", dest)
+                else:
+                    runner.generate_image(prompt, refs, job["orientation"], dest,
+                                          int(cfg.get("image_timeout_sec", 300)))
+                self._count_image(pid)
+
+            master_file = None
+            if master is not None:
+                if master.get("status") == "done" and master.get("file") and (uploads / master["file"]).is_file():
+                    master_file = master["file"]
+                else:
+                    name = f"zipmasterimg_{uuid.uuid4().hex[:12]}.png"
+                    make(master["prompt"], [], uploads / name, "Membuat gambar master")
+                    master.update(status="done", file=name, error=None)
+                    S.save_meta()
+                    S.log("Gambar master selesai dan dipakai untuk semua scene.", "success", jid, prof["name"])
+                    master_file = name
+            name = f"zipimg_{jid}_{uuid.uuid4().hex[:6]}.png"
+            refs = [uploads / master_file] if master_file else []
+            make(job["image_prompt"], refs, uploads / name, "Membuat gambar scene")
+            with S.lock:
+                cur = S.get_job(jid) or {}
+                if cur.get("status") == "cancelled" or self._is_cancelled(jid):
+                    raise Cancelled()
+                history = [h for h in (cur.get("image_history") or []) if h != name]
+                if cur.get("image_file"):
+                    history = [cur["image_file"], *history][:5]
+                if job["mode"] == "ingredients":
+                    images = [n for n in (master_file or self._zip_master(cur), name) if n]
+                elif job["mode"] == "frames":
+                    images = [name]
+                else:
+                    images = []
+                review = bool(cfg.get("review_images"))
+                S.update_job(jid, image_file=name, image_history=history, images=images, storyboard_image=name,
+                             image_status="review" if review else "done", status="queued", tried_profiles=[],
+                             step="Menunggu persetujuan gambar" if review else "Gambar jadi · menunggu video",
+                             image_tried=[], error=None)
+            S.log(f"Gambar scene jadi ({prof['name']}).", "success", jid, prof["name"])
+        except ImageLimit as e:
+            S.update_profile(pid, images_day=self.last_reset_boundary().timestamp(), image_limited=True)
+            S.log(f"'{prof['name']}': {e} → pindah akun.", "warn", jid, prof["name"])
+            self._image_retry(job, master, tried, "Batas gambar akun habis · pindah akun")
+        except NotLoggedIn:
+            S.update_profile(pid, logged_in=False, last_checked=time.time())
+            self._image_retry(job, master, tried, "Akun belum login · pindah akun")
+        except Cancelled:
+            self._reset_master(master)
+            self._finish_cancelled(jid)
+        except FlowRejected as e:
+            if e.kind in ("unusual", "busy"):
+                self._image_retry(job, master, tried - {pid}, "Ditolak Flow · mengulang gambar")
+            else:
+                self._image_failed(job, master, e.reason)
+        except Exception as e:
+            if sess:
+                try:
+                    shot = f"error_{jid}.png"
+                    sess.page.screenshot(path=str(S.dir / "screenshots" / shot))
+                    S.update_job(jid, screenshot=shot)
+                except Exception:
+                    pass
+            self._image_failed(job, master, str(e))
+        finally:
+            if sess:
+                sess.close() if cfg.get("close_chrome_after", True) else sess.detach()
+
+    def _zip_master(self, job):
+        """Master dari file ZIP (mode ingredients) yang sudah ada di daftar gambar lama."""
+        for name in job.get("images") or []:
+            if str(name).startswith("zipmaster"):
+                return name
+        return None
+
+    def _reset_master(self, master):
+        if master is not None and master.get("status") == "running":
+            master["status"] = "pending"
+            self.store.save_meta()
+
+    def _image_retry(self, job, master, tried, step):
+        self._reset_master(master)
+        self._finish_job(job["id"], status="queued", step=step, image_status="pending", image_tried=list(tried))
+
+    def _image_failed(self, job, master, reason):
+        if master is not None and master.get("status") == "running":
+            master.update(status="failed", error=reason)
+            self.store.save_meta()
+        if self._finish_job(job["id"], status="failed", step="Gambar gagal", error=reason, finished=time.time(),
+                            image_status="pending"):
+            self.store.log(f"Gambar gagal: {reason}", "error", job["id"])
+
     def _release_slot(self, slot):
         with self.claim_lock, self.store.lock:
             jid = self.running.pop(slot, None)
@@ -305,7 +511,9 @@ class Worker:
                     time.sleep(1 + slot * 0.2)
                     continue
                 kind, pid, job = claimed
-                if kind == "task" and job[0] == "redownload":
+                if kind == "image":
+                    self._process_image(job, pid, slot)
+                elif kind == "task" and job[0] == "redownload":
                     self._redownload(job[2], pid, slot)
                 elif kind == "task":
                     try:

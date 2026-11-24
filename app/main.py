@@ -129,6 +129,7 @@ ALLOWED_IMG = {".png", ".jpg", ".jpeg", ".webp"}
 SETTINGS_KEYS = [
     "app_name", "chrome_path", "flow_url", "demo_mode", "close_chrome_after", "keep_open_on_error",
     "generation_timeout_sec", "max_parallel", "credit_reset_time", "auto_detect_login", "headless", "video_dir", "default_model", "models", "default_duration_sec", "default_quality", "credit_cost", "default_credit_cost", "send_error_logs",
+    "review_images", "images_per_account",
 ]
 
 
@@ -396,6 +397,8 @@ async def import_project(file: UploadFile = File(...), dry_run: bool = False, qu
         "mode": project["mode"],
         "model": project["model"],
         "duration": project["duration"],
+        "image_scenes": project.get("image_scenes", 0),
+        "master_prompt": bool(project.get("master_prompt")),
         "duration_min": min(project["durations"]),
         "duration_max": max(project["durations"]),
         "quality": project["quality"],
@@ -642,6 +645,10 @@ def job_image_names(job):
     story = job.get("storyboard_image")
     if isinstance(story, str) and story:
         names.append(story)
+    # tahap gambar Flow: gambar scene sekarang + riwayat (bisa dipilih kembali)
+    for extra in [job.get("image_file"), *(job.get("image_history") or [])]:
+        if isinstance(extra, str) and extra:
+            names.append(extra)
     return list(dict.fromkeys(Path(n).name for n in names))
 
 
@@ -680,7 +687,9 @@ async def save_scene_images(jid: str, order: str = Form(...), files: List[Upload
         job = store.get_job(jid)
         if not job:
             raise HTTPException(404, "Scene tidak ditemukan.")
-        if job["status"] not in {"done", "failed", "cancelled"} or worker.job_active(jid) or job.get("manual_scene"):
+        reviewing = job.get("image_status") == "review"
+        if ((job["status"] not in {"done", "failed", "cancelled"} and not reviewing)
+                or worker.job_active(jid) or job.get("manual_scene")):
             raise HTTPException(409, "Gambar tidak dapat diedit saat scene diproses atau memakai klip manual.")
         limit = IMAGE_LIMIT.get(job.get("mode"), 0)
         current = [Path(n).name for n in (job.get("images") or []) if isinstance(n, str) and n]
@@ -711,9 +720,97 @@ async def save_scene_images(jid: str, order: str = Form(...), files: List[Upload
         story = job.get("storyboard_image")
         if story and story in current and story not in names:
             updates["storyboard_image"] = None   # storyboard lama diganti/dihapus pengguna
+        if job.get("image_prompt") and names:
+            # gambar diganti sendiri → dianggap gambar scene yang sudah jadi
+            scene_img = names[-1] if job.get("mode") == "ingredients" else names[0]
+            history = [h for h in [job.get("image_file"), *(job.get("image_history") or [])] if h and h != scene_img][:5]
+            updates.update(image_file=scene_img, image_history=history, image_status="review" if reviewing else "done")
         store.update_job(jid, **updates)
         _drop_unused_uploads((set(current) | {story}) - set(names))
     return {"ok": True, "images": names}
+
+
+# ------------------------------------------------------------------ tahap gambar Flow (Nano Banana)
+def _image_job(jid):
+    job = store.get_job(jid)
+    if not job:
+        raise HTTPException(404, "Scene tidak ditemukan.")
+    if not job.get("image_prompt"):
+        raise HTTPException(409, "Scene ini tidak memakai pembuatan gambar di Flow.")
+    if worker.job_active(jid) or job["status"] in RUNNING_STATES:
+        raise HTTPException(409, "Tunggu scene ini selesai diproses.")
+    return job
+
+
+@app.post("/api/jobs/{jid}/image/regenerate")
+def regenerate_image(jid: str, payload: dict = Body(default={})):
+    """Buat ulang gambar (prompt sama atau prompt baru). Kalau video sudah jadi, video ikut dibuat ulang."""
+    prompt = payload.get("image_prompt")
+    with store.lock:
+        job = _image_job(jid)
+        if prompt is not None:
+            if not isinstance(prompt, str) or not prompt.strip():
+                raise HTTPException(422, "Prompt gambar tidak boleh kosong.")
+            if len(prompt) > 20000:
+                raise HTTPException(422, "Prompt gambar terlalu panjang.")
+        if store.running_merge_uses(jid) or editor.uses_job(jid):
+            raise HTTPException(409, "Scene sedang dipakai proses gabung/editor.")
+        masters = store.meta.get("image_masters") or {}
+        master = masters.get(job.get("project_id")) if job.get("image_master") else None
+        if master and master.get("status") == "failed":
+            master.update(status="pending", error=None)
+            store.save_meta()
+        store.update_job(jid, image_prompt=(prompt.strip() if prompt is not None else job["image_prompt"]),
+                         image_status="pending", status="queued", step="Menunggu pembuatan gambar",
+                         error=None, finished=None, image_tried=[], tried_profiles=[], screenshot=None)
+    store.log("Gambar scene dijadwalkan untuk dibuat ulang.", job_id=jid)
+    return {"ok": True}
+
+
+def _approve(job):
+    store.update_job(job["id"], image_status="done", step="Gambar disetujui · menunggu video")
+
+
+@app.post("/api/jobs/{jid}/image/approve")
+def approve_image(jid: str):
+    with store.lock:
+        job = store.get_job(jid)
+        if not job or job.get("image_status") != "review":
+            raise HTTPException(409, "Gambar scene ini tidak sedang menunggu persetujuan.")
+        _approve(job)
+    return {"ok": True}
+
+
+@app.post("/api/images/approve-all")
+def approve_all_images():
+    with store.lock:
+        jobs = [j for j in store.jobs if j.get("image_status") == "review"]
+        for job in jobs:
+            _approve(job)
+    if jobs:
+        store.log(f"{len(jobs)} gambar disetujui → lanjut ke video.", "success")
+    return {"ok": True, "approved": len(jobs)}
+
+
+@app.post("/api/jobs/{jid}/image/use")
+def use_image_from_history(jid: str, payload: dict = Body(...)):
+    """Kembalikan gambar lama dari riwayat. Video dibuat ulang memakai gambar itu."""
+    name = Path(str(payload.get("name") or "")).name
+    with store.lock:
+        job = _image_job(jid)
+        history = job.get("image_history") or []
+        if name not in history or not (DATA / "uploads" / name).is_file():
+            raise HTTPException(404, "Gambar riwayat tidak ditemukan.")
+        current = job.get("image_file")
+        new_history = [h for h in [current, *history] if h and h != name][:5]
+        images = [n for n in (job.get("images") or []) if n != current]
+        images = [*images, name] if job.get("mode") == "ingredients" else [name] if job.get("mode") == "frames" else []
+        review = bool(get_cfg().get("review_images"))
+        store.update_job(jid, image_file=name, image_history=new_history, images=images, storyboard_image=name,
+                         image_status="review" if review else "done", status="queued", error=None, finished=None,
+                         step="Menunggu persetujuan gambar" if review else "Gambar dipilih · menunggu video",
+                         tried_profiles=[])
+    return {"ok": True}
 
 
 @app.put("/api/jobs/{jid}/scene")
@@ -813,6 +910,13 @@ def clean_storage():
     stats = {"freed": 0, "skipped_profiles": 0, "orphans": 0}
     active = [j for j in store.jobs if j["status"] == "queued" or j["status"] in RUNNING_STATES]
     keep_imgs = {n for j in store.jobs for n in job_image_names(j)}
+    with store.lock:
+        live_projects = {j.get("project_id") for j in store.jobs if j.get("project_id")}
+        masters = store.meta.get("image_masters") or {}
+        for pid_ in [k for k in masters if k not in live_projects]:
+            masters.pop(pid_, None)   # proyek sudah dihapus → gambar master ikut dibuang
+        store.save_meta()
+        keep_imgs |= {m["file"] for m in masters.values() if isinstance(m, dict) and m.get("file")}
     keep_shots = {j.get("screenshot") for j in store.jobs if j.get("screenshot")}
     for folder, keep in ((DATA / "uploads", keep_imgs), (DATA / "screenshots", keep_shots)):
         if folder.is_dir():
