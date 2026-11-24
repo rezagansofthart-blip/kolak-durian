@@ -8,6 +8,8 @@ on:
       - "server/**"
       - "**/*.md"
       - "BACA SAYA.txt"
+      # pengaturan GitHub saja (mis. workflow) tidak mengubah aplikasi
+      - ".github/**"
   workflow_dispatch:
 
 permissions:
@@ -80,12 +82,8 @@ jobs:
         shell: pwsh
         run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$env:APP_VERSION" installer\kolakdurian.iss'
 
-      - name: Simpan installer (Artifacts)
-        uses: actions/upload-artifact@v4
-        with:
-          name: KolakDurian-Setup-${{ env.APP_VERSION }}
-          path: installer/Output/*.exe
-
+      # Installer TIDAK disimpan lagi sebagai artifact: file yang sama sudah ada di Releases
+      # (gratis), sedangkan artifact memakan jatah penyimpanan Actions 0,5 GB.
       - name: Terbitkan di halaman Releases
         uses: softprops/action-gh-release@v2
         with:
