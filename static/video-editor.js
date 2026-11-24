@@ -21,7 +21,7 @@
   const restorePicker = byId("veRestoreProject");
   const projectCancel = byId("veProjectCancel");
   const projectConfirm = byId("veProjectConfirm");
-  const volumeDb = { min: -60, max: 6 };
+  const volumeDb = { min: -60, max: 20 };  // 0 dB = suara asli, seperti CapCut
   const numberFormat = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 2 });
   const windowsFonts = ["Segoe UI", "Bahnschrift", "Trebuchet MS", "Georgia", "Impact", "Verdana", "Arial"];
   const windowsFontGroup = { label: "Font Windows", families: windowsFonts.map((name) => ({ name })) };
@@ -40,6 +40,14 @@
     ["Judul poster", "Archivo Black", "#fff2c4", "#211e16", 3, 2, null, false],
     ["Serif sinematik", "Crimson Text", "#fff3dc", "#231a17", 1, 2, null, true],
     ["Catatan tangan", "Patrick Hand", "#fff7e8", "#32223b", 2, 2, null, false],
+    ["Montserrat", "Montserrat", "#ffffff", "#000000", 3, 1, null, true],
+    ["Kanit tegas", "Kanit", "#ffffff", "#101010", 4, 2, null, true],
+    ["Kuning viral", "Luckiest Guy", "#ffe14d", "#111111", 4, 2, null, false],
+    ["Judul Anton", "Anton", "#ffffff", "#000000", 3, 2, null, false],
+    ["Bebas", "Bebas Neue", "#ffffff", "#141414", 3, 1, null, false],
+    ["Komik", "Bangers", "#ffffff", "#d8322a", 4, 2, null, false],
+    ["Lucu", "Lilita One", "#ffd400", "#3b1f00", 4, 2, null, false],
+    ["Spidol", "Permanent Marker", "#ffffff", "#1d1d1d", 3, 2, null, false],
   ];
   const tabs = [...editor.querySelectorAll("[data-ve-tab]")];
   const state = {
@@ -520,6 +528,7 @@
   function styleFields(style, title) {
     return `<section class="ve-style" aria-label="${title}"><h3>${title}</h3>
       <div class="ve-font-controls">${fontSelect(style.font)}${numeric("veFontSize", "Ukuran", style.size, 12, 150, 1)}</div>
+      <input id="veFontSizeRange" class="ve-range" type="range" aria-label="Geser ukuran tulisan" min="12" max="150" step="1" value="${Math.round(style.size)}">
       <p id="veFontSample" class="ve-font-sample" aria-hidden="true">Judul video 123</p>
       <div class="ve-presets">${presets.map(([label, font, color, outline, width, , background, bold], index) =>
         fontNames.has(font) ? `<button type="button" class="ve-preset" data-ve-preset="${index}"><b style="font-family:'${font}';color:${color};background:${background || "transparent"};font-weight:${bold ? 700 : 400};-webkit-text-stroke:${width / 3}px ${outline};paint-order:stroke fill">Aa</b><small>${label}</small></button>` : "").join("")}</div>
@@ -543,8 +552,17 @@
       <div class="ve-pair">${numeric("veSpeed", "Kecepatan (×)", scene.speed, 0.25, 4, 0.01)}<div class="ve-field"><span>Durasi setelah diubah</span><output class="input">${secs(scene.length)}</output></div></div>
       <div class="ve-actions">${[0.5, 0.75, 1, 1.25, 1.5, 2].map((v) => `<button type="button" class="ghost-btn" data-ve-speed="${v}" aria-pressed="${v === scene.speed}">${pretty(v)}×</button>`).join("")}</div>
       <p class="muted">Durasi awal ${secs(scene.duration)} · Mulai ${ms(scene.start)}</p><hr>
-      ${numeric("veDialogueVolume", "Volume suara video (%)", active().dialogue_volume * 100, 0, 200, 1)}`;
+      ${volumeFields("veDialogueVolume", "veDialogueGain", "Volume suara video (dB)", gainToDb(active().dialogue_volume))}`;
   }
+
+  function volumeFields(numberId, rangeId, label, db) {
+    return `${numeric(numberId, label, db, volumeDb.min, volumeDb.max, 0.1)}
+      <div class="ve-db-row"><input id="${rangeId}" class="ve-range" type="range" list="veDbTicks" aria-label="Geser ${label.toLowerCase()}" min="${volumeDb.min}" max="${volumeDb.max}" step="0.1" value="${db}"><button type="button" class="ghost-btn ve-db-reset" data-ve-db-reset="${numberId}" title="Kembalikan ke suara asli">0 dB</button></div>
+      <datalist id="veDbTicks"><option value="-60"></option><option value="-20"></option><option value="0"></option><option value="20"></option></datalist>
+      <p class="muted">0 dB = suara asli. Geser ke kanan (+dB) untuk mengeraskan, ke kiri (−dB) untuk mengecilkan. Paling kiri = bisu.</p>`;
+  }
+
+  const dbToGain = (db) => (db <= volumeDb.min ? 0 : 10 ** (db / 20));
 
   function gainToDb(gain) {
     return Math.round(clamp(20 * Math.log10(Math.max(gain, 0.001)), volumeDb.min, volumeDb.max) * 10) / 10;
@@ -561,9 +579,7 @@
       <div class="ve-actions">${choose}<button type="button" class="ghost-btn" data-ve-act="fit">Sesuaikan ke video</button><button type="button" class="ghost-btn" data-ve-act="remove-music">Hapus</button></div>
       ${numeric("veMusicStart", "Mulai di linimasa (dtk)", track.start, 0, state.end)}
       <div class="ve-pair">${numeric("veTrimIn", "Potong awal (dtk)", track.trim_start, 0, music.duration)}${numeric("veTrimOut", "Potong akhir (dtk)", track.trim_end, 0, music.duration)}</div>
-      ${numeric("veMusicVolume", "Volume musik (dB)", db, volumeDb.min, volumeDb.max, 0.1)}
-      <input id="veMusicGain" type="range" aria-label="Geser volume musik (dB)" min="${volumeDb.min}" max="${volumeDb.max}" step="0.1" value="${db}">
-      <p class="muted">0 dB mempertahankan volume asli. Nilai minus mengecilkan suara, nilai plus menguatkannya.</p>
+      ${volumeFields("veMusicVolume", "veMusicGain", "Volume musik (dB)", db)}
       <div class="ve-pair">${numeric("veFadeIn", "Fade masuk (dtk)", track.fade_in, 0, state.end)}${numeric("veFadeOut", "Fade keluar (dtk)", track.fade_out, 0, state.end)}</div>
       ${radio("veLoop", "Ulangi potongan hingga akhir video", track.loop)}
       <p class="muted">Seret bagian tengah klip untuk menggeser, atau tarik tepinya untuk memotong.</p>`;
@@ -1177,6 +1193,7 @@
       const val = clamp(safeNumber(input.value, style[key] * factor), Number(input.min), Number(input.max));
       input.value = val;
       style[key] = val / factor;
+      if (key === "size" && q("veFontSizeRange")) q("veFontSizeRange").value = val;
     } else {
       style[key] = input.value;
     }
@@ -1227,11 +1244,30 @@
     const music = active().music;
     if (!music) return;
     const db = Math.round(clamp(safeNumber(input.value, gainToDb(music.volume)), volumeDb.min, volumeDb.max) * 10) / 10;
-    music.volume = db === volumeDb.min ? 0 : 10 ** (db / 20);
+    music.volume = dbToGain(db);
     q("veMusicVolume").value = db;
     q("veMusicGain").value = db;
     changed();
     syncAudio();
+  }
+
+  function setDialogueDb(input) {
+    const db = Math.round(clamp(safeNumber(input.value, gainToDb(active().dialogue_volume)), volumeDb.min, volumeDb.max) * 10) / 10;
+    active().dialogue_volume = dbToGain(db);
+    q("veDialogueVolume").value = db;
+    q("veDialogueGain").value = db;
+    changed();
+    syncAudio();
+  }
+
+  function setFontSize(input) {
+    const style = currentStyle();
+    if (!style) return;
+    style.size = clamp(Math.round(safeNumber(input.value, style.size)), 12, 150);
+    q("veFontSize").value = style.size;
+    q("veFontSizeRange").value = style.size;
+    changed();
+    drawOverlay();
   }
 
   function placeMusic() {
@@ -1759,6 +1795,14 @@
       setMusicDb(input);
       return;
     }
+    if (input.id === "veDialogueGain") {
+      setDialogueDb(input);
+      return;
+    }
+    if (input.id === "veFontSizeRange") {
+      setFontSize(input);
+      return;
+    }
     const isCaption = input.id === "veCaptionText";
     if (isCaption || input.id === "veTextContent") {
       const item = isCaption ? captionSelected() : textSelected();
@@ -1782,10 +1826,7 @@
         setSpeed(safeNumber(input.value, timelineScene(state.selectedScene).speed));
         break;
       case "veDialogueVolume":
-        active().dialogue_volume = clamp(safeNumber(input.value, 100) / 100, 0, 2);
-        input.value = Math.round(active().dialogue_volume * 100);
-        changed();
-        syncAudio();
+        setDialogueDb(input);
         break;
       case "veMusicVolume":
         setMusicDb(input);
@@ -1815,7 +1856,13 @@
   editor.addEventListener("click", (event) => {
     const button = event.target.closest("button");
     if (!active() || !button) return;
-    const { veTab, veScene, veCaption, veText, vePreset, veSpeed, veAct } = button.dataset;
+    const { veTab, veScene, veCaption, veText, vePreset, veSpeed, veAct, veDbReset } = button.dataset;
+    if (veDbReset) {
+      const input = q(veDbReset);
+      input.value = 0;
+      if (veDbReset === "veMusicVolume") setMusicDb(input);
+      else setDialogueDb(input);
+    }
     if (event.detail && (sceneLane.contains(button) || textLane.contains(button))) return;
     if (veTab) selectTab(veTab);
     if (veScene) selectScene(Number(veScene));
@@ -1939,6 +1986,26 @@
     byId("veMusicFile").click();
   });
   seekInput.addEventListener("input", (event) => seek(Number(event.target.value)));
+
+  // Layar penuh: pratinjau + tombol putar/geser memenuhi layar (Esc atau tombol yang sama untuk keluar).
+  const previewBox = byId("veStage").closest(".ve-preview");
+  const fullscreenButton = byId("veFullscreen");
+  function toggleFullscreen() {
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    else previewBox.requestFullscreen?.().catch(() => {});
+  }
+  fullscreenButton.addEventListener("click", toggleFullscreen);
+  byId("veStage").addEventListener("dblclick", (event) => {
+    if (!event.target.closest(".ve-overlay-item")) toggleFullscreen();
+  });
+  document.addEventListener("fullscreenchange", () => {
+    const on = document.fullscreenElement === previewBox;
+    previewBox.classList.toggle("ve-fullscreen", on);
+    fullscreenButton.setAttribute("aria-label", on ? "Keluar dari layar penuh" : "Layar penuh");
+    fullscreenButton.title = on ? "Keluar dari layar penuh (Esc)" : "Layar penuh (F)";
+    state.layout = "";
+    requestAnimationFrame(layoutOverlay);
+  });
   byId("veZoom").addEventListener("change", (event) => {
     const scroll = byId("veTimelineScroll");
     const anchor = percentAt(state.time) / 100;
@@ -1951,12 +2018,15 @@
   });
   byId("vePlay").addEventListener("click", togglePlayback);
   document.addEventListener("keydown", (event) => {
-    if (event.code !== "Space" || !isVisible() || !active() || state.busy || event.defaultPrevented) return;
+    if ((event.code !== "Space" && event.code !== "KeyF") || !isVisible() || !active() || event.defaultPrevented) return;
+    if (event.code === "Space" && state.busy) return;
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return;
     if (event.target.closest?.("input:not([type=range]), textarea, select, [contenteditable]:not([contenteditable='false']), [role='menu']")) return;
     if (document.querySelector("dialog[open], [aria-modal='true']:not(.hidden):not([hidden])")) return;
     event.preventDefault();
-    if (!event.repeat) togglePlayback();
+    if (event.repeat) return;
+    if (event.code === "KeyF") toggleFullscreen();
+    else togglePlayback();
   });
   byId("veExportOpen").addEventListener("click", showExportDialog);
   byId("veExportCancel").addEventListener("click", () => byId("veExportDialog").close());

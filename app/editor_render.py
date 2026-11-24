@@ -71,7 +71,8 @@ def probe_editor_media(ffmpeg, path):
     seconds = int(duration[1]) * 3600 + int(duration[2]) * 60 + float(duration[3])
     if seconds <= 0:
         raise MergeError(f"Durasi media tidak valid: {Path(path).name}")
-    return {"duration": seconds, "width": width, "height": height, "has_audio": bool(audio), "fps": fps,
+    mono = bool(re.search(r"Stream #[^\n]*Audio:[^\n]*\bmono\b", error))
+    return {"duration": seconds, "width": width, "height": height, "has_audio": bool(audio), "fps": fps, "mono": mono,
             "preview_compatible": preview_compatible and max(width, height) <= 1920 and fps <= 60}
 
 
@@ -288,6 +289,10 @@ def _scene_command(scene, clip_name, ass_name, video_size, fps, frames, speed, e
     if scene.get("has_audio"):
         audio_input = "0:a:0"
         audio = [f"aresample={_SAMPLE_RATE}:async=1:first_pts=0", _tempo(speed), "apad"]
+        if scene.get("mono"):
+            # Suara mono disalin penuh ke kiri & kanan. Tanpa ini FFmpeg menurunkannya 3 dB saat diubah
+            # ke stereo, sehingga hasil ekspor lebih pelan dari aslinya walau volume di 0 dB.
+            audio.insert(0, "pan=stereo|c0=c0|c1=c0")
     else:
         command += ["-f", "lavfi", "-i", f"anullsrc=channel_layout=stereo:sample_rate={_SAMPLE_RATE}"]
         audio_input = "1:a:0"
@@ -319,7 +324,7 @@ def _prepare_music(ffmpeg, staging, path, music, duration):
                              "-t", f"{min(cut, active):.6f}", "-ac", "2", "-ar", str(_SAMPLE_RATE),
                              "-c:a", "flac", "music.flac"], staging, min(cut, active))
     args = (["-stream_loop", "-1"] if music.get("loop") and cut < active else []) + _input(staging / "music.flac")
-    volume = _number(music.get("volume"), 1, 0, 2)
+    volume = _number(music.get("volume"), 1, 0, 10)  # maks. +20 dB
     fade_in = _number(music.get("fade_in"), 0, 0, active)
     fade_out = _number(music.get("fade_out"), 0, 0, active)
     filters = [f"atrim=duration={active:.6f}", "asetpts=N/SR/TB", f"volume={volume}"]
@@ -376,7 +381,7 @@ def render_editor(ffmpeg, scenes, draft, music_path, output_path, report=None):
         (staging / "scenes.ffconcat").write_text("\n".join(listing) + "\n", encoding="ascii")
         music = draft.get("music")
         music_args, music_filter = _prepare_music(ffmpeg, staging, music_path, music, duration) if music else ([], "")
-        dialogue = _number(draft.get("dialogue_volume"), 1, 0, 2)
+        dialogue = _number(draft.get("dialogue_volume"), 1, 0, 10)  # maks. +20 dB
         audio = f"[0:a:0]asetpts=N/SR/TB,volume={dialogue}"
         if music_filter:
             audio += f"[dialogue];{music_filter};[dialogue][music]amix=inputs=2:duration=first:normalize=0"
