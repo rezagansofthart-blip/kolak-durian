@@ -241,3 +241,33 @@ menambal file secara otomatis.
 - [ ] Teks baru berbahasa Indonesia; teks Flow didukung dalam Indonesia dan Inggris.
 - [ ] Tidak ada data pribadi, token, email, atau file dari folder `data/`.
 - [ ] Deskripsi PR: apa yang diubah, kenapa, bagaimana diuji.
+
+## 12. Gambar → video dan input video di Editor (dibuat di 1.14.0)
+
+### Generate gambar di Flow lalu langsung jadi video
+- **ZIP**: scene dengan `storyboard` memakai file itu; scene dengan `image_prompt` (file .txt) saja → gambar dibuat
+  dulu di Flow. Boleh dicampur. `master_prompt` (.txt) dipakai kalau tidak ada `master_reference`: gambar master dibuat
+  **sekali** di awal (status di `meta.json → image_masters[project_id]`, bukan kartu) lalu jadi referensi semua scene.
+- **Setelan Flow** (`FlowRunner.apply_image_settings` / `generate_image`, dicek di Flow asli 24 Nov 2026): radio
+  Gambar/Image, rasio dari ZIP (9:16/16:9), x1, model "Nano Banana 2.1" (tanpa cadangan model video), 0 kredit.
+  Hasil `flow-image-tile` (proses: `flow-pending-tile`), unduh "Download → 1K Ukuran asli".
+- **Kolom job**: `image_prompt`, `image_status` (`pending` → `review`/`done`), `image_file`, `image_history` (maks. 5),
+  `image_profile_id`, `image_master`, `image_tried`. `images` diisi worker setelah gambar jadi
+  (frames: `[gambar]`, ingredients: `[master, gambar]`). Satu kartu per scene; chip tahap Gambar/Video.
+- **Akun**: `Worker._pick_image_profile` — akun yang sudah mengerjakan scene proyek ini diisi sampai
+  `images_per_account` (bawaan 4) baru pindah akun; jatah `image_daily_limit` (bawaan 40) per akun per hari dihitung di
+  profil (`images_used`, `images_day`, `image_limited`) dan reset di jam reset harian. `ImageLimit` → tandai akun, pindah.
+- **Revisi**: `POST /api/jobs/{id}/image/regenerate` (prompt sama/baru), `/image/approve`, `/image/use` (riwayat),
+  `/api/images/approve-all`. Pengaturan `review_images` (bawaan mati) = berhenti di "Tinjau gambar".
+- **Bersihkan**: gambar scene, riwayat, dan master proyek yang sudah dihapus ikut dibuang.
+- **Belum dilihat langsung**: teks pesan batas 40 gambar (dicocokkan longgar lewat `image_limit_texts`, ID + EN).
+- **Skill Story Creator v3.6**: pilihan "Gambar dibuat di Kolak Durian" → `image_prompts/master.txt` +
+  `image_prompts/scene_XX.txt`, validator menerima mode ini.
+
+### Editor Video: video sendiri dari PC
+- "+ Proyek dari video": proyek editor tanpa kartu Studio, disimpan di `video_editor/local_projects.json`
+  (`POST /api/video-editor/projects/new`). "Hapus dari Editor" menghapus semuanya; "Mulai dari awal" disembunyikan.
+- "+ Tambah scene" menerima banyak video sekaligus (urut nama file, semua atau tidak sama sekali); seret & lepas ke
+  halaman editor.
+- **Bersihkan** (`VideoEditor.cleanup_orphans`) menghapus folder/status editor milik proyek yang kartunya sudah dihapus,
+  folder generasi lama, dan file sementara; cache model caption (`speech/`) dibiarkan.

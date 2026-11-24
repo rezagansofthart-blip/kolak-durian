@@ -148,3 +148,8 @@
   .ve-transport { padding-inline: 9px; gap: 6px; }
   .ve-trim::before { height: 18px; }
 }
+
+/* Proyek dari video PC + seret & lepas */
+.ve-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.ve-drop-hint { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+.video-editor.ve-dragging .ve-empty, .video-editor.ve-dragging .ve-timeline { outline: 2px dashed var(--forest); outline-offset: -6px; background: var(--tint); }

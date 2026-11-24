@@ -43,6 +43,9 @@
   "default_credit_cost": 30,
   "auto_detect_login": true,
   "send_error_logs": true,
+  "review_images": false,
+  "images_per_account": 4,
+  "image_daily_limit": 40,
   "flow_ui": {},
   "headless": true,
   "video_dir": "~/Downloads"

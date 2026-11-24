@@ -289,7 +289,7 @@ function renderZip() {
   [$(".mode-picker"), $(".prompt-field"), $("#attachBox"), ...$$("#composer .opt").filter((o) => !$('.seg[data-name="quality"]', o))]
     .forEach((el) => { el.classList.toggle("zip-off", !!p); el.inert = !!p; });
   $("#zipText").innerHTML = p
-    ? `<b>${esc(p.title)}</b><span>${p.scenes} scene · ${p.videos} video · ${esc(p.aspect_ratio)} · ${p.duration_min && p.duration_min !== p.duration_max ? `${p.duration_min}–${p.duration_max}` : p.duration} dtk. Siap masuk antrean.</span>`
+    ? `<b>${esc(p.title)}</b><span>${p.scenes} scene · ${p.videos} video${p.image_scenes ? ` · ${p.image_scenes} gambar dibuat di Flow${p.master_prompt ? " + master" : ""}` : ""} · ${esc(p.aspect_ratio)} · ${p.duration_min && p.duration_min !== p.duration_max ? `${p.duration_min}–${p.duration_max}` : p.duration} dtk. Siap masuk antrean.</span>`
     : "<b>Proyek Story Creator</b><span>Pilih atau seret arsip ZIP.</span>";
   renderSummary();
 }
@@ -406,6 +406,8 @@ function fmtDur(sec) {
 function fmtTime(t) { return new Date(t * 1000).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }); }
 
 function statusInfo(j) {
+  if (j.image_status === "review" && j.status === "queued") return ["b-review", "Tinjau gambar"];
+  if (j.status === "queued" && j.image_status === "pending") return ["b-queued", "Antre gambar"];
   if (j.status === "queued") return ["b-queued", j.tried_profiles?.length ? "Menunggu akun" : "Antre"];
   if (RUN.includes(j.status)) return ["b-run", { opening: "Membuka", preparing: "Menyiapkan", generating: "Generating", downloading: "Mengunduh", checking: "Cek kredit" }[j.status]];
   if (j.status === "done") return ["b-done", j.demo ? "Selesai · demo" : "Selesai"];
@@ -425,6 +427,10 @@ function cardHTML(j) {
     media = `<div class="ph"><div class="ph-icon" style="color:var(--green)">${ICONS.check}</div><div class="ph-step">Simulasi selesai</div><div class="ph-msg">Mode demo tidak membuat video sungguhan.</div></div>`;
   } else if (running) {
     media = `<div class="shimmer"></div><div class="ph"><div class="spinner"></div><div class="ph-step">${esc(j.step)}</div><div class="ph-time" data-elapsed="${j.started || j.created}">0:00</div></div>`;
+  } else if (j.image_file && !running) {
+    // tahap gambar Flow: tampilkan gambar scene sebelum videonya jadi
+    const cap = j.image_status === "review" ? "Gambar jadi · menunggu persetujuan" : j.status === "failed" ? `Gagal di: ${j.step}` : (j.step || "Gambar jadi");
+    media = `<img class="img-thumb" src="/uploads/${encodeURIComponent(j.image_file)}" alt="Gambar scene"><div class="img-cap">${esc(cap)}</div>`;
   } else if (j.status === "queued") {
     media = `<div class="ph"><div class="ph-icon" style="color:var(--muted)">${ICONS.clock}</div><div class="ph-step">${esc(j.step || "Menunggu antrean")}</div><div class="ph-msg">Akan jalan otomatis saat ada akun yang bebas.</div></div>`;
   } else if (j.status === "cancelled") {
@@ -442,7 +448,9 @@ function cardHTML(j) {
     return `<i class="${c}"></i>`;
   }).join("");
 
-  const meta = [
+  const stage = j.image_prompt
+    ? `<span class="stage-chip ${j.image_status === "done" ? "vid" : "img"}">${j.image_status === "done" ? "Video" : "Gambar"}</span>` : "";
+  const meta = stage + [
     j.project_title ? `${j.project_title}${j.scene_id ? ` · ${j.scene_id}` : ""}` : null,
     j.manual_scene ? "Klip manual" : null, j.prompt_draft ? "Ada draf prompt" : null,
     MODES[j.mode]?.label, ratio, `${j.duration} dtk`, j.quality && j.quality !== "720p" ? `${j.quality} gen` : null, (j.resolution_got || (j.quality === "360p" ? "360p" : j.resolution) || "").toUpperCase().replace("P", "p"), j.model_used || j.model, j.cost ? `${j.cost} kredit` : null,
@@ -457,6 +465,14 @@ function cardHTML(j) {
   }
   if (j.can_redownload === true) actions += `<button class="dl-btn" title="Video sudah jadi di Flow: unduh lagi tanpa generate (tanpa kredit)" data-job-act="redownload" data-id="${j.id}">${ICONS.dl}Unduh ulang</button>`;
   if (j.status === "done" && j.video_file && !j.project_id && ui.state?.merge_projects?.some((p) => p.missing_scenes?.length)) actions += `<button class="dl-btn" data-job-act="assign" data-id="${j.id}">Gunakan sebagai scene</button>`;
+  if (j.image_status === "review" && !running) {
+    actions += `<button class="dl-btn primary" data-job-act="img-approve" data-id="${j.id}">Setujui</button>`;
+    actions += `<button class="dl-btn" title="Ganti gambar dengan gambar sendiri" data-job-act="edit" data-id="${j.id}">Ganti gambar</button>`;
+  }
+  if (j.image_prompt && !running) {
+    actions += `<button class="dl-btn" title="Buat ulang gambar dengan prompt yang sama (memakai jatah gambar, tanpa kredit)" data-job-act="img-regen" data-id="${j.id}">Buat ulang gambar</button>`;
+    actions += `<button class="dl-btn" data-job-act="img-edit" data-id="${j.id}">Edit prompt gambar</button>`;
+  }
   if (j.manual_scene) actions += `<button class="dl-btn" data-job-act="unassign" data-id="${j.id}">Lepas dari proyek</button>`;
   else if (["failed", "cancelled", "done"].includes(j.status)) {
     actions += `<button class="dl-btn" data-job-act="edit" data-id="${j.id}">${MODES[j.mode]?.slots.length ? "Edit prompt & gambar" : "Edit prompt"}</button>`;
@@ -502,6 +518,7 @@ function matchFilter(j) {
   if (ui.filter === "active") return j.status === "queued" || RUN.includes(j.status);
   if (ui.filter === "done") return j.status === "done";
   if (ui.filter === "failed") return j.status === "failed" || j.status === "cancelled";
+  if (ui.filter === "review") return j.image_status === "review";
   return true;
 }
 
@@ -630,6 +647,7 @@ function renderResults(st) {
       active: ["Antrean kosong", "Video yang menunggu atau diproses akan tampil di sini."],
       done: ["Belum ada video selesai", "Video yang siap diputar atau diunduh akan tampil di sini."],
       failed: ["Tak ada video gagal", "Video yang gagal atau dibatalkan akan tampil di sini."],
+      review: ["Tak ada gambar yang menunggu", "Gambar yang perlu disetujui sebelum jadi video akan tampil di sini."],
     }[ui.filter];
     setT("#emptyTitle", empty[0]);
     setT("#emptyMessage", empty[1]);
@@ -641,6 +659,7 @@ function renderResults(st) {
     const sig = JSON.stringify([j.status, j.step, j.steps_done, j.video_file, j.profile_name, j.error,
       j.credits_after, j.slot, j.can_redownload, j.resolution_got, j.model_used, j.cost, j.screenshot,
       j.created, j.finished, j.started, j.demo, j.prompt, j.project_id, j.scene_id, j.manual_scene, j.prompt_draft,
+      j.image_status, j.image_file, j.image_prompt,
       st.merge_projects?.some((p) => p.missing_scenes?.length)]);
     let el = box.querySelector(`.card[data-id="${j.id}"]`);
     if (!el) {
@@ -672,6 +691,9 @@ $("#results").addEventListener("click", async (e) => {
   if (!job) return;
   try {
     if (act === "edit") { openSceneEditor(job); return; }
+    if (act === "img-edit") { openImagePrompt(job); return; }
+    if (act === "img-regen") { await post(`/api/jobs/${id}/image/regenerate`); toast("Gambar dibuat ulang (tanpa kredit).", "ok"); }
+    if (act === "img-approve") { await post(`/api/jobs/${id}/image/approve`); toast("Gambar disetujui → lanjut ke video.", "ok"); }
     if (act === "assign") { openSceneAssignment(job); return; }
     if (act === "unassign") { await put(`/api/jobs/${id}/scene`, { project_id: null }); toast("Klip dilepas dari proyek."); }
     if (act === "copy") { await navigator.clipboard.writeText(job.prompt); toast("Prompt disalin."); return; }
@@ -684,6 +706,47 @@ $("#results").addEventListener("click", async (e) => {
     if (act === "delete") { await api(`/api/jobs/${id}`, { method: "DELETE" }); }
     refresh();
   } catch (err) { toast(err.message, "err"); }
+});
+
+/* ---------------- edit prompt gambar (tahap gambar Flow) ---------------- */
+function openImagePrompt(job) {
+  ui.imageJob = job;
+  $("#imagePromptText").value = job.image_prompt || "";
+  setT("#imagePromptInfo", [job.project_title, job.scene_id, job.orientation === "portrait" ? "9:16" : "16:9"].filter(Boolean).join(" · "));
+  setT("#imagePromptError", "");
+  const history = (job.image_history || []).filter(Boolean);
+  $("#imageHistoryBox").classList.toggle("hidden", !history.length);
+  $("#imageHistory").innerHTML = history.map((name) =>
+    `<button type="button" data-history="${esc(name)}" title="Pakai gambar ini lagi"><img src="/uploads/${encodeURIComponent(name)}" alt="Gambar sebelumnya"></button>`).join("");
+  $("#imagePromptDialog").showModal();
+}
+$("#imagePromptClose").onclick = () => $("#imagePromptDialog").close();
+$("#imagePromptForm").onsubmit = async (event) => {
+  event.preventDefault();
+  const job = ui.imageJob;
+  try {
+    await post(`/api/jobs/${job.id}/image/regenerate`, { image_prompt: $("#imagePromptText").value });
+    $("#imagePromptDialog").close();
+    toast("Prompt gambar disimpan · gambar dibuat ulang.", "ok");
+    refresh();
+  } catch (error) { setT("#imagePromptError", error.message); }
+};
+$("#imageHistory").addEventListener("click", async (event) => {
+  const pick = event.target.closest("[data-history]");
+  if (!pick) return;
+  try {
+    await post(`/api/jobs/${ui.imageJob.id}/image/use`, { name: pick.dataset.history });
+    $("#imagePromptDialog").close();
+    toast("Gambar lama dipakai lagi → video dibuat ulang.", "ok");
+    refresh();
+  } catch (error) { setT("#imagePromptError", error.message); }
+});
+$("#approveAll").addEventListener("click", async () => {
+  try {
+    const r = await post("/api/images/approve-all");
+    toast(`${r.approved} gambar disetujui → lanjut ke video.`, "ok");
+    refresh();
+  } catch (error) { toast(error.message, "err"); }
 });
 
 /* ---------------- edit prompt & gambar ---------------- */
@@ -1144,6 +1207,12 @@ function render(st) {
   $("#cntActive").textContent = active;
   $("#cntDone").textContent = done;
   $("#cntFailed").textContent = failed;
+  const reviewing = jobs.filter((j) => j.image_status === "review").length;
+  $("#cntReview").textContent = reviewing;
+  $("#tabReview").classList.toggle("hidden", !reviewing && ui.filter !== "review");
+  $("#approveAll").classList.toggle("hidden", !reviewing);
+  $("#approveAll").textContent = `Setujui semua (${reviewing})`;
+  if (!reviewing && ui.filter === "review") setFilter("all");
 
 
   renderSummary();

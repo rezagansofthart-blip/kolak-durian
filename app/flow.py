@@ -77,6 +77,10 @@ def fail_message(kind, text):
     return f"Flow gagal membuat video: {text[:200]}" if text else "Flow gagal membuat video."
 
 
+class ImageLimit(FlowError):
+    """Batas pembuatan gambar harian akun (Flow: maks. ±40 gambar/akun/hari, tanpa kredit)."""
+
+
 class NotLoggedIn(FlowError):
     pass
 
@@ -168,6 +172,17 @@ DEFAULT_UI = {
     "download_4k": ["4K"],
     "download_360": ["360p"],
     "toggle_video": ["Video"],
+    # ---- mode Gambar (dicek di Flow asli, 24 Nov 2026): panel setelan → radio "Gambar"/"Image",
+    # rasio 16:9/4:3/1:1/3:4/9:16, x1–x4, model "🍌 Nano Banana 2.1" (juga Pro / 2 Lite), "menggunakan 0 kredit".
+    # Hasil: flow-image-tile (saat proses berisi flow-pending-tile + div.loading-percentage), img.image.
+    # Unduh: "Opsi lainnya" → "Download" → "1K Ukuran asli" / "2K" / "4K".
+    "toggle_image": ["Gambar", "Image"],
+    "image_tile": "flow-image-tile",
+    "image_model": "Nano Banana 2.1",
+    "image_download": ["1K", "Ukuran asli", "Original size"],
+    # Teks batas harian gambar belum pernah terlihat langsung → dicocokkan longgar (ID + EN).
+    "image_limit_texts": ["batas harian", "batas pembuatan", "mencapai batas", "kuota", "coba lagi besok",
+                          "daily limit", "reached your limit", "limit reached", "quota", "try again tomorrow"],
     "toggle_frame": ["Frame", "Frames"],
     "toggle_ingredients": ["Bahan", "Ingredients", "Ingredient"],
     "toggle_landscape": ["16:9", "Landscape"],
@@ -1019,6 +1034,136 @@ class FlowRunner:
                 raise FlowRejected(kind, fail_message(kind, text))
             time.sleep(3)
         raise FlowError(f"Video tidak selesai dalam {timeout_sec} detik.")
+
+    # ------------------------------------------------------------ pembuatan gambar (Nano Banana)
+    def _image_tiles_done(self):
+        return self.p.evaluate(
+            "(css) => [...document.querySelectorAll(css)].filter(t => { const i = t.querySelector('img');"
+            " return i && i.src && !t.querySelector('flow-pending-tile'); }).length",
+            self.ui["image_tile"],
+        )
+
+    def _image_limit_hit(self):
+        text = self.body_text().lower()
+        return next((t for t in self.ui["image_limit_texts"] if t.lower() in text), None)
+
+    def apply_image_settings(self, orientation, model=None):
+        """Panel setelan → Gambar · rasio · x1 · Nano Banana 2.1. Tidak memakai cadangan model video."""
+        model = model or self.ui["image_model"]
+        if self.visible(self.ui["agent_chip_on"]) or (not self.visible(self.ui["settings"]) and not self._panel_open()):
+            self.ensure_classic_mode()
+
+        def open_panel():
+            if self._panel_open():
+                return
+            if not self.click_css(self.ui["settings"], timeout=10000):
+                raise FlowError("Tidak menemukan tombol setelan (chip di sebelah tombol kirim) di Flow." + self._blocker_note())
+            end = time.time() + 6
+            while not self._panel_open() and time.time() < end:
+                time.sleep(0.3)
+            if not self._panel_open():
+                raise FlowError("Panel setelan Flow tidak terbuka." + self._blocker_note())
+
+        open_panel()
+        if not self.toggle(self.ui["toggle_image"]):
+            raise FlowError("Mode Gambar tidak ditemukan di setelan Flow.")
+        time.sleep(0.6)
+        self.toggle(self.ui["toggle_landscape"] if orientation == "landscape" else self.ui["toggle_portrait"])
+        self.toggle(self.ui["toggle_x1"])
+        btn = self._visible_css(self.ui["model_button"])
+        cur = (btn.inner_text().split("\n")[0] if btn.count() else "").strip()
+        if model.lower() not in cur.lower():
+            btn.click()
+            time.sleep(0.6)
+            if not self.click_text([model], roles=("menuitem", "option"), timeout=5000):
+                self.p.keyboard.press("Escape")
+                raise FlowError(f"Model gambar '{model}' tidak tersedia di akun ini.")
+            time.sleep(0.6)
+            open_panel()
+        trig = self._visible_css(self.ui["settings"]).inner_text().replace("\n", " ")
+        if not re.search(r"\bx1\b", trig):
+            self.toggle(self.ui["toggle_x1"])
+            time.sleep(0.4)
+            trig = self._visible_css(self.ui["settings"]).inner_text().replace("\n", " ")
+        if model.lower() not in trig.lower() or not re.search(r"\bx1\b", trig):
+            raise FlowError(f"Setelan gambar tidak sesuai (terbaca: {trig}).")
+        self.log(f"Setelan Flow (gambar): {trig}")
+        self.p.keyboard.press("Escape")
+        time.sleep(0.5)
+        if self._panel_open():
+            self.click_css(self.ui["settings"], timeout=3000)
+            time.sleep(0.4)
+
+    def generate_image(self, prompt, refs, orientation, dest, timeout_sec=300):
+        """Buat 1 gambar (x1) dari prompt + gambar referensi (mis. master), lalu unduh 1K ke dest."""
+        self.new_project()
+        self.apply_image_settings(orientation)
+        if refs:
+            for ref in refs[:3]:
+                self.check()
+                self.click_css(self.ui["add_ingredient"], timeout=10000, what="tombol 'Tambahkan bahan'")
+                self._upload_via_picker(ref)
+        self.enter_prompt(prompt)
+        before = self._image_tiles_done()
+        fails_before = Counter(self._fail_texts_css(self.ui["image_tile"]))
+        if self._image_limit_hit():
+            raise ImageLimit("Batas gambar harian akun ini sudah tercapai.")
+        self.click_css(self.ui["submit"], timeout=10000, what="tombol 'Mulai pembuatan'")
+        end = time.time() + timeout_sec
+        time.sleep(2)
+        while time.time() < end:
+            self.check()
+            if self._image_tiles_done() > before:
+                time.sleep(1.5)
+                break
+            hit = self._image_limit_hit()
+            if hit:
+                raise ImageLimit(f"Flow: batas gambar tercapai ({hit}).")
+            new = Counter(self._fail_texts_css(self.ui["image_tile"])) - fails_before
+            if new:
+                text = next(iter(new))
+                if any(t.lower() in text.lower() for t in self.ui["image_limit_texts"]):
+                    raise ImageLimit(f"Flow: {text}")
+                kind = classify_fail(text)
+                raise FlowRejected(kind, fail_message(kind, text))
+            time.sleep(2)
+        else:
+            raise FlowError(f"Gambar tidak selesai dalam {timeout_sec} detik.")
+        tile = self.p.locator(self.ui["tile_container"]).filter(has=self.p.locator(self.ui["image_tile"])).first
+        for attempt in range(3):
+            self.check()
+            try:
+                self.close_menus()
+                tile.scroll_into_view_if_needed()
+                tile.hover()
+                time.sleep(0.4)
+                tile.locator(self.ui["tile_menu"]).first.click()
+                time.sleep(0.6)
+                if not self.click_text(self.ui["download_item"], roles=("menuitem",), timeout=5000):
+                    raise FlowError("Menu Download gambar tidak ditemukan.")
+                time.sleep(0.6)
+                self._save_download("image_download", dest, 90)
+                return
+            except (Cancelled, ImageLimit):
+                raise
+            except Exception as e:
+                if attempt == 2:
+                    raise FlowError(f"Gambar gagal diunduh: {e}") from None
+                time.sleep(1.5)
+
+    def _fail_texts_css(self, css):
+        fails = [t.lower() for t in self.ui["failed_texts"]]
+        try:
+            raw = self.p.evaluate(self._FAIL_JS, css) or []
+        except Exception:
+            return []
+        out = []
+        for t in raw:
+            t = clean_fail_text(t)
+            if t and (any(f in t.lower() for f in fails) or classify_fail(t) != "other"
+                      or any(x.lower() in t.lower() for x in self.ui["image_limit_texts"])):
+                out.append(t)
+        return out
 
     def find_project(self, started, exclude=()):
         """Cari project yang dibuat untuk sebuah job dari daftar di halaman awal Flow.
