@@ -142,6 +142,8 @@ jobs:
           Write-Host "Uninstall + Hapus data: OK"
 
       - name: Lampirkan installer uji (bukan rilis)
+        # Hanya cadangan untuk dicoba manual. Kalau jatah penyimpanan Actions sedang penuh, pengecekan tetap lulus.
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: UJI-KolakDurian-Setup-${{ env.APP_VERSION }}
