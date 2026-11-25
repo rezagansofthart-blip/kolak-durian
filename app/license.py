@@ -77,6 +77,7 @@ def check(cfg, store, force=False):
                 "license_required": bool(resp.get("license_required")),
                 "update": resp.get("update"),
                 "skill": resp.get("skill") if isinstance(resp.get("skill"), dict) else None,
+                "skills": _skills(resp),
                 "offline": False,
             }
             store.meta["license"] = state
@@ -112,14 +113,36 @@ def activate(cfg, store, key):
 SKILL_MAX_BYTES = 20 * 1024 * 1024
 
 
-def download_skill(cfg, store, dest_dir):
-    """Unduh skill Story Creator (ZIP untuk ChatGPT/Muse.ai) terbaru dari server ke dest_dir.
+SKILL_KINDS = ("story", "affiliate")   # Story Creator, Affiliator TikTok
+
+
+def _skills(resp):
+    """{jenis: info} dari jawaban server. Server lama hanya mengirim `skill` (= Story Creator)."""
+    raw = resp.get("skills") if isinstance(resp.get("skills"), dict) else {}
+    skills = {kind: raw[kind] for kind in SKILL_KINDS if isinstance(raw.get(kind), dict)}
+    if "story" not in skills and isinstance(resp.get("skill"), dict):
+        skills["story"] = resp["skill"]
+    return skills
+
+
+def skills_of(state):
+    st = state or {}
+    skills = st.get("skills") if isinstance(st.get("skills"), dict) else {}
+    if not skills and isinstance(st.get("skill"), dict):
+        skills = {"story": st["skill"]}
+    return skills
+
+
+def download_skill(cfg, store, dest_dir, kind="story"):
+    """Unduh skill (ZIP untuk ChatGPT/Claude/Gemini/Muse.ai) terbaru dari server ke dest_dir.
     Hanya dari server lisensi sendiri; file yang sama persis tidak diunduh dua kali."""
     import re
     from pathlib import Path
 
+    if kind not in SKILL_KINDS:
+        raise RuntimeError("Jenis skill tidak dikenal.")
     st = check(cfg, store, force=True)
-    skill = st.get("skill") if isinstance(st.get("skill"), dict) else None
+    skill = skills_of(st).get(kind)
     if st.get("offline"):
         raise RuntimeError("Server tidak bisa dihubungi. Periksa internet lalu coba lagi.")
     if not st.get("allowed", True):

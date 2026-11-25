@@ -181,6 +181,7 @@ if ($auth && $isPost) {
     }
     if ($do === 'upload_skill') {
         $token = $_POST['csrf'] ?? '';
+        $kind = skill_kind((string)($_POST['kind'] ?? 'story'));
         $file = $_FILES['skill'] ?? [];
         $fileError = (int)($file['error'] ?? UPLOAD_ERR_NO_FILE);
         $msgType = 'err';
@@ -192,8 +193,8 @@ if ($auth && $isPost) {
             $msg = 'File skill gagal diterima. Pilih file .zip lalu coba lagi.';
         } else {
             try {
-                $saved = replace_skill($s, $file);
-                $msg = 'Skill v' . $saved['version'] . ' diterbitkan. Aplikasi menampilkan versi ini di tombol Unduh skill.';
+                $saved = replace_skill($s, $file, $kind);
+                $msg = SKILLS[$kind]['label'] . ' v' . $saved['version'] . ' diterbitkan. Aplikasi menampilkan versi ini di tombol Unduh skill.';
                 $msgType = 'ok';
             } catch (RuntimeException $e) {
                 $msg = $e->getMessage();
@@ -256,7 +257,8 @@ if ($auth) {
         if ($accessReasons[$id] === '') $active++;
     }
     $inst = installer_info($s);
-    $skillNow = skill_info($s);
+    $skillsNow = [];
+    foreach (array_keys(SKILLS) as $kind) $skillsNow[$kind] = skill_info($s, $kind);
 }
 unlock_store($lock);
 if ($mail_request !== null) @mail(...$mail_request);
@@ -715,10 +717,12 @@ td:first-child { overflow-wrap: anywhere; }
           </form>
         </div>
         <div class="form-panels">
-          <form method="post" action="admin.php#pembaruan" enctype="multipart/form-data" class="form-panel" id="skill-form">
+          <?php foreach (SKILLS as $kind => $meta): $skillNow = $skillsNow[$kind] ?? null; $fid = 'skill-file-' . $kind; ?>
+          <form method="post" action="admin.php#pembaruan" enctype="multipart/form-data" class="form-panel" id="skill-form-<?=h($kind)?>">
             <input type="hidden" name="do" value="upload_skill">
+            <input type="hidden" name="kind" value="<?=h($kind)?>">
             <input type="hidden" name="csrf" value="<?=h($uploadCsrf)?>">
-            <h3>Skill Story Creator</h3>
+            <h3><?=h($meta['label'])?></h3>
             <?php if ($skillNow): ?>
               <p><span class="pill">Skill aktif</span> <b>v<?=h($skillNow['version'])?></b> · <span class="mono"><?=h($skillNow['file'])?></span></p>
               <p class="release-meta"><span><?=h(number_format($skillNow['size'] / 1024, 0, ',', '.'))?> KB</span><span><?=h(dt($skillNow['mtime']))?></span></p>
@@ -726,12 +730,13 @@ td:first-child { overflow-wrap: anywhere; }
               <p><span class="pill warn">Skill belum tersedia</span></p>
             <?php endif; ?>
             <div class="field">
-              <label for="skill-file">File skill (.zip)</label>
-              <input class="inp" id="skill-file" type="file" name="skill" accept=".zip,application/zip" required aria-describedby="skill-hint">
+              <label for="<?=h($fid)?>">File skill (.zip)</label>
+              <input class="inp" id="<?=h($fid)?>" type="file" name="skill" accept=".zip,application/zip" required aria-describedby="<?=h($fid)?>-hint">
             </div>
-            <p class="hint" id="skill-hint">Nama file memuat versi, mis. <code>skill-untuk-Kolak_Durian-v3.5.zip</code>. Maks. 20 MB. Skill lama diganti, dan aplikasi pengguna langsung menampilkan versi baru di kotak Proyek Story Creator.</p>
+            <p class="hint" id="<?=h($fid)?>-hint">Nama file memuat versi, mis. <code><?=h($meta['example'])?></code>. Maks. 20 MB. Skill lama diganti, dan aplikasi pengguna langsung menampilkan versi baru di kartu <?=h($meta['label'])?>.</p>
             <button class="btn primary" type="submit"><?=admin_icon($symbols['release'])?>Terbitkan skill</button>
           </form>
+          <?php endforeach; ?>
         </div>
         <details class="details">
           <summary>Unggah lewat cPanel File Manager</summary>

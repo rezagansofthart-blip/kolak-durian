@@ -143,15 +143,19 @@ if (version_compare($current, $latest, '<')) {
     $update = ['version' => $latest, 'changelog' => $s['changelog'] ?? '', 'url' => $url,
                'mandatory' => $url !== null && $minimum !== null && version_compare($current, $minimum, '<')];
 }
-// skill Story Creator terbaru (hanya untuk perangkat yang diizinkan)
-$skill = null;
-$sk = $allowed ? skill_info($s) : null;
-if ($sk !== null) {
+// skill terbaru per jenis (hanya untuk perangkat yang diizinkan)
+$skills = [];
+if ($allowed) {
     $base = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off' ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? '');
     $dir  = rtrim(str_replace('/api.php', '', $_SERVER['SCRIPT_NAME'] ?? '/kt/api.php'), '/');
-    $skill = ['version' => $sk['version'], 'file' => $sk['file'], 'size' => $sk['size'], 'updated' => $sk['mtime'],
-              'url' => $base . $dir . '/download.php?f=skill&id=' . rawurlencode($device_id)];
+    foreach (array_keys(SKILLS) as $kind) {
+        $sk = skill_info($s, $kind);
+        if ($sk === null) continue;
+        $skills[$kind] = ['version' => $sk['version'], 'file' => $sk['file'], 'size' => $sk['size'], 'updated' => $sk['mtime'],
+                          'url' => $base . $dir . '/download.php?f=skill&k=' . rawurlencode($kind) . '&id=' . rawurlencode($device_id)];
+    }
 }
+$skill = $skills['story'] ?? null;
 unlock_store($lock);
 
 json_out([
@@ -162,5 +166,6 @@ json_out([
     'lease_seconds' => 86400,            // izin berlaku 1 hari (cache di klien)
     'server_time' => $now,
     'update' => $update,
-    'skill' => $skill,                   // sejak app 1.13.0: {version, file, size, updated, url} | null
+    'skill' => $skill,                   // sejak app 1.13.0: {version, file, size, updated, url} | null (Story Creator)
+    'skills' => (object)$skills,         // sejak app 1.17.0: {story: {...}, affiliate: {...}}
 ]);

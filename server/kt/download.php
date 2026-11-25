@@ -13,8 +13,10 @@ $ok = $reason === '';
 if (!$ok) { http_response_code(403); header('Content-Type: text/plain'); echo 'Akses ditolak.'; exit; }
 
 if (($_GET['f'] ?? '') === 'skill') {
-    // Skill Story Creator (ZIP) untuk ChatGPT/Muse.ai
-    $inst = skill_info($s);
+    // Skill (ZIP) untuk ChatGPT/Claude/Gemini/Muse.ai: k=story (Story Creator) atau k=affiliate
+    $kind = (string)($_GET['k'] ?? 'story');
+    if (!isset(SKILLS[$kind])) { http_response_code(404); header('Content-Type: text/plain; charset=utf-8'); echo 'Skill tidak dikenal.'; exit; }
+    $inst = skill_info($s, $kind);
     if ($inst === null) { http_response_code(404); header('Content-Type: text/plain; charset=utf-8'); echo 'Skill belum tersedia.'; exit; }
     $inst['content_type'] = 'application/zip';
 } else {
