@@ -32,6 +32,7 @@ MAX_OUTPUTS = 4
 MIN_SCENE_DURATION = 3   # durasi per scene (scenes[].duration_seconds) minimal 3 detik
 
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp"}
+MAX_REFERENCE_PHOTOS = 8   # foto wajah model + foto produk (skill Affiliator TikTok)
 IMAGE_MAGIC = {
     b"\x89PNG\r\n\x1a\n": ".png",
     b"\xff\xd8\xff": ".jpg",
@@ -215,6 +216,24 @@ def parse_zip(raw_zip, cfg):
                       "suffix": _image_suffix(master_name, master_data)}
         elif manifest.get("master_prompt"):
             master_prompt = read_text(manifest["master_prompt"], "master_prompt")
+        # Foto asli pengguna (skill Affiliator TikTok): wajah model dan produk. Dilampirkan di Flow saat
+        # membuat gambar master, gambar scene, dan video supaya wajah & produk sama dengan fotonya.
+        reference_photos = []
+        refs_raw = manifest.get("reference_photos")
+        if refs_raw is not None:
+            if not isinstance(refs_raw, dict):
+                raise ZipImportError("reference_photos harus berupa objek {model: [...], product: [...]}.")
+            for role in ("model", "product"):
+                items = refs_raw.get(role) or []
+                if not isinstance(items, list):
+                    raise ZipImportError(f"reference_photos.{role} harus berupa daftar file.")
+                for item in items:
+                    path = _safe_path(item, f"reference_photos.{role}")
+                    data = _read_entry(zf, path)
+                    reference_photos.append({"role": role, "name": path, "data": data,
+                                             "suffix": _image_suffix(path, data)})
+            if len(reference_photos) > MAX_REFERENCE_PHOTOS:
+                raise ZipImportError(f"Foto referensi maksimal {MAX_REFERENCE_PHOTOS} file.")
         if mode == "ingredients" and not master and not master_prompt:
             raise ZipImportError("Mode ingredients wajib menyertakan master_reference atau master_prompt.")
         if mode == "frames" and not manifest.get("scenes"):
@@ -314,6 +333,7 @@ def parse_zip(raw_zip, cfg):
         "outputs_per_scene": outputs,
         "master": master,
         "master_prompt": master_prompt,
+        "reference_photos": reference_photos,
         "image_scenes": sum(1 for scene in scenes if scene["image_prompt"]),
         "scenes": scenes,
     }
@@ -336,12 +356,15 @@ def queue_project(store, project, data_dir, import_id=None):
     master_name = None
     if project["master"]:
         master_name = save_upload(data_dir, project["master"]["data"], project["master"]["suffix"], "zipmaster")
+    # foto wajah dulu, lalu produk (urutan ini dipakai saat melampirkan maks. 3 gambar di Flow)
+    photos = sorted(project.get("reference_photos") or [], key=lambda item: item["role"] != "model")
+    ref_names = [save_upload(data_dir, item["data"], item["suffix"], "zipref") for item in photos]
     needs_master = bool(project.get("master_prompt")) and not master_name
     if needs_master:
         # gambar master dibuat sekali oleh worker sebelum gambar scene pertama (lihat Worker._image_master)
         masters = store.meta.setdefault("image_masters", {})
         masters[project["project_id"]] = {"prompt": project["master_prompt"], "status": "pending",
-                                          "orientation": project["orientation"]}
+                                          "orientation": project["orientation"], "refs": ref_names}
         store.save_meta()
     created = []
     for scene in project["scenes"]:
@@ -357,6 +380,7 @@ def queue_project(store, project, data_dir, import_id=None):
             story_name = save_upload(data_dir, scene["storyboard_data"], scene["storyboard_suffix"], "zipscene")
             if project["mode"] == "ingredients":
                 images = [name for name in (master_name, story_name) if name]
+                images = (images + ref_names[:1])[:3]   # + foto wajah model kalau masih muat
             elif project["mode"] == "frames":
                 images = [story_name]
             else:
@@ -373,6 +397,7 @@ def queue_project(store, project, data_dir, import_id=None):
                 model=project["model"],
                 images=images,
                 storyboard_image=story_name,
+                ref_photos=ref_names,
                 project_id=project["project_id"],
                 project_title=project["title"],
                 import_id=import_id,

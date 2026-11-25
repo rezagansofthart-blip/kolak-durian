@@ -289,8 +289,8 @@ function renderZip() {
   [$(".mode-picker"), $(".prompt-field"), $("#attachBox"), ...$$("#composer .opt").filter((o) => !$('.seg[data-name="quality"]', o))]
     .forEach((el) => { el.classList.toggle("zip-off", !!p); el.inert = !!p; });
   $("#zipText").innerHTML = p
-    ? `<b>${esc(p.title)}</b><span>${p.scenes} scene · ${p.videos} video${p.image_scenes ? ` · ${p.image_scenes} gambar dibuat di Flow${p.master_prompt ? " + master" : ""}` : ""} · ${esc(p.aspect_ratio)} · ${p.duration_min && p.duration_min !== p.duration_max ? `${p.duration_min}–${p.duration_max}` : p.duration} dtk. Siap masuk antrean.</span>`
-    : "<b>Proyek Story Creator</b><span>Pilih atau seret arsip ZIP.</span>";
+    ? `<b>${esc(p.title)}</b><span>${p.scenes} scene · ${p.videos} video${p.image_scenes ? ` · ${p.image_scenes} gambar dibuat di Flow${p.master_prompt ? " + master" : ""}` : ""}${p.reference_photos ? ` · ${p.reference_photos} foto wajah/produk dilampirkan` : ""} · ${esc(p.aspect_ratio)} · ${p.duration_min && p.duration_min !== p.duration_max ? `${p.duration_min}–${p.duration_max}` : p.duration} dtk. Siap masuk antrean.</span>`
+    : "<b>Proyek ZIP</b><span>Pilih atau seret ZIP dari skill Story Creator atau Affiliator TikTok.</span>";
   renderSummary();
 }
 ["dragover", "dragleave", "drop"].forEach((ev) => $("#slots").addEventListener(ev, (e) => {
@@ -602,7 +602,7 @@ function renderMergePicker(st) {
     $("#mergeHint").textContent = ready.length ? "Scene proyek yang dipilih akan disusun sesuai urutan."
       : missing.length ? `Scene belum terisi: ${missingLabel}${missing.length > 8 ? ` dan ${missing.length - 8} lainnya` : ""}. Coba ulang scene atau pilih Gunakan sebagai scene pada klip manual.`
       : projects.length ? "Selesaikan semua scene atau tunggu penggabungan yang sedang berjalan."
-      : "Impor proyek Story Creator dan buat videonya sebelum menggabungkan scene.";
+      : "Impor proyek ZIP dan buat videonya sebelum menggabungkan scene.";
     ui.mergeChoices = signature;
   }
   $("#mergeSubmit").disabled = ui.merging === true || !projects.some((project) => project.ready && project.project_id === picker.value);
@@ -648,7 +648,7 @@ function renderResults(st) {
   $("#emptyState").classList.toggle("hidden", jobs.length > 0 || (st.merges || []).length > 0);
   if (!jobs.length) {
     const empty = {
-      all: ["Belum ada video", "Mulai dengan sebuah prompt atau impor proyek Story Creator."],
+      all: ["Belum ada video", "Mulai dengan sebuah prompt atau impor proyek ZIP."],
       active: ["Antrean kosong", "Video yang menunggu atau diproses akan tampil di sini."],
       done: ["Belum ada video selesai", "Video yang siap diputar atau diunduh akan tampil di sini."],
       failed: ["Tak ada video gagal", "Video yang gagal atau dibatalkan akan tampil di sini."],
@@ -1078,7 +1078,7 @@ document.addEventListener("click", async (e) => {
       b.disabled = true;
       b.textContent = "Mengunduh…";
       try {
-        const r = await post("/api/skill/download");
+        const r = await post(`/api/skill/download?kind=${encodeURIComponent(b.dataset.kind || "story")}`);
         toast(`Skill v${r.version} tersimpan di Downloads (${r.name}).`, "ok");
       } catch (error) { toast(error.message, "err"); }
       finally { b.disabled = false; b.textContent = "Unduh skill"; }
@@ -1283,17 +1283,25 @@ document.addEventListener("fullscreenchange", () => {
 
 
 /* ---------------- lisensi & update ---------------- */
-function renderSkill(skill) {
-  const ok = Boolean(skill && skill.url);
-  setT("#skillVersion", ok && skill.version ? `v${skill.version}` : "");
-  const kb = ok && skill.size ? `${Math.max(1, Math.round(skill.size / 1024))} KB` : "";
-  setT("#skillMeta", ok ? ["Pembuat ZIP proyek untuk ChatGPT atau Muse.ai", kb].filter(Boolean).join(" · ")
-                        : "Skill belum tersedia di server. Hubungi admin.");
-  $("#skillBtn").disabled = !ok;
+const SKILL_CARDS = [
+  { kind: "story", prefix: "#skill", text: "Pembuat ZIP proyek untuk ChatGPT atau Muse.ai" },
+  { kind: "affiliate", prefix: "#skillAff", text: "Video promosi produk 9:16 dari foto wajah dan produk Anda" },
+];
+
+function renderSkill(skills) {
+  for (const card of SKILL_CARDS) {
+    const skill = (skills || {})[card.kind];
+    const ok = Boolean(skill && skill.url);
+    setT(`${card.prefix}Version`, ok && skill.version ? `v${skill.version}` : "");
+    const kb = ok && skill.size ? `${Math.max(1, Math.round(skill.size / 1024))} KB` : "";
+    setT(`${card.prefix}Meta`, ok ? [card.text, kb].filter(Boolean).join(" · ")
+                                 : "Skill belum tersedia di server. Hubungi admin.");
+    $(`${card.prefix}Btn`).disabled = !ok;
+  }
 }
 
 function renderLicense(L) {
-  renderSkill(L.skill);
+  renderSkill(L.skills || (L.skill ? { story: L.skill } : {}));
   const blocked = L.allowed === false && L.reason === "terminated";
   const blockOverlay = $("#blockOverlay");
   const showBlocked = blocked && blockOverlay.classList.contains("hidden");

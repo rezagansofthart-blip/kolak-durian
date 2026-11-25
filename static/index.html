@@ -104,7 +104,7 @@
         <div class="zip-card" id="zipDrop">
           <input type="file" id="zipInput" accept=".zip,application/zip" hidden>
           <div class="zip-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M5 20h14"/></svg></div>
-          <div class="zip-text" id="zipText"><b>Proyek Story Creator</b><span>Pilih atau seret arsip ZIP.</span></div>
+          <div class="zip-text" id="zipText"><b>Proyek ZIP</b><span>Pilih atau seret ZIP dari skill Story Creator atau Affiliator TikTok.</span></div>
           <button type="button" class="btn btn-ghost" data-action="upload-zip" id="zipBtn">Pilih ZIP</button>
           <button type="button" class="icon-btn hidden" data-action="zip-clear" id="zipClear" title="Batalkan ZIP" aria-label="Batalkan ZIP">✕</button>
         </div>
@@ -112,7 +112,7 @@
           <div class="skill-row">
             <div class="zip-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M5 21h14"/></svg></div>
             <div class="zip-text"><b id="skillTitle">Skill Story Creator <span class="skill-ver" id="skillVersion"></span></b><span id="skillMeta">Pembuat ZIP proyek untuk ChatGPT atau Muse.ai.</span></div>
-            <button type="button" class="btn btn-ghost" data-action="skill-download" id="skillBtn">Unduh skill</button>
+            <button type="button" class="btn btn-ghost" data-action="skill-download" data-kind="story" id="skillBtn">Unduh skill</button>
           </div>
           <details class="skill-help">
             <summary>Cara pakai</summary>
@@ -122,9 +122,36 @@
               <li>Ketik <q>Jalankan skill ini</q>, lalu kirim.</li>
               <li>Jawab pilihan yang ditanyakan AI (rasio, durasi per scene, jumlah scene), lalu tulis ide cerita Anda. Ketik <q>bebas</q> kalau ingin AI yang membuat ceritanya.</li>
               <li>Tunggu sampai AI memberikan <b>ZIP proyek</b>, lalu unduh.</li>
-              <li>Masukkan ZIP proyek itu ke kotak <b>Proyek Story Creator</b> di atas, lalu klik <b>Generate</b>.</li>
+              <li>Masukkan ZIP proyek itu ke kotak <b>Proyek ZIP</b> di atas, lalu klik <b>Generate</b>.</li>
             </ol>
             <p class="skill-tip">Ada skill versi baru? Unduh ulang dari sini, lalu pakai di chat baru supaya hasilnya selalu cocok dengan aplikasi.</p>
+          </details>
+        </div>
+        <div class="skill-card" id="skillAffCard" aria-labelledby="skillAffTitle">
+          <div class="skill-row">
+            <div class="zip-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M5 21h14"/></svg></div>
+            <div class="zip-text"><b id="skillAffTitle">Skill Affiliator TikTok <span class="skill-ver" id="skillAffVersion"></span></b><span id="skillAffMeta">Video promosi produk 9:16 dari foto wajah dan foto produk Anda.</span></div>
+            <button type="button" class="btn btn-ghost" data-action="skill-download" data-kind="affiliate" id="skillAffBtn">Unduh skill</button>
+          </div>
+          <details class="skill-help">
+            <summary>Cara pakai</summary>
+            <ol>
+              <li>Klik <b>Unduh skill</b>. File ZIP tersimpan di folder Downloads. <b>Jangan diekstrak.</b></li>
+              <li>Buka <b>ChatGPT</b>, <b>Claude</b>, <b>Gemini</b>, atau <b>Muse.ai</b>, lalu lampirkan file ZIP skill itu di kolom chat.</li>
+              <li>Ketik <q>Jalankan skill ini</q>, lalu kirim.</li>
+              <li>Jawab 7 langkah yang ditanyakan AI satu per satu:
+                <ul>
+                  <li><b>Gambar:</b> pilih <q>Hanya prompt</q>. Gambar dibuat otomatis oleh Kolak Durian di Google Flow dari foto Anda.</li>
+                  <li><b>Foto wajah model:</b> satu orang, menghadap depan, terang, tanpa kacamata hitam atau masker. Wajah sendiri atau model yang sudah memberi izin.</li>
+                  <li><b>Foto produk:</b> produk asli dan utuh, tampak depan, belakang, dan detail label. Kirim foto setiap varian.</li>
+                  <li><b>Detail produk:</b> salin persis dari halaman produk. Skincare, makanan, atau minuman wajib ada nomor BPOM atau label halal.</li>
+                  <li><b>Durasi, suara, dan ide promosi:</b> pilih sesuai keinginan, atau ikuti saran AI.</li>
+                </ul>
+              </li>
+              <li>Tunggu sampai AI memberikan <b>ZIP proyek</b>, lalu unduh.</li>
+              <li>Masukkan ZIP proyek itu ke kotak <b>Proyek ZIP</b> di atas, lalu klik <b>Generate</b>. Foto wajah dan produk dari ZIP otomatis dilampirkan saat gambar dan video dibuat.</li>
+            </ol>
+            <p class="skill-tip">Cek Scene 01 dulu sebelum lanjut. Deskripsi dan hashtag ada di file <b>caption.txt</b> di dalam ZIP proyek. Musik dan subtitle ditambahkan di TikTok atau Editor Video.</p>
           </details>
         </div>
       </section>
@@ -154,7 +181,7 @@
             <span><svg viewBox="0 0 24 24"><path d="M5 5h9v14H5zM14 10l5-3v10l-5-3"/></svg></span>
           </div>
           <b id="emptyTitle">Belum ada video</b>
-          <span id="emptyMessage">Mulai dengan sebuah prompt atau impor proyek Story Creator.</span>
+          <span id="emptyMessage">Mulai dengan sebuah prompt atau impor proyek ZIP.</span>
           <button type="button" class="link-btn" data-action="focus-prompt" id="emptyAction">Tulis prompt <span aria-hidden="true">↗</span></button>
         </div>
       </section>
@@ -452,7 +479,7 @@
   <form class="modal-card" id="mergeForm">
     <h3 id="mergeTitle">Gabung video</h3>
     <p class="muted" id="mergeHint"></p>
-    <label class="opt" id="mergeChoice"><span class="opt-label">Proyek Story Creator</span><select class="input" id="mergeProject" aria-describedby="mergeHint"></select></label>
+    <label class="opt" id="mergeChoice"><span class="opt-label">Proyek</span><select class="input" id="mergeProject" aria-describedby="mergeHint"></select></label>
     <p class="form-error" id="mergeError" role="alert"></p>
     <div class="modal-actions"><button type="button" class="ghost-btn" id="veFromMerge">Buka Editor</button><button type="button" class="ghost-btn" id="mergeCancel">Tutup</button><button type="submit" class="primary-btn" id="mergeSubmit">Gabungkan</button></div>
   </form>
@@ -503,7 +530,7 @@
   <form class="modal-card" id="assignSceneForm">
     <h3 id="assignSceneTitle">Gunakan sebagai scene</h3>
     <p class="muted" id="assignSceneHint">Pilih slot yang belum selesai di proyek ZIP.</p>
-    <label class="opt"><span class="opt-label">Proyek Story Creator</span><select class="input" id="assignProject" required></select></label>
+    <label class="opt"><span class="opt-label">Proyek</span><select class="input" id="assignProject" required></select></label>
     <label class="opt"><span class="opt-label">Slot scene</span><select class="input" id="assignOrder" required></select></label>
     <p class="form-error" id="assignSceneError" role="alert"></p>
     <div class="modal-actions"><button type="button" class="ghost-btn" id="assignSceneClose">Tutup</button><button type="submit" class="primary-btn" id="assignSceneSubmit">Pasang ke proyek</button></div>

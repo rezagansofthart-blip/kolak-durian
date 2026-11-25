@@ -412,14 +412,18 @@ class Worker:
                     master_file = master["file"]
                 else:
                     name = f"zipmasterimg_{uuid.uuid4().hex[:12]}.png"
-                    make(master["prompt"], [], uploads / name, "Membuat gambar master")
+                    # foto wajah & produk asli dari ZIP (skill Affiliator TikTok) → wajah/produk sesuai foto
+                    photos = [uploads / n for n in (master.get("refs") or []) if (uploads / n).is_file()]
+                    make(master["prompt"], photos[:3], uploads / name, "Membuat gambar master")
                     master.update(status="done", file=name, error=None)
                     S.save_meta()
                     S.log("Gambar master selesai dan dipakai untuk semua scene.", "success", jid, prof["name"])
                     master_file = name
             name = f"zipimg_{jid}_{uuid.uuid4().hex[:6]}.png"
             refs = [uploads / master_file] if master_file else []
-            make(job["image_prompt"], refs, uploads / name, "Membuat gambar scene")
+            # + foto asli (wajah dulu, lalu produk) kalau ada; Flow menerima maks. 3 gambar
+            refs += [uploads / n for n in (job.get("ref_photos") or []) if (uploads / n).is_file()]
+            make(job["image_prompt"], refs[:3], uploads / name, "Membuat gambar scene")
             with S.lock:
                 cur = S.get_job(jid) or {}
                 if cur.get("status") == "cancelled" or self._is_cancelled(jid):
@@ -429,6 +433,7 @@ class Worker:
                     history = [cur["image_file"], *history][:5]
                 if job["mode"] == "ingredients":
                     images = [n for n in (master_file or self._zip_master(cur), name) if n]
+                    images = (images + list(cur.get("ref_photos") or [])[:1])[:3]   # + foto wajah model
                 elif job["mode"] == "frames":
                     images = [name]
                 else:

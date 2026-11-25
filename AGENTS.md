@@ -251,6 +251,19 @@ menambal file secara otomatis.
 - [ ] Tidak ada data pribadi, token, email, atau file dari folder `data/`.
 - [ ] Deskripsi PR: apa yang diubah, kenapa, bagaimana diuji.
 
+## 15. Dua skill unduhan + foto referensi dari ZIP (dibuat di 1.17.0)
+
+- **Server:** `SKILLS` di `server/kt/lib.php` (`story` → `dl/<token>/skill/`, `affiliate` →
+  `dl/<token>/skill-affiliate/`). Dashboard punya satu form unggah per skill (`do=upload_skill&kind=…`).
+  `api.php` mengirim `skills: {story, affiliate}` dan tetap mengirim `skill` (= story) untuk aplikasi lama.
+  `download.php?f=skill&k=<jenis>`; tanpa `k` = story.
+- **Aplikasi:** kartu Skill Story Creator dan Skill Affiliator TikTok di Studio (masing-masing dengan Cara pakai).
+  `POST /api/skill/download?kind=story|affiliate`.
+- **Foto referensi** (`manifest.reference_photos: {model: [...], product: [...]}`, maks. 8, dari skill
+  Affiliator TikTok): disimpan sebagai `uploads/zipref_*`, foto wajah duluan. Dilampirkan di Flow untuk gambar
+  master (foto saja), gambar scene (master + foto) dan video mode ingredients (master + gambar scene + foto
+  wajah), selalu maks. 3 gambar. Disimpan di job `ref_photos` dan `image_masters[...].refs`, ikut dibersihkan.
+
 ## 14. Editor Video: caption presisi, volume dB, font, layar penuh (dibuat di 1.16.0)
 
 - **Auto Caption** (`app/editor_captions.py`): whisper-cli dijalankan dengan `--output-json-full --dtw small

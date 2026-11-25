@@ -163,21 +163,27 @@ function replace_installer(array $s, array $upload, string $changelog): array {
     return ['file' => $name, 'version' => $version, 'size' => $size];
 }
 
-// ------------------------------------------------------------ skill Story Creator (ZIP untuk ChatGPT/Muse.ai)
-// Disimpan di dl/<token>/skill/ (folder acak yang sama dengan installer, dikunci dari daftar isi).
-// Versi dibaca dari nama file, mis. "skill-untuk-Kolak_Durian-v3.5.zip" → "3.5".
+// ------------------------------------------------------------ skill (ZIP untuk ChatGPT/Claude/Gemini/Muse.ai)
+// Tiap jenis skill disimpan di dl/<token>/<folder>/ (folder acak yang sama dengan installer, dikunci dari
+// daftar isi). Versi dibaca dari nama file, mis. "skill-untuk-Kolak_Durian-v3.5.zip" → "3.5".
 const SKILL_MAX_BYTES = 20 * 1048576;
+const SKILLS = [
+    'story'     => ['dir' => 'skill',           'label' => 'Skill Story Creator',     'example' => 'skill-untuk-Kolak_Durian-v4.3.zip'],
+    'affiliate' => ['dir' => 'skill-affiliate', 'label' => 'Skill Affiliator TikTok', 'example' => 'skill-affiliator-tiktok-v1.1.zip'],
+];
 
-function skill_dir(array $s): string { return installer_dir($s) . '/skill'; }
+function skill_kind(string $kind): string { return isset(SKILLS[$kind]) ? $kind : 'story'; }
+
+function skill_dir(array $s, string $kind = 'story'): string { return installer_dir($s) . '/' . SKILLS[skill_kind($kind)]['dir']; }
 
 function skill_version(string $name): ?string {
     return preg_match('/(?<![\d.])v?(\d+(?:\.\d+){1,2})(?!\d|\.\d)/i', pathinfo($name, PATHINFO_FILENAME), $m) ? $m[1] : null;
 }
 
-function skill_info(array $s): ?array {
+function skill_info(array $s, string $kind = 'story'): ?array {
     if (empty($s['dl_token'])) return null;
     $root = realpath(__DIR__ . '/dl');
-    $base = realpath(skill_dir($s));
+    $base = realpath(skill_dir($s, $kind));
     if ($root === false || $base === false || dirname($base, 2) !== $root) return null;
     $found = [];
     foreach (glob($base . '/*.[zZ][iI][pP]') ?: [] as $path) {
@@ -190,18 +196,19 @@ function skill_info(array $s): ?array {
     return $found[0] ?? null;
 }
 
-function replace_skill(array $s, array $upload): array {
+function replace_skill(array $s, array $upload, string $kind = 'story'): array {
+    $kind = skill_kind($kind);
     $name = preg_replace('/[^A-Za-z0-9._-]/', '_', basename((string)($upload['name'] ?? '')));
     if (strtolower(pathinfo($name, PATHINFO_EXTENSION)) !== 'zip') throw new RuntimeException('Pilih file skill berekstensi .zip.');
-    if (skill_version($name) === null) throw new RuntimeException('Nama file skill harus memuat nomor versi, mis. skill-untuk-Kolak_Durian-v3.5.zip.');
+    if (skill_version($name) === null) throw new RuntimeException('Nama file skill harus memuat nomor versi, mis. ' . SKILLS[$kind]['example'] . '.');
     if (empty($s['dl_token'])) throw new RuntimeException('Folder unduhan belum dikonfigurasi.');
     $size = (int)($upload['size'] ?? 0);
     if ($size <= 0 || $size > SKILL_MAX_BYTES) throw new RuntimeException('Ukuran file skill harus di antara 1 byte dan 20 MB.');
     $head = @file_get_contents((string)($upload['tmp_name'] ?? ''), false, null, 0, 4);
     if ($head !== "PK\x03\x04") throw new RuntimeException('File ini bukan arsip ZIP yang valid.');
-    $dir = skill_dir($s);
+    $dir = skill_dir($s, $kind);
     if (!is_dir($dir) && !mkdir($dir, 0755, true)) throw new RuntimeException('Gagal menyiapkan folder skill.');
-    $previous = skill_info($s);
+    $previous = skill_info($s, $kind);
     $stage = tempnam($dir, '.skill-');
     if ($stage === false) throw new RuntimeException('Gagal menyiapkan file sementara.');
     try {

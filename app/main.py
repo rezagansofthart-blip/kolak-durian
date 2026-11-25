@@ -236,6 +236,7 @@ def _license_brief():
         "has_key": bool(store.meta.get("license_key")),
         "update": st.get("update"),
         "skill": st.get("skill"),
+        "skills": lic.skills_of(st),
         "offline": st.get("offline", False),
         "progress": dict(UPDATE),
     }
@@ -400,6 +401,7 @@ async def import_project(file: UploadFile = File(...), dry_run: bool = False, qu
         "duration": project["duration"],
         "image_scenes": project.get("image_scenes", 0),
         "master_prompt": bool(project.get("master_prompt")),
+        "reference_photos": len(project.get("reference_photos") or []),
         "duration_min": min(project["durations"]),
         "duration_max": max(project["durations"]),
         "quality": project["quality"],
@@ -647,7 +649,7 @@ def job_image_names(job):
     if isinstance(story, str) and story:
         names.append(story)
     # tahap gambar Flow: gambar scene sekarang + riwayat (bisa dipilih kembali)
-    for extra in [job.get("image_file"), *(job.get("image_history") or [])]:
+    for extra in [job.get("image_file"), *(job.get("image_history") or []), *(job.get("ref_photos") or [])]:
         if isinstance(extra, str) and extra:
             names.append(extra)
     return list(dict.fromkeys(Path(n).name for n in names))
@@ -918,6 +920,7 @@ def clean_storage():
             masters.pop(pid_, None)   # proyek sudah dihapus → gambar master ikut dibuang
         store.save_meta()
         keep_imgs |= {m["file"] for m in masters.values() if isinstance(m, dict) and m.get("file")}
+        keep_imgs |= {n for m in masters.values() if isinstance(m, dict) for n in (m.get("refs") or [])}
     keep_shots = {j.get("screenshot") for j in store.jobs if j.get("screenshot")}
     for folder, keep in ((DATA / "uploads", keep_imgs), (DATA / "screenshots", keep_shots)):
         if folder.is_dir():
@@ -1447,16 +1450,22 @@ def reset_depleted():
 
 
 # ------------------------------------------------------------------ skill Story Creator
+SKILL_LABELS = {"story": "Skill Story Creator", "affiliate": "Skill Affiliator TikTok"}
+
+
 @app.post("/api/skill/download")
-def skill_download():
-    """Tombol 'Unduh skill': simpan ZIP skill terbaru ke folder Downloads lalu tampilkan di Explorer."""
+def skill_download(kind: str = "story"):
+    """Tombol 'Unduh skill': simpan ZIP skill terbaru ke folder Downloads lalu tampilkan di Explorer.
+    kind=story (Story Creator) atau kind=affiliate (Affiliator TikTok)."""
+    if kind not in SKILL_LABELS:
+        raise HTTPException(404, "Jenis skill tidak dikenal.")
     if get_cfg().get("demo_mode"):
         raise HTTPException(409, "Mode demo: skill tidak diunduh dari server.")
     try:
-        path, skill = lic.download_skill(get_cfg(), store, video_dir(get_cfg()))
+        path, skill = lic.download_skill(get_cfg(), store, video_dir(get_cfg()), kind)
     except Exception as e:
         raise HTTPException(502, str(e) or "Skill gagal diunduh.")
-    store.log(f"Skill Story Creator v{skill.get('version') or '?'} disimpan di {path}.", "success")
+    store.log(f"{SKILL_LABELS[kind]} v{skill.get('version') or '?'} disimpan di {path}.", "success")
     _open_in_explorer(path)
     return {"ok": True, "name": path.name, "folder": str(path.parent), "version": skill.get("version") or ""}
 
