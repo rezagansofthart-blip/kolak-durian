@@ -252,18 +252,47 @@ const VIDEOS = {
   // ------------------------------------------------------------------ 10. pengaturan
   v10() {
     const B = new Builder();
-    title(B, 10, "Pengaturan, Bersihkan & Uninstall", "Atur cara kerja aplikasi, kosongkan ruang penyimpanan, dan hapus aplikasi dengan aman.");
-    B.shot("set_top", .5).cam(1.3, { b: [243, 135, 500, 330] }, .01).wait(.6).cursor(true);
-    B.say("<b>Generate bersamaan</b>: berapa akun yang berjalan sekaligus (1–6).", "1").go("par", 1).spot({ b: [257, 185, 470, 40] }, 3.2, 6).wait(3.4);
-    B.say("<b>Chrome tersembunyi</b>: proses berjalan tanpa jendela Chrome. Matikan kalau ingin melihat prosesnya.", "2").go({ b: [696, 320, 30, 18] }, .9).spot({ b: [257, 298, 470, 60] }, 4, 6).wait(4.2);
-    B.cam(1.3, { b: [243, 400, 500, 300] }, 1).say("<b>Gambar per akun</b>: jumlah scene yang dikerjakan satu akun sebelum pindah ke akun berikutnya.", "3", true).go({ b: [679, 659, 46, 36] }, 1).spot({ b: [257, 646, 470, 60] }, 4, 6).wait(4.2);
-    B.cam(1, null, 1).shot("set_bottom", .6).wait(.6).say("Selesai mengubah? Klik <b>Simpan pengaturan</b>.", "4").go("save", 1).spot("save", 1.8).wait(.4).click(1);
-    B.shot("set_clean_btn", .6).wait(.6).say("Di <b>Studio</b>, ikon <b>tempat sampah</b> membersihkan riwayat dan cache.", "5").go("clean", 1).spot("clean", 1.8).wait(.4).click(.6);
+    title(B, 10, "Semua pengaturan, Bersihkan &amp; Uninstall", "Penjelasan setiap pilihan di Pengaturan, cara mengosongkan ruang penyimpanan, dan cara menghapus aplikasi.");
+    let n = 0;
+    const row = (key, text, dur = 4.2, z = 1.55) => {
+      n += 1;
+      const b = B.ref(key);
+      B.cam(z, key, .9).say(text, String(n), b.cy > 465).go({ b: [b.x + b.w - 40, b.y + b.h / 2 - 8, 16, 16] }, .9).spot(key, dur - .9, 4).wait(dur - .9);
+    };
+    B.shot("setA", .5).cam(1.55, "par", .01).wait(.6).cursor(true);
+    B.say("Buka menu <b>Pengaturan</b>. Bagian <b>Umum</b> mengatur cara kerja Chrome dan akun.", null).spotAt("umum", B.t, 2.4, 4).wait(2.6);
+    row("par", "<b>Generate bersamaan</b>: berapa akun Flow yang bekerja sekaligus (1–6). Makin banyak makin cepat, tapi komputer makin berat.", 4.8);
+    row("close", "<b>Tutup Chrome setelah selesai</b>: Chrome ditutup setelah video diunduh. Biarkan menyala supaya komputer tidak berat.");
+    row("headless", "<b>Chrome tersembunyi</b>: Chrome bekerja tanpa jendela. Matikan kalau ingin melihat prosesnya.");
+    row("keep", "<b>Biarkan Chrome terbuka saat gagal</b>: jendela tidak ditutup kalau ada error, supaya bisa dilihat. Hanya berlaku kalau Chrome tidak tersembunyi.", 4.8);
+    row("detect", "<b>Deteksi login otomatis</b>: Chrome ditutup sendiri setelah Anda login. Matikan kalau ingin menutupnya sendiri lewat <b>Selesai login</b>.", 4.8);
+    row("demo", "<b>Mode demo</b>: hanya simulasi untuk mencoba tampilan, tidak membuat video sungguhan. <b>Biarkan mati.</b>");
+    row("review", "<b>Tinjau gambar sebelum video</b>: aplikasi berhenti setelah gambar jadi, supaya bisa Anda cek dulu sebelum jadi video.", 4.6);
+    B.shot("setB", .6);
+    row("perAcc", "<b>Gambar per akun</b>: berapa scene yang dikerjakan satu akun sebelum pindah ke akun berikutnya. Batas Flow 40 gambar per akun per hari.", 4.8);
+    row("log", "<b>Kirim log error ke admin</b>: kalau ada yang gagal, laporan dikirim otomatis supaya bisa diperbaiki. Password tidak ikut terkirim.", 4.6);
+    B.shot("setA", .6).cam(1.55, "model", .9).wait(.6);
+    B.say("Bagian <b>Flow</b> mengatur nilai bawaan saat membuat video.", null).spotAt("flow", B.t, 2.4, 4).wait(2.6);
+    row("model", "<b>Model default</b>: model Flow yang dipakai kalau tidak dipilih lain. Tulis persis seperti namanya di Flow.");
+    row("cost", "<b>Perkiraan biaya / video</b>: hanya cadangan. Biaya asli selalu dibaca dari Flow.", 3.8);
+    row("dur", "<b>Durasi default</b>: lama video bawaan, 1–15 detik.", 3.4);
+    row("reset", "<b>Jam reset cadangan</b>: jam kredit kembali penuh. Dipakai kalau jadwalnya tidak terbaca dari Flow.", 4.2);
+    row("timeout", "<b>Batas waktu generate</b>: kalau prosesnya lebih lama dari ini, video dianggap gagal.", 3.8);
+    row("url", "<b>Alamat Flow</b>: alamat situs Google Flow. Tidak perlu diubah.", 3.4);
+    row("folder", "<b>Folder unduhan video</b>: tempat video disimpan saat Anda klik <b>Unduh</b>. Bawaannya folder Downloads.", 4.2);
+    row("chrome", "<b>Lokasi chrome.exe</b>: kosongkan supaya Chrome dicari otomatis.", 3.4);
+    B.shot("setC", .6);
+    row("import", "<b>Impor akun dari versi lama</b>: memindahkan akun dan riwayat dari Kolak Durian versi folder/.bat. Data versi ini akan ditimpa.", 4.8);
+    n += 1;
+    B.cam(1.3, "save", .9).say("Selesai mengubah? Klik <b>Simpan pengaturan</b>. Perubahan dipakai untuk video berikutnya.", String(n)).go("save", .9).spot("save", 2).wait(.5).click(1.2);
+    n += 1;
+    B.cam(1, null, .9).shot("set_clean_btn", .6).wait(.6).say("Di <b>Studio</b>, ikon <b>tempat sampah</b> membersihkan riwayat dan cache supaya penyimpanan lega.", String(n)).go("clean", 1).spot("clean", 1.8).wait(.4).click(.6);
     B.shot("set_clean_confirm", .4).cam(1.35, { b: [444, 256, 392, 208] }, .9).wait(.6);
-    B.say("Login akun, video di Downloads, dan video yang masih antre tetap aman. <b>Unduh dulu</b> video yang ingin disimpan.", "6").spot({ b: [444, 256, 392, 208] }, 4.6, 6).wait(4.8);
-    B.cam(1, null, .9).shot("set_bottom", .5).wait(.5).say("Mau menghapus aplikasi? Buka <b>Pengaturan → Data</b>, lalu klik <b>Uninstall…</b>.", "7").go("uninstall", 1).spot("uninstall", 2).wait(.5).click(.6);
+    B.say("Login akun, video di folder Downloads, dan video yang masih antre tetap aman. <b>Unduh dulu</b> video yang ingin disimpan.", String(n)).spot({ b: [444, 256, 392, 208] }, 4.4, 6).wait(4.6);
+    n += 1;
+    B.cam(1.3, { b: [632, 533, 92, 37] }, .9).shot("setC", .5).wait(.5).say("Mau menghapus aplikasi? Di bagian <b>Data</b>, klik <b>Uninstall…</b>.", String(n)).go({ b: [632, 533, 92, 37] }, 1).spot({ b: [632, 533, 92, 37] }, 2).wait(.5).click(.6);
     B.shot("set_uninstall", .4).cam(1.35, "dlg", .9).wait(.6);
-    B.say("Pilih <b>Simpan data</b> supaya akun tetap ada saat dipasang lagi, atau <b>Hapus semua data</b>.", "8").spot("dlg", 4.6, 6).wait(4.8);
+    B.say("Pilih <b>Simpan data</b> supaya akun tetap ada saat dipasang lagi, atau <b>Hapus semua data</b>.", String(n)).spot("dlg", 4.4, 6).wait(4.6);
     return ending(B, 10, null);
   },
 };

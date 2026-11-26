@@ -345,17 +345,19 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 /* video tutorial animasi (static/tutorial): satu video di setiap langkah */
 .tut-lead { margin: 0 0 9px; }
 .tut-grid { display: grid; grid-template-columns: minmax(0, 400px) minmax(0, 1fr); gap: 16px; align-items: start; }
-.tut-media { margin: 0; }
+.tut-media { position: sticky; top: 16px; margin: 0; }
 .tut-video { display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 8px; background: #10241a; }
 .tut-media figcaption { margin-top: 5px; color: var(--muted); font-size: 11px; }
 .tut-text { min-width: 0; }
 .tut-text ol, .tut-text ul { margin-top: 0; }
+.tut-sub { margin: 10px 0 2px; color: var(--ink) !important; font-weight: 700; }
+.tut-text .tut-sub:first-child { margin-top: 0; }
 .tut-jumps { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .tut-jump { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px 5px 5px; border: 1px solid var(--line); border-radius: 999px; background: var(--paper); color: var(--ink); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
 .tut-jump:hover { border-color: var(--forest); }
 .tut-jump span { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--tint); color: var(--forest); font-size: 11px; }
 .tut-step { scroll-margin-top: 16px; }
-@media (max-width: 1000px) { .tut-grid { grid-template-columns: 1fr; } }
+@media (max-width: 1000px) { .tut-grid { grid-template-columns: 1fr; } .tut-media { position: static; } }
 .tut-card, .tut-step { padding: 12px 15px; }
 .tut-intro { background: var(--tint); }
 .tut h3 { margin: 0 0 6px; font-size: 15px; }
