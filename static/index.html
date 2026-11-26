@@ -326,99 +326,248 @@
 
   <!-- ---------- TUTORIAL ---------- -->
   <section class="page" id="page-tutorial">
-    <div class="page-head"><div><p class="muted">Tonton videonya, atau ikuti langkah tertulis di bawah. Sekali disiapkan, selanjutnya tinggal pakai.</p></div></div>
-
-    <div class="tut-videos" aria-label="Video tutorial">
-      <div class="tv-main">
-        <video id="tutVideo" controls preload="metadata" playsinline poster="/static/tutorial/01-tambah-akun.jpg" src="/static/tutorial/01-tambah-akun.mp4"></video>
-        <div class="tv-now"><b id="tutNowTitle">Video 1 · Tambah akun Flow</b><span class="muted">Animasi tanpa suara. Video berikutnya diputar otomatis.</span></div>
-      </div>
-      <ol class="tv-list" id="tutList">
-          <li><button type="button" class="tv-item active" data-tut-video="01-tambah-akun" aria-pressed="true"><img src="/static/tutorial/01-tambah-akun.jpg" alt="" loading="lazy"><span class="tv-text"><span class="tv-no">Video 1</span><b>Tambah akun Flow</b><span class="tv-dur mono">0:36</span></span></button></li>
-          <li><button type="button" class="tv-item" data-tut-video="02-skill-story-creator" aria-pressed="false"><img src="/static/tutorial/02-skill-story-creator.jpg" alt="" loading="lazy"><span class="tv-text"><span class="tv-no">Video 2</span><b>Buat proyek cerita dengan skill</b><span class="tv-dur mono">0:40</span></span></button></li>
-          <li><button type="button" class="tv-item" data-tut-video="03-skill-affiliator" aria-pressed="false"><img src="/static/tutorial/03-skill-affiliator.jpg" alt="" loading="lazy"><span class="tv-text"><span class="tv-no">Video 3</span><b>Skill Affiliator TikTok</b><span class="tv-dur mono">0:39</span></span></button></li>
-          <li><button type="button" class="tv-item" data-tut-video="04-impor-zip-generate" aria-pressed="false"><img src="/static/tutorial/04-impor-zip-generate.jpg" alt="" loading="lazy"><span class="tv-text"><span class="tv-no">Video 4</span><b>Impor ZIP &amp; Generate</b><span class="tv-dur mono">0:37</span></span></button></li>
-          <li><button type="button" class="tv-item" data-tut-video="05-tinjau-gambar" aria-pressed="false"><img src="/static/tutorial/05-tinjau-gambar.jpg" alt="" loading="lazy"><span class="tv-text"><span class="tv-no">Video 5</span><b>Tinjau gambar sebelum video</b><span class="tv-dur mono">0:27</span></span></button></li>
-          <li><button type="button" class="tv-item" data-tut-video="06-satu-video" aria-pressed="false"><img src="/static/tutorial/06-satu-video.jpg" alt="" loading="lazy"><span class="tv-text"><span class="tv-no">Video 6</span><b>Buat satu video dari prompt</b><span class="tv-dur mono">0:38</span></span></button></li>
-          <li><button type="button" class="tv-item" data-tut-video="07-gabung-video" aria-pressed="false"><img src="/static/tutorial/07-gabung-video.jpg" alt="" loading="lazy"><span class="tv-text"><span class="tv-no">Video 7</span><b>Gabung jadi satu video</b><span class="tv-dur mono">0:29</span></span></button></li>
-          <li><button type="button" class="tv-item" data-tut-video="08-kalau-gagal" aria-pressed="false"><img src="/static/tutorial/08-kalau-gagal.jpg" alt="" loading="lazy"><span class="tv-text"><span class="tv-no">Video 8</span><b>Kalau ada yang gagal</b><span class="tv-dur mono">0:31</span></span></button></li>
-          <li><button type="button" class="tv-item" data-tut-video="09-editor-video" aria-pressed="false"><img src="/static/tutorial/09-editor-video.jpg" alt="" loading="lazy"><span class="tv-text"><span class="tv-no">Video 9</span><b>Editor Video</b><span class="tv-dur mono">0:51</span></span></button></li>
-          <li><button type="button" class="tv-item" data-tut-video="10-pengaturan" aria-pressed="false"><img src="/static/tutorial/10-pengaturan.jpg" alt="" loading="lazy"><span class="tv-text"><span class="tv-no">Video 10</span><b>Pengaturan, Bersihkan &amp; Uninstall</b><span class="tv-dur mono">0:42</span></span></button></li>
-      </ol>
-    </div>
+    <div class="page-head"><div><p class="muted">Ikuti langkah 1 sampai 10. Setiap langkah punya video singkat tanpa suara dan petunjuk tertulis.</p></div></div>
 
     <div class="tut">
       <div class="tut-card tut-intro">
         <h3>Apa itu Kolak Durian?</h3>
-        <p>Kolak Durian membuat video di <b>Google Flow</b> secara otomatis. Anda cukup menulis perintah (atau mengupload ZIP dari Story Creator), lalu Kolak Durian membuka Flow, generate, dan mengunduh videonya sendiri. Beberapa akun bisa jalan bersamaan, dan akun yang kreditnya habis dilewati otomatis.</p>
+        <p>Kolak Durian membuatkan video di <b>Google Flow</b> untuk Anda. Anda cukup memberi perintah (prompt) atau ZIP proyek. Kolak Durian membuka Flow, membuat videonya, lalu menyimpannya ke komputer Anda. Beberapa akun Flow bisa bekerja bersamaan.</p>
+        <div class="tut-jumps" aria-label="Lompat ke langkah">
+          <button type="button" class="tut-jump" data-tut-jump="1"><span>1</span>Akun Flow</button>
+          <button type="button" class="tut-jump" data-tut-jump="2"><span>2</span>Skill cerita</button>
+          <button type="button" class="tut-jump" data-tut-jump="3"><span>3</span>Skill Affiliator</button>
+          <button type="button" class="tut-jump" data-tut-jump="4"><span>4</span>Impor ZIP</button>
+          <button type="button" class="tut-jump" data-tut-jump="5"><span>5</span>Tinjau gambar</button>
+          <button type="button" class="tut-jump" data-tut-jump="6"><span>6</span>Satu video</button>
+          <button type="button" class="tut-jump" data-tut-jump="7"><span>7</span>Gabung</button>
+          <button type="button" class="tut-jump" data-tut-jump="8"><span>8</span>Kalau gagal</button>
+          <button type="button" class="tut-jump" data-tut-jump="9"><span>9</span>Editor</button>
+          <button type="button" class="tut-jump" data-tut-jump="10"><span>10</span>Pengaturan</button>
+        </div>
       </div>
 
-      <div class="tut-step"><div class="tut-no">1</div><div class="tut-body">
-        <h3>Tambah akun Flow</h3>
-        <ol>
-          <li>Buka tab <b>Akun</b> → klik <b>Tambah akun</b>.</li>
-          <li>Chrome terbuka di halaman Flow. <b>Login akun Google Anda</b> sampai halaman Flow muncul.</li>
-          <li>Kolak Durian menutup Chrome setelah sesi Flow terverifikasi. Kamu juga bisa klik <b>Selesai login</b> setelah Flow terbuka.</li>
-          <li>Ulangi untuk setiap akun. Urutan kartu = urutan pemakaian.</li>
-        </ol>
-        <p class="tut-tip">Untuk menutup jendela login secara manual setelah masuk, matikan <b>Deteksi login otomatis</b> di Pengaturan.</p>
-      </div></div>
+      <section class="tut-step" id="tut-1" aria-labelledby="tut-1-title"><div class="tut-no">1</div><div class="tut-body">
+        <h3 id="tut-1-title">Tambah akun Flow</h3>
+        <p class="tut-lead">Lakukan sekali untuk setiap akun Google yang punya Flow.</p>
+        <div class="tut-grid">
+          <figure class="tut-media">
+            <video class="tut-video" controls preload="none" playsinline poster="/static/tutorial/01-tambah-akun.jpg" src="/static/tutorial/01-tambah-akun.mp4" aria-label="Video tutorial: Tambah akun Flow"></video>
+            <figcaption>Video 1 · 0:36 · tanpa suara</figcaption>
+          </figure>
+          <div class="tut-text">
+          <ol>
+            <li>Buka menu <b>Akun</b>, lalu klik <b>Tambah akun</b>.</li>
+            <li>Tulis nama akun (misalnya alamat emailnya), lalu klik <b>Buka Chrome &amp; login</b>.</li>
+            <li>Chrome terbuka. <b>Login dengan akun Google Anda</b> sampai halaman Flow muncul.</li>
+            <li>Tunggu sebentar. Kolak Durian membaca kredit, lalu menutup Chrome sendiri.</li>
+            <li>Ulangi untuk akun lain. Akun paling atas dipakai lebih dulu.</li>
+          </ol>
+          <p class="tut-tip">Akun yang kreditnya habis otomatis dilewati sampai kreditnya kembali. Klik <b>Cek semua kredit</b> untuk melihat sisa kredit terbaru.</p>
+          </div>
+        </div>
+      </div></section>
 
-      <div class="tut-step"><div class="tut-no">2</div><div class="tut-body">
-        <h3>Buat satu video</h3>
-        <ol>
-          <li>Di tab <b>Studio</b>, pilih mode <b>Teks ke video</b>, <b>Frame ke video</b>, atau <b>Referensi ke video</b>.</li>
-          <li>Tulis prompt. Pada mode Referensi, kamu dapat menyertakan hingga 3 gambar.</li>
-          <li>Atur <b>Rasio</b>, <b>Durasi</b> (1–15 dtk), dan <b>Kualitas generate</b>: 360p hemat kredit, 720p lebih jernih.</li>
-          <li>Klik <b>Generate</b>. Video muncul di kanan saat selesai.</li>
-        </ol>
-        <p class="tut-tip">Akun gratis Flow maksimal <b>10 detik</b>. Durasi 1–2 detik dibuat 3 detik lalu dipotong otomatis.</p>
-      </div></div>
+      <section class="tut-step" id="tut-2" aria-labelledby="tut-2-title"><div class="tut-no">2</div><div class="tut-body">
+        <h3 id="tut-2-title">Buat proyek cerita dengan skill</h3>
+        <p class="tut-lead">Skill Story Creator membantu AI menulis cerita beserta semua prompt-nya, lalu membungkusnya menjadi satu ZIP proyek.</p>
+        <div class="tut-grid">
+          <figure class="tut-media">
+            <video class="tut-video" controls preload="none" playsinline poster="/static/tutorial/02-skill-story-creator.jpg" src="/static/tutorial/02-skill-story-creator.mp4" aria-label="Video tutorial: Buat proyek cerita dengan skill"></video>
+            <figcaption>Video 2 · 0:40 · tanpa suara</figcaption>
+          </figure>
+          <div class="tut-text">
+          <ol>
+            <li>Di <b>Studio</b>, klik <b>Unduh skill</b> pada kartu <b>Skill Story Creator</b>. File ZIP tersimpan di folder Downloads. <b>Jangan diekstrak.</b></li>
+            <li>Buka <b>Claude</b>, <b>ChatGPT</b>, atau <b>Muse</b>, lalu lampirkan file ZIP skill itu di chat baru.</li>
+            <li>Ketik <b>Jalankan skill ini</b>, lalu kirim.</li>
+            <li>Jawab pertanyaan AI: rasio, durasi per scene, dan jumlah scene. Lalu ceritakan ide Anda, atau ketik <b>bebas</b>.</li>
+            <li>Tunggu sampai AI memberi <b>ZIP proyek</b>, lalu unduh.</li>
+          </ol>
+          <p class="tut-tip">Ada skill versi baru? Unduh ulang dari sini, lalu pakai di chat baru.</p>
+          </div>
+        </div>
+      </div></section>
 
-      <div class="tut-step"><div class="tut-no">3</div><div class="tut-body">
-        <h3>Buat banyak video dari ZIP (Story Creator)</h3>
-        <ol>
-          <li>Klik <b>Pilih ZIP</b> (atau tarik file ZIP ke kotaknya). ZIP hanya dimuat, belum jalan.</li>
-          <li>Pilih <b>360p</b> atau <b>720p</b> di "Kualitas generate". Rasio, durasi, dan gambar diambil dari ZIP.</li>
-          <li>Klik <b>Generate</b>. Semua scene masuk antrean, satu video per scene.</li>
-          <li>Video jalan otomatis di beberapa akun sekaligus. Kartu scene tampil urut nomor.</li>
-        </ol>
-      </div></div>
+      <section class="tut-step" id="tut-3" aria-labelledby="tut-3-title"><div class="tut-no">3</div><div class="tut-body">
+        <h3 id="tut-3-title">Skill Affiliator TikTok</h3>
+        <p class="tut-lead">Untuk video promosi produk 9:16 dengan foto wajah dan foto produk Anda sendiri.</p>
+        <div class="tut-grid">
+          <figure class="tut-media">
+            <video class="tut-video" controls preload="none" playsinline poster="/static/tutorial/03-skill-affiliator.jpg" src="/static/tutorial/03-skill-affiliator.mp4" aria-label="Video tutorial: Skill Affiliator TikTok"></video>
+            <figcaption>Video 3 · 0:39 · tanpa suara</figcaption>
+          </figure>
+          <div class="tut-text">
+          <ol>
+            <li>Klik <b>Unduh skill</b> pada kartu <b>Skill Affiliator TikTok</b>.</li>
+            <li>Lampirkan ZIP skill di chat AI, ketik <b>Jalankan skill ini</b>, lalu kirim.</li>
+            <li>Saat ditanya soal gambar, pilih <b>Hanya prompt</b>. Gambarnya nanti dibuat otomatis oleh Kolak Durian.</li>
+            <li>Kirim <b>foto wajah</b>: satu orang, menghadap depan, cahaya terang, tanpa kacamata hitam atau masker.</li>
+            <li>Kirim <b>foto produk</b> asli: tampak depan, belakang, dan labelnya. Kirim juga foto setiap varian.</li>
+            <li>Salin detail produk persis dari halaman produk, lalu unduh <b>ZIP proyek</b> dari AI.</li>
+          </ol>
+          <p class="tut-tip">Pakai wajah sendiri atau model yang sudah memberi izin. Skincare, makanan, dan minuman wajib punya nomor BPOM atau label halal. Deskripsi dan hashtag ada di file <b>caption.txt</b> di dalam ZIP.</p>
+          </div>
+        </div>
+      </div></section>
 
-      <div class="tut-step"><div class="tut-no">4</div><div class="tut-body">
-        <h3>Gabung jadi satu video</h3>
-        <ol>
-          <li>Setelah semua scene <b>Selesai</b>, klik <b>Gabung video</b>, lalu pilih proyek yang ingin digabung.</li>
-          <li>Kolak Durian menyusun scene urut nomor (1 → terakhir) jadi satu file.</li>
-          <li>Klik <b>Unduh</b> di kartu gabungan untuk menyimpannya ke folder Downloads.</li>
-        </ol>
-      </div></div>
+      <section class="tut-step" id="tut-4" aria-labelledby="tut-4-title"><div class="tut-no">4</div><div class="tut-body">
+        <h3 id="tut-4-title">Impor ZIP &amp; Generate</h3>
+        <p class="tut-lead">Satu ZIP proyek menjadi satu video untuk setiap scene.</p>
+        <div class="tut-grid">
+          <figure class="tut-media">
+            <video class="tut-video" controls preload="none" playsinline poster="/static/tutorial/04-impor-zip-generate.jpg" src="/static/tutorial/04-impor-zip-generate.mp4" aria-label="Video tutorial: Impor ZIP &amp; Generate"></video>
+            <figcaption>Video 4 · 0:37 · tanpa suara</figcaption>
+          </figure>
+          <div class="tut-text">
+          <ol>
+            <li>Seret ZIP proyek ke kotak <b>Proyek ZIP</b>, atau klik <b>Pilih ZIP</b>. ZIP baru dimuat, belum berjalan.</li>
+            <li>Cek ringkasannya: jumlah scene, jumlah video, dan perkiraan kredit.</li>
+            <li>Pilih kualitas: <b>360p</b> lebih hemat kredit, <b>720p</b> lebih jernih.</li>
+            <li>Klik <b>Generate</b>.</li>
+            <li>Kolak Durian membuat <b>gambar master</b> lebih dulu, lalu gambar setiap scene, lalu videonya. Semua scene memakai gambar master yang sama, jadi wajah, pakaian, dan tempatnya tetap sama.</li>
+          </ol>
+          <p class="tut-tip">Video dibuat di beberapa akun sekaligus. Kartu scene selalu tampil urut nomor.</p>
+          </div>
+        </div>
+      </div></section>
 
-      <div class="tut-step"><div class="tut-no">5</div><div class="tut-body">
-        <h3>Kalau ada yang gagal</h3>
-        <ul>
-          <li><b>↻ Generate ulang</b>: membuat ulang video dari awal. <b>Memakai kredit lagi.</b></li>
-          <li><b>Unduh ulang</b>: muncul kalau video sudah jadi di Flow tapi gagal diunduh. Mengambil ulang <b>tanpa kredit</b>.</li>
-          <li>Setelah berhasil, scene kembali ke posisi nomornya, dan bisa langsung digabung.</li>
-        </ul>
-      </div></div>
+      <section class="tut-step" id="tut-5" aria-labelledby="tut-5-title"><div class="tut-no">5</div><div class="tut-body">
+        <h3 id="tut-5-title">Tinjau gambar sebelum video</h3>
+        <p class="tut-lead">Cek gambar dulu sebelum video dibuat, supaya kredit tidak terbuang untuk gambar yang salah.</p>
+        <div class="tut-grid">
+          <figure class="tut-media">
+            <video class="tut-video" controls preload="none" playsinline poster="/static/tutorial/05-tinjau-gambar.jpg" src="/static/tutorial/05-tinjau-gambar.mp4" aria-label="Video tutorial: Tinjau gambar sebelum video"></video>
+            <figcaption>Video 5 · 0:27 · tanpa suara</figcaption>
+          </figure>
+          <div class="tut-text">
+          <ol>
+            <li>Di <b>Pengaturan</b>, nyalakan <b>Tinjau gambar sebelum video</b>, lalu klik <b>Simpan pengaturan</b>.</li>
+            <li>Setelah gambar jadi, buka tab <b>Tinjau gambar</b> di Studio.</li>
+            <li>Gambar sudah pas? Klik <b>Setujui</b>. Videonya langsung dibuat.</li>
+            <li>Belum pas? Klik <b>Buat ulang gambar</b>, atau ubah dulu lewat <b>Edit prompt gambar</b>.</li>
+            <li>Semua sudah pas? Klik <b>Setujui semua</b>.</li>
+          </ol>
+          </div>
+        </div>
+      </div></section>
+
+      <section class="tut-step" id="tut-6" aria-labelledby="tut-6-title"><div class="tut-no">6</div><div class="tut-body">
+        <h3 id="tut-6-title">Buat satu video dari prompt</h3>
+        <p class="tut-lead">Tanpa ZIP. Cocok untuk mencoba ide atau membuat video pendek.</p>
+        <div class="tut-grid">
+          <figure class="tut-media">
+            <video class="tut-video" controls preload="none" playsinline poster="/static/tutorial/06-satu-video.jpg" src="/static/tutorial/06-satu-video.mp4" aria-label="Video tutorial: Buat satu video dari prompt"></video>
+            <figcaption>Video 6 · 0:38 · tanpa suara</figcaption>
+          </figure>
+          <div class="tut-text">
+          <ol>
+            <li>Pilih mode di kartu <b>Buat video</b>: <b>Teks ke video</b> (cukup prompt), <b>Frame ke video</b> (dari gambar awal/akhir), atau <b>Referensi ke video</b> (sampai 3 gambar).</li>
+            <li>Tulis prompt: siapa, sedang apa, di mana, dan bagaimana gerak kameranya.</li>
+            <li>Atur rasio, kualitas, dan durasi (1–15 detik).</li>
+            <li>Klik <b>Generate</b>. Video muncul di sebelah kanan. Klik <b>Unduh</b> untuk menyimpannya.</li>
+          </ol>
+          <p class="tut-tip">Akun Flow gratis maksimal <b>10 detik</b>. Durasi 1–2 detik dibuat 3 detik, lalu dipotong otomatis.</p>
+          </div>
+        </div>
+      </div></section>
+
+      <section class="tut-step" id="tut-7" aria-labelledby="tut-7-title"><div class="tut-no">7</div><div class="tut-body">
+        <h3 id="tut-7-title">Gabung jadi satu video</h3>
+        <p class="tut-lead">Satukan semua scene dari satu proyek menjadi satu file MP4.</p>
+        <div class="tut-grid">
+          <figure class="tut-media">
+            <video class="tut-video" controls preload="none" playsinline poster="/static/tutorial/07-gabung-video.jpg" src="/static/tutorial/07-gabung-video.mp4" aria-label="Video tutorial: Gabung jadi satu video"></video>
+            <figcaption>Video 7 · 0:29 · tanpa suara</figcaption>
+          </figure>
+          <div class="tut-text">
+          <ol>
+            <li>Setelah semua scene <b>Selesai</b>, klik <b>Gabung video</b>.</li>
+            <li>Pilih proyeknya, lalu klik <b>Gabungkan</b>. Scene disusun urut mulai dari nomor 1.</li>
+            <li>Klik <b>Unduh</b> di kartu video gabungan. File tersimpan di folder Downloads.</li>
+          </ol>
+          <p class="tut-tip">Mau menambah musik atau caption dulu? Klik <b>Buka Editor</b>.</p>
+          </div>
+        </div>
+      </div></section>
+
+      <section class="tut-step" id="tut-8" aria-labelledby="tut-8-title"><div class="tut-no">8</div><div class="tut-body">
+        <h3 id="tut-8-title">Kalau ada yang gagal</h3>
+        <p class="tut-lead">Buka tab <b>Gagal</b> di Studio untuk melihat scene yang bermasalah beserta alasannya.</p>
+        <div class="tut-grid">
+          <figure class="tut-media">
+            <video class="tut-video" controls preload="none" playsinline poster="/static/tutorial/08-kalau-gagal.jpg" src="/static/tutorial/08-kalau-gagal.mp4" aria-label="Video tutorial: Kalau ada yang gagal"></video>
+            <figcaption>Video 8 · 0:31 · tanpa suara</figcaption>
+          </figure>
+          <div class="tut-text">
+          <ul>
+            <li><b>Unduh ulang</b>: video sudah jadi di Flow, tapi gagal diunduh. Mengambil lagi <b>tanpa kredit</b>.</li>
+            <li><b>↻ Generate ulang</b>: membuat video dari awal. <b>Memakai kredit lagi.</b></li>
+            <li><b>Ditolak Flow</b>: baca pesannya, ubah prompt lewat <b>Edit prompt</b>, lalu generate ulang.</li>
+            <li>Setelah berhasil, scene kembali ke nomornya dan bisa langsung digabung.</li>
+          </ul>
+          <p class="tut-tip">Masih bingung? Klik <b>Kirim log</b> di menu samping supaya admin bisa membantu. Password tidak ikut terkirim.</p>
+          </div>
+        </div>
+      </div></section>
+
+      <section class="tut-step" id="tut-9" aria-labelledby="tut-9-title"><div class="tut-no">9</div><div class="tut-body">
+        <h3 id="tut-9-title">Editor Video</h3>
+        <p class="tut-lead">Rapikan video sebelum diunggah: caption, musik, teks, dan volume.</p>
+        <div class="tut-grid">
+          <figure class="tut-media">
+            <video class="tut-video" controls preload="none" playsinline poster="/static/tutorial/09-editor-video.jpg" src="/static/tutorial/09-editor-video.mp4" aria-label="Video tutorial: Editor Video"></video>
+            <figcaption>Video 9 · 0:51 · tanpa suara</figcaption>
+          </figure>
+          <div class="tut-text">
+          <ol>
+            <li>Buka <b>Editor Video</b>, lalu pilih proyek yang semua scenenya sudah selesai.</li>
+            <li>Buka tab <b>Caption</b>, lalu klik <b>Buat caption otomatis</b>. Caption muncul pas dengan suara. Suara diproses di komputer ini.</li>
+            <li>Atur gaya caption: font, ukuran, warna, garis tepi, dan posisinya.</li>
+            <li>Volume memakai <b>dB</b>: 0 dB berarti suara asli. Geser ke kanan supaya lebih keras, ke kiri supaya lebih pelan.</li>
+            <li>Tab <b>Musik</b> untuk musik latar, tab <b>Teks</b> untuk judul. Klik dua kali video atau tekan <b>F</b> untuk layar penuh.</li>
+            <li>Klik <b>Ekspor MP4</b>, pilih resolusi, lalu ekspor.</li>
+          </ol>
+          </div>
+        </div>
+      </div></section>
+
+      <section class="tut-step" id="tut-10" aria-labelledby="tut-10-title"><div class="tut-no">10</div><div class="tut-body">
+        <h3 id="tut-10-title">Pengaturan, Bersihkan &amp; Uninstall</h3>
+        <p class="tut-lead">Atur cara kerja aplikasi dan kosongkan ruang penyimpanan.</p>
+        <div class="tut-grid">
+          <figure class="tut-media">
+            <video class="tut-video" controls preload="none" playsinline poster="/static/tutorial/10-pengaturan.jpg" src="/static/tutorial/10-pengaturan.mp4" aria-label="Video tutorial: Pengaturan, Bersihkan &amp; Uninstall"></video>
+            <figcaption>Video 10 · 0:42 · tanpa suara</figcaption>
+          </figure>
+          <div class="tut-text">
+          <ul>
+            <li><b>Generate bersamaan</b>: berapa akun yang bekerja sekaligus (1–6).</li>
+            <li><b>Chrome tersembunyi</b>: Chrome bekerja tanpa jendela. Matikan kalau ingin melihat prosesnya.</li>
+            <li><b>Gambar per akun</b>: berapa scene yang dikerjakan satu akun sebelum pindah ke akun berikutnya.</li>
+            <li>Setelah mengubah pengaturan, klik <b>Simpan pengaturan</b>.</li>
+            <li>Ikon <b>tempat sampah</b> di Studio membersihkan riwayat dan cache. Login akun dan video di folder Downloads tetap aman.</li>
+            <li>Mau menghapus aplikasi? Buka <b>Pengaturan → Data → Uninstall…</b>. Pilih <b>Simpan data</b> kalau ingin akun tetap ada saat dipasang lagi.</li>
+          </ul>
+          <p class="tut-tip">Unduh dulu video yang ingin disimpan sebelum membersihkan.</p>
+          </div>
+        </div>
+      </div></section>
 
       <div class="tut-card">
         <h3>Kredit &amp; kualitas</h3>
         <ul>
-          <li><b>360p</b> = 1 kredit/detik (hemat). <b>720p</b> = 3 kredit/detik. Di atas 10 detik, biaya per detik jadi dua kali lipat.</li>
-          <li><b>Kualitas generate</b> menentukan kredit. <b>Kualitas unduhan</b> hanya ukuran file (720p video bisa diunduh jadi 360p agar ringan).</li>
-          <li>Akun yang kreditnya habis dilewati otomatis sampai jam reset hariannya tiba.</li>
+          <li><b>360p</b> memakai 1 kredit per detik (hemat). <b>720p</b> memakai 3 kredit per detik. Video di atas 10 detik memakai kredit dua kali lipat per detik.</li>
+          <li><b>Kualitas generate</b> menentukan kredit. <b>Kualitas unduhan</b> hanya mengubah ukuran file.</li>
+          <li>Akun yang kreditnya habis dilewati sampai jam reset hariannya.</li>
         </ul>
       </div>
 
       <div class="tut-card">
         <h3>Tombol yang sering dipakai</h3>
         <ul>
-          <li><b>⛶ Layar penuh</b> (kanan atas) atau tekan <b>F11</b>.</li>
-          <li><b>Cek semua kredit</b> (tab Akun): membaca kredit & email tiap akun.</li>
+          <li><b>⛶</b> (kanan atas) atau <b>F11</b>: layar penuh.</li>
           <li><b>⏻</b> (kanan atas): menutup Kolak Durian dengan aman.</li>
-          <li><b>Bersihkan</b>: menghapus kartu dari daftar. Klik <b>Unduh</b> dulu video yang mau disimpan.</li>
+          <li><b>Kirim log</b> (menu samping): kirim laporan masalah ke admin.</li>
         </ul>
       </div>
     </div>

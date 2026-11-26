@@ -251,11 +251,12 @@ menambal file secara otomatis.
 - [ ] Tidak ada data pribadi, token, email, atau file dari folder `data/`.
 - [ ] Deskripsi PR: apa yang diubah, kenapa, bagaimana diuji.
 
-## 16. Video tutorial animasi di tab Tutorial (dibuat di 1.17.1)
+## 16. Video tutorial animasi di tab Tutorial (dibuat di 1.17.1, dirapikan di 1.17.2)
 
 - 10 video tanpa suara di `static/tutorial/NN-nama.mp4` (+ sampul `.jpg`), total sekitar 29 MB, ikut di installer.
-  Pemutar + daftar ada di atas halaman Tutorial (`#tutVideo`, `#tutList`, `playTutorial()` di `app.js`);
-  video berikutnya diputar otomatis, video berhenti saat pindah halaman.
+  Setiap video ada di langkahnya sendiri di halaman Tutorial (`section.tut-step#tut-N` → `video.tut-video`,
+  `preload="none"` + sampul). Tombol "lompat ke langkah" (`.tut-jump`), hanya satu video yang diputar, dan
+  semua berhenti saat pindah halaman (`app.js`, bagian video tutorial). Teks tutorial ditulis sederhana untuk pengguna awam.
 - Cara membuat ulang (kalau tampilan berubah): `tools/tutorial-video/README.md`. Gambar layar diambil dari mode
   demo dengan data contoh, jadi tidak ada data pribadi.
 - `tools/check_fresh.py` menolak `.mp4` di paket kecuali `static/tutorial/NN-nama.mp4`.

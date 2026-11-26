@@ -106,22 +106,15 @@ function go(page) {
 $$(".nav-item").forEach((n) => n.addEventListener("click", () => go(n.dataset.page)));
 
 /* ---------------- video tutorial ---------------- */
-function playTutorial(btn, autoplay = true) {
-  const video = $("#tutVideo");
-  if (!btn || !video) return;
-  const name = btn.dataset.tutVideo;
-  $$(".tv-item").forEach((b) => { const on = b === btn; b.classList.toggle("active", on); b.setAttribute("aria-pressed", on ? "true" : "false"); });
-  video.poster = `/static/tutorial/${name}.jpg`;
-  video.src = `/static/tutorial/${name}.mp4`;
-  $("#tutNowTitle").textContent = `${btn.querySelector(".tv-no").textContent} · ${btn.querySelector("b").textContent}`;
-  if (autoplay) video.play().catch(() => {});
-}
-$("#tutList")?.addEventListener("click", (e) => { const b = e.target.closest(".tv-item"); if (b) playTutorial(b); });
-$("#tutVideo")?.addEventListener("ended", () => {
-  const next = $(".tv-item.active")?.closest("li")?.nextElementSibling?.querySelector(".tv-item");
-  if (next) { playTutorial(next); next.scrollIntoView({ block: "nearest" }); }
+// Satu video di setiap langkah Tutorial. Hanya satu yang diputar; semuanya berhenti saat pindah halaman.
+$$(".tut-video").forEach((v) => v.addEventListener("play", () => {
+  $$(".tut-video").forEach((o) => { if (o !== v) o.pause(); });
+}));
+$(".tut-jumps")?.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-tut-jump]");
+  if (b) $(`#tut-${b.dataset.tutJump}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
 });
-window.addEventListener("kd-page-change", (e) => { if (e.detail !== "tutorial") $("#tutVideo")?.pause(); });
+window.addEventListener("kd-page-change", (e) => { if (e.detail !== "tutorial") $$(".tut-video").forEach((v) => v.pause()); });
 
 /* ---------------- composer ---------------- */
 function renderModeMenu() {
