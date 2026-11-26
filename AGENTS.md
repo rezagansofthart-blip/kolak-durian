@@ -263,6 +263,11 @@ menambal file secara otomatis.
   Affiliator TikTok): disimpan sebagai `uploads/zipref_*`, foto wajah duluan. Dilampirkan di Flow untuk gambar
   master (foto saja), gambar scene (master + foto) dan video mode ingredients (master + gambar scene + foto
   wajah), selalu maks. 3 gambar. Disimpan di job `ref_photos` dan `image_masters[...].refs`, ikut dibersihkan.
+- **Master selalu terlampir** (1.17.1): gambar scene dari `image_prompt` melampirkan master, baik master dari
+  `master_prompt` maupun dari file `master_reference` di ZIP (yang terakhir dulu tidak terlampir, video juga
+  tanpa master). Master dari file ZIP dicatat di `image_masters[...]` dengan `status: done`, `prompt: None`,
+  `source: zip` dan tidak pernah dibuat ulang; kalau filenya hilang, scene gagal dengan pesan "Impor ulang ZIP".
+  Aktivitas mencatat lampiran tiap langkah (`... gambar dilampirkan (master, storyboard, foto referensi)`).
 
 ## 14. Editor Video: caption presisi, volume dB, font, layar penuh (dibuat di 1.16.0)
 

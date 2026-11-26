@@ -27,6 +27,18 @@ IMAGES_PER_ACCOUNT = 4   # bawaan "Gambar per akun": tiap akun mengerjakan 4 sce
 MAX_REJECTS = 4  # ulangi otomatis di akun yang sama sebanyak ini kalau Flow menolak, baru pindah ke akun lain
 
 
+def _ref_label(name):
+    """Nama lampiran yang mudah dibaca di Aktivitas."""
+    name = str(name)
+    if name.startswith(("zipmaster", "zipmasterimg")):
+        return "master"
+    if name.startswith("zipref"):
+        return "foto referensi"
+    if name.startswith(("zipimg", "zipscene")):
+        return "storyboard"
+    return "gambar"
+
+
 def can_redownload(job):
     """Job lama dianggap siap bila sudah mencapai langkah unduh."""
     ready = job.get("flow_video_ready", "download" in (job.get("steps_done") or []))
@@ -349,6 +361,12 @@ class Worker:
                                   error=f"Gambar master gagal dibuat: {master.get('error') or 'coba lagi'}. "
                                         "Klik 'Buat ulang gambar' untuk mencoba lagi.")
             return None
+        if master and not master.get("prompt") and not self._master_file_ok(master):
+            # master dari file ZIP hilang: jangan membuat gambar scene tanpa master
+            self.store.update_job(jid, status="failed", step="Gambar master tidak ada", finished=time.time(),
+                                  error="File gambar master dari ZIP tidak ditemukan. "
+                                        "Impor ulang ZIP proyek ini supaya gambar scene memakai master.")
+            return None
         tried = set(job.get("image_tried") or [])
         free = self._pick_image_profile(job, tried | set(self.busy_profiles) | logins)
         if free:
@@ -396,6 +414,8 @@ class Worker:
 
             def make(prompt, refs, dest, label):
                 S.update_job(jid, step=f"{label} ({prof['name']})", status="generating")
+                S.log(f"{label}: {len(refs)} gambar dilampirkan"
+                      + (f" ({', '.join(_ref_label(p.name) for p in refs)})" if refs else ""), job_id=jid)
                 if runner is None:  # mode demo: gambar contoh, tanpa Chrome
                     time.sleep(1.5)
                     import shutil
@@ -408,8 +428,10 @@ class Worker:
 
             master_file = None
             if master is not None:
-                if master.get("status") == "done" and master.get("file") and (uploads / master["file"]).is_file():
+                if master.get("status") == "done" and self._master_file_ok(master):
                     master_file = master["file"]
+                elif not master.get("prompt"):
+                    raise RuntimeError("File gambar master dari ZIP tidak ditemukan. Impor ulang ZIP proyek ini.")
                 else:
                     name = f"zipmasterimg_{uuid.uuid4().hex[:12]}.png"
                     # foto wajah & produk asli dari ZIP (skill Affiliator TikTok) → wajah/produk sesuai foto
@@ -478,6 +500,9 @@ class Worker:
             if str(name).startswith("zipmaster"):
                 return name
         return None
+
+    def _master_file_ok(self, master):
+        return bool(master.get("file")) and (self.store.dir / "uploads" / master["file"]).is_file()
 
     def _reset_master(self, master):
         if master is not None and master.get("status") == "running":
@@ -811,7 +836,8 @@ class Worker:
             if r.model_used and r.model_used != job["model"]:
                 S.update_job(jid, model_used=r.model_used)
             if job.get("images"):
-                S.mark_step(jid, "upload", f"Mengunggah {len(job['images'])} gambar")
+                S.mark_step(jid, "upload", f"Mengunggah {len(job['images'])} gambar "
+                                           f"({', '.join(_ref_label(i) for i in job['images'])})")
                 r.attach_images(job["mode"], [S.dir / "uploads" / i for i in job["images"]])
             S.mark_step(jid, "prompt", "Mengisi prompt")
             r.enter_prompt(job["prompt"])
