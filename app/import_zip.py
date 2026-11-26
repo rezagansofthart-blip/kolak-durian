@@ -360,11 +360,21 @@ def queue_project(store, project, data_dir, import_id=None):
     photos = sorted(project.get("reference_photos") or [], key=lambda item: item["role"] != "model")
     ref_names = [save_upload(data_dir, item["data"], item["suffix"], "zipref") for item in photos]
     needs_master = bool(project.get("master_prompt")) and not master_name
-    if needs_master:
-        # gambar master dibuat sekali oleh worker sebelum gambar scene pertama (lihat Worker._image_master)
+    # Gambar scene yang dibuat di Flow selalu melampirkan master, baik master dari prompt maupun dari
+    # file master_reference di ZIP. Dulu master dari file ZIP tidak ikut terlampir ke gambar scene,
+    # dan video dari gambar itu juga dibuat tanpa master, sehingga wajah/pakaian/lokasi berubah.
+    uses_master = needs_master or (bool(master_name) and any(s.get("image_prompt") for s in project["scenes"]))
+    if uses_master:
         masters = store.meta.setdefault("image_masters", {})
-        masters[project["project_id"]] = {"prompt": project["master_prompt"], "status": "pending",
-                                          "orientation": project["orientation"], "refs": ref_names}
+        if needs_master:
+            # dibuat sekali oleh worker sebelum gambar scene pertama (lihat Worker._process_image)
+            masters[project["project_id"]] = {"prompt": project["master_prompt"], "status": "pending",
+                                              "orientation": project["orientation"], "refs": ref_names}
+        else:
+            # master dari file ZIP: langsung siap dipakai, tidak pernah dibuat ulang
+            masters[project["project_id"]] = {"prompt": None, "status": "done", "file": master_name,
+                                              "source": "zip", "orientation": project["orientation"],
+                                              "refs": ref_names}
         store.save_meta()
     created = []
     for scene in project["scenes"]:
@@ -374,7 +384,7 @@ def queue_project(store, project, data_dir, import_id=None):
             story_name = None
             images = []
             image_stage = {"image_prompt": scene["image_prompt"], "image_status": "pending",
-                           "image_history": [], "image_master": needs_master or None,
+                           "image_history": [], "image_master": uses_master or None,
                            "step": "Menunggu pembuatan gambar"}
         else:
             story_name = save_upload(data_dir, scene["storyboard_data"], scene["storyboard_suffix"], "zipscene")

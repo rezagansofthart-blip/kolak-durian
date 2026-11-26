@@ -251,6 +251,15 @@ menambal file secara otomatis.
 - [ ] Tidak ada data pribadi, token, email, atau file dari folder `data/`.
 - [ ] Deskripsi PR: apa yang diubah, kenapa, bagaimana diuji.
 
+## 16. Video tutorial animasi di tab Tutorial (dibuat di 1.17.1)
+
+- 10 video tanpa suara di `static/tutorial/NN-nama.mp4` (+ sampul `.jpg`), total sekitar 29 MB, ikut di installer.
+  Pemutar + daftar ada di atas halaman Tutorial (`#tutVideo`, `#tutList`, `playTutorial()` di `app.js`);
+  video berikutnya diputar otomatis, video berhenti saat pindah halaman.
+- Cara membuat ulang (kalau tampilan berubah): `tools/tutorial-video/README.md`. Gambar layar diambil dari mode
+  demo dengan data contoh, jadi tidak ada data pribadi.
+- `tools/check_fresh.py` menolak `.mp4` di paket kecuali `static/tutorial/NN-nama.mp4`.
+
 ## 15. Dua skill unduhan + foto referensi dari ZIP (dibuat di 1.17.0)
 
 - **Server:** `SKILLS` di `server/kt/lib.php` (`story` → `dl/<token>/skill/`, `affiliate` →
@@ -263,6 +272,11 @@ menambal file secara otomatis.
   Affiliator TikTok): disimpan sebagai `uploads/zipref_*`, foto wajah duluan. Dilampirkan di Flow untuk gambar
   master (foto saja), gambar scene (master + foto) dan video mode ingredients (master + gambar scene + foto
   wajah), selalu maks. 3 gambar. Disimpan di job `ref_photos` dan `image_masters[...].refs`, ikut dibersihkan.
+- **Master selalu terlampir** (1.17.1): gambar scene dari `image_prompt` melampirkan master, baik master dari
+  `master_prompt` maupun dari file `master_reference` di ZIP (yang terakhir dulu tidak terlampir, video juga
+  tanpa master). Master dari file ZIP dicatat di `image_masters[...]` dengan `status: done`, `prompt: None`,
+  `source: zip` dan tidak pernah dibuat ulang; kalau filenya hilang, scene gagal dengan pesan "Impor ulang ZIP".
+  Aktivitas mencatat lampiran tiap langkah (`... gambar dilampirkan (master, storyboard, foto referensi)`).
 
 ## 14. Editor Video: caption presisi, volume dB, font, layar penuh (dibuat di 1.16.0)
 

@@ -105,6 +105,24 @@ function go(page) {
 }
 $$(".nav-item").forEach((n) => n.addEventListener("click", () => go(n.dataset.page)));
 
+/* ---------------- video tutorial ---------------- */
+function playTutorial(btn, autoplay = true) {
+  const video = $("#tutVideo");
+  if (!btn || !video) return;
+  const name = btn.dataset.tutVideo;
+  $$(".tv-item").forEach((b) => { const on = b === btn; b.classList.toggle("active", on); b.setAttribute("aria-pressed", on ? "true" : "false"); });
+  video.poster = `/static/tutorial/${name}.jpg`;
+  video.src = `/static/tutorial/${name}.mp4`;
+  $("#tutNowTitle").textContent = `${btn.querySelector(".tv-no").textContent} · ${btn.querySelector("b").textContent}`;
+  if (autoplay) video.play().catch(() => {});
+}
+$("#tutList")?.addEventListener("click", (e) => { const b = e.target.closest(".tv-item"); if (b) playTutorial(b); });
+$("#tutVideo")?.addEventListener("ended", () => {
+  const next = $(".tv-item.active")?.closest("li")?.nextElementSibling?.querySelector(".tv-item");
+  if (next) { playTutorial(next); next.scrollIntoView({ block: "nearest" }); }
+});
+window.addEventListener("kd-page-change", (e) => { if (e.detail !== "tutorial") $("#tutVideo")?.pause(); });
+
 /* ---------------- composer ---------------- */
 function renderModeMenu() {
   $("#modeMenu").innerHTML = Object.entries(MODES).map(([k, m]) => `
@@ -1284,7 +1302,7 @@ document.addEventListener("fullscreenchange", () => {
 
 /* ---------------- lisensi & update ---------------- */
 const SKILL_CARDS = [
-  { kind: "story", prefix: "#skill", text: "Pembuat ZIP proyek untuk ChatGPT atau Muse.ai" },
+  { kind: "story", prefix: "#skill", text: "Pembuat ZIP proyek untuk Claude, ChatGPT, atau Muse.ai" },
   { kind: "affiliate", prefix: "#skillAff", text: "Video promosi produk 9:16 dari foto wajah dan produk Anda" },
 ];
 

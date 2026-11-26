@@ -16,6 +16,14 @@ BAD_EXT = {".mp4", ".log"}
 BAD_PATTERN = re.compile(r"\.json\.(bak|rusak-\d+)$|^\..+\.json(\.bak)?\.[0-9a-f]+\.tmp$")
 
 problems = []
+
+
+def _tutorial(rel):
+    """Video tutorial animasi bawaan aplikasi (static/tutorial/NN-*.mp4) memang ikut di paket."""
+    parts = rel.parts
+    return len(parts) >= 3 and parts[-3:-1] == ("static", "tutorial") and re.match(r"^\d\d-[a-z0-9-]+\.mp4$", parts[-1]) is not None
+
+
 for base in (ROOT / "dist" / "KolakDurian", ROOT / "data"):
     if not base.exists():
         continue
@@ -26,7 +34,7 @@ for base in (ROOT / "dist" / "KolakDurian", ROOT / "data"):
         if base.name == "data":
             problems.append(f"file data ikut di repo: {rel}")
         elif p.name in BAD_NAMES or (p.is_dir() and p.name in BAD_DIRS and "playwright" not in str(rel)) \
-                or (p.suffix in BAD_EXT and "playwright" not in str(rel)) or BAD_PATTERN.search(p.name):
+                or (p.suffix in BAD_EXT and "playwright" not in str(rel) and not _tutorial(rel)) or BAD_PATTERN.search(p.name):
             problems.append(f"file bekas ikut di paket: {rel}")
 
 for p in ROOT.iterdir():

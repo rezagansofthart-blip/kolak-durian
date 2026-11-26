@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8">
+<style>
+  :root { --g9:#10241a; --g8:#173326; --g7:#1d4430; --g5:#2f6b4a; --lime:#d9f07a; --cream:#fbfbf4; --ink:#17251d; --mut:#5d6b62; }
+  html,body { margin:0; background:#000; }
+  body { font-family: Inter, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+  #stage { position:relative; width:1920px; height:1080px; overflow:hidden; background:#f2f3ee; }
+  #cam { position:absolute; left:0; top:0; width:1280px; height:720px; transform-origin:0 0; }
+  .shot { position:absolute; left:0; top:0; width:1280px; height:720px; }
+  .spot { position:absolute; display:none; box-shadow: 0 0 0 4px var(--lime), 0 0 0 9999px rgba(8,20,14,.42), 0 0 40px 8px rgba(217,240,122,.55); z-index:3; transform-origin:center; }
+  #cursor { position:absolute; left:0; top:0; z-index:40; filter: drop-shadow(0 4px 6px rgba(0,0,0,.35)); transform-origin: 8px 6px; }
+  #ripple { position:absolute; width:70px; height:70px; border-radius:50%; border:5px solid var(--lime); z-index:39; display:none; }
+  #cap.top { top:36px; bottom:auto; }
+  #cap { position:absolute; left:50%; bottom:44px; transform:translateX(-50%); z-index:30; max-width:1560px; opacity:0; }
+  .cap-in { display:flex; align-items:center; gap:22px; background:rgba(16,36,26,.94); color:#fff; border-radius:22px; padding:24px 36px;
+            box-shadow:0 18px 50px rgba(0,0,0,.35); font-size:38px; line-height:1.3; font-weight:500; }
+  .cap-in b { color:var(--lime); font-weight:700; }
+  .cap-step { flex:none; display:inline-flex; align-items:center; justify-content:center; min-width:58px; height:58px; padding:0 12px; border-radius:16px;
+              background:var(--lime); color:var(--g9); font-weight:800; font-size:30px; }
+  #brand { position:absolute; right:34px; top:26px; z-index:31; display:flex; align-items:center; gap:12px; background:rgba(16,36,26,.88); color:#fff;
+           padding:10px 18px 10px 10px; border-radius:16px; font-size:22px; font-weight:600; }
+  #brand img { width:36px; height:36px; border-radius:10px; }
+  .layer { position:absolute; left:0; top:0; width:1920px; height:1080px; display:none; z-index:20; }
+  #layersBelow .layer { z-index:4; }
+  .layer.follow { width:auto; height:auto; z-index:45; }
+  .dim { position:absolute; inset:0; background:rgba(10,24,17,.55); }
+  /* kartu judul */
+  .title-card { position:absolute; inset:0; background: radial-gradient(1200px 700px at 75% 20%, #24543b 0%, #173326 55%, #10241a 100%); color:#fff; }
+  .title-card .ic { position:absolute; left:160px; top:170px; width:120px; height:120px; border-radius:30px; }
+  .title-card .kick { position:absolute; left:160px; top:340px; font-size:34px; font-weight:700; color:var(--lime); letter-spacing:.5px; }
+  .title-card h1 { position:absolute; left:156px; top:390px; margin:0; font-size:104px; line-height:1.04; letter-spacing:-2px; max-width:1500px; }
+  .title-card p { position:absolute; left:160px; top:640px; margin:0; font-size:40px; line-height:1.4; color:#cfe0d4; max-width:1400px; }
+  .title-card .dots { position:absolute; left:160px; bottom:120px; display:flex; gap:12px; }
+  .title-card .dots i { width:64px; height:10px; border-radius:6px; background:rgba(255,255,255,.18); }
+  .title-card .dots i.on { background:var(--lime); }
+  .end-card h2 { position:absolute; left:160px; top:380px; margin:0; font-size:86px; letter-spacing:-1.5px; }
+  .end-card p { top:520px; }
+  /* jendela tiruan */
+  .win { position:absolute; background:#fff; border-radius:22px; box-shadow:0 40px 120px rgba(0,0,0,.45); overflow:hidden; color:var(--ink); }
+  .win .bar { height:64px; background:#eef0ec; display:flex; align-items:center; gap:12px; padding:0 22px; font-size:22px; color:#40504a; }
+  .win .bar .d { width:16px; height:16px; border-radius:50%; background:#d3d8d2; }
+  .win .bar .url { margin-left:18px; flex:1; height:40px; border-radius:20px; background:#fff; display:flex; align-items:center; padding:0 22px; font-size:21px; color:#5a6a62; }
+  .chip { display:inline-flex; align-items:center; gap:14px; background:#f1f5ec; border:2px solid #d9e3d2; border-radius:16px; padding:14px 20px; font-size:26px; font-weight:600; color:var(--ink); }
+  .chip .zip { width:46px; height:54px; border-radius:8px; background:#f2c14e; position:relative; flex:none; }
+  .chip .zip::after { content:"ZIP"; position:absolute; bottom:6px; left:0; right:0; text-align:center; font-size:14px; font-weight:800; color:#5a3d00; }
+  .chip small { display:block; font-size:19px; font-weight:500; color:var(--mut); }
+  .btnx { display:inline-flex; align-items:center; justify-content:center; gap:10px; height:60px; padding:0 30px; border-radius:16px; background:var(--g8); color:#fff; font-size:25px; font-weight:700; }
+  .btnx.light { background:#fff; color:var(--g8); border:2px solid #cfd8cc; }
+  .note { position:absolute; background:var(--cream); border:3px solid var(--lime); border-radius:26px; padding:34px 42px; box-shadow:0 30px 80px rgba(0,0,0,.3); color:var(--ink); font-size:32px; line-height:1.45; }
+  .note h3 { margin:0 0 14px; font-size:38px; color:var(--g8); }
+  .note ul { margin:0; padding-left:34px; } .note li { margin:8px 0; } .note b { color:var(--g7); }
+  /* chat */
+  .chat .tabs { display:flex; gap:10px; padding:16px 26px; border-bottom:2px solid #eef0ec; }
+  .chat .tab { padding:10px 22px; border-radius:12px; font-size:23px; font-weight:700; color:#6a776f; background:#f4f6f2; }
+  .chat .tab.on { background:var(--g8); color:#fff; }
+  .chat .body { padding:26px 40px; display:flex; flex-direction:column; gap:20px; }
+  .msg { max-width:900px; padding:20px 26px; border-radius:22px; font-size:27px; line-height:1.42; }
+  .msg.me { align-self:flex-end; background:#e6efdd; border-bottom-right-radius:6px; }
+  .msg.ai { align-self:flex-start; background:#f3f4f1; border-bottom-left-radius:6px; }
+  .msg .who { font-size:19px; font-weight:800; color:#6b7a70; margin-bottom:6px; text-transform:uppercase; letter-spacing:.8px; }
+  .chat .input { position:absolute; left:40px; right:40px; bottom:28px; height:84px; border:2px solid #dfe5da; border-radius:24px; display:flex; align-items:center; padding:0 20px; gap:16px; font-size:27px; color:#33443b; background:#fff; }
+  .clip { width:48px; height:48px; border-radius:14px; background:#eef2ea; display:flex; align-items:center; justify-content:center; font-size:28px; }
+  .send { margin-left:auto; width:56px; height:56px; border-radius:16px; background:var(--g8); color:#fff; display:flex; align-items:center; justify-content:center; font-size:30px; }
+  .pill { display:inline-block; padding:6px 16px; margin:4px 6px 4px 0; border-radius:999px; background:#fff; border:2px solid #d9e3d2; font-size:23px; font-weight:600; }
+  .photo { display:inline-flex; width:120px; height:120px; border-radius:16px; margin-right:12px; vertical-align:middle; align-items:center; justify-content:center; font-size:60px; }
+  /* login */
+  .gcard { position:absolute; left:50%; top:130px; transform:translateX(-50%); width:620px; border:2px solid #e3e6e1; border-radius:24px; padding:44px 50px; }
+  .gcard h4 { margin:0 0 6px; font-size:38px; } .gcard .sub { font-size:23px; color:#617067; margin-bottom:30px; }
+  .field { height:72px; border:2px solid #c9d1c6; border-radius:14px; display:flex; align-items:center; padding:0 22px; font-size:27px; margin-bottom:22px; color:#1d2a23; }
+  .field.lbl { color:#7a867f; }
+  .badge { display:inline-flex; align-items:center; gap:10px; padding:10px 18px; border-radius:999px; background:#e3f3d6; color:#245a35; font-weight:700; font-size:24px; }
+  .bigcheck { width:120px; height:120px; border-radius:50%; background:#dff2cf; display:flex; align-items:center; justify-content:center; font-size:70px; color:#2c6b3e; margin:0 auto 24px; }
+  .capdemo { position:absolute; font-family: Montserrat, Inter, sans-serif; font-weight:800; color:#fff; -webkit-text-stroke: 3px #141814; paint-order: stroke fill; text-align:center; }
+</style>
+<script src="boxes.js"></script>
+<script src="engine.js"></script>
+<script src="videos.js"></script>
+</head><body><div id="stage"></div>
+<script>
+  const id = new URLSearchParams(location.search).get("v") || "v1";
+  window.ready = build(VIDEOS[id]()).then(() => { window.DURATION = V.duration; seek(+(new URLSearchParams(location.search).get("t") || 0)); return V.duration; });
+</script>
+</body></html>
