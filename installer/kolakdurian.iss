@@ -24,10 +24,34 @@ UninstallDisplayIcon={app}\KolakDurian.exe
 UninstallDisplayName=Kolak Durian
 Compression=lzma2/max
 SolidCompression=yes
-WizardStyle=modern
+; Tampilan: gaya modern yang mengikuti mode terang/gelap Windows, gambar merek Kolak Durian
+; (installer\images, beberapa ukuran untuk tiap skala DPI), halaman sambutan, dan bahasa Indonesia.
+WizardStyle=modern dynamic
+DisableWelcomePage=no
+WizardImageFile=images\wizard-164x314.png,images\wizard-192x386.png,images\wizard-246x459.png,images\wizard-273x556.png,images\wizard-328x604.png,images\wizard-355x700.png,images\wizard-410x797.png
+WizardSmallImageFile=images\small-58.png,images\small-77.png,images\small-97.png,images\small-116.png,images\small-124.png,images\small-143.png,images\small-159.png
 ; force: jangan tampilkan dialog "unable to close applications"; aplikasi lama ditutup sendiri di PrepareToInstall
 CloseApplications=force
 RestartApplications=no
+
+[Languages]
+Name: "id"; MessagesFile: "Indonesian.isl"
+
+[Messages]
+SetupWindowTitle=Pasang %1
+WelcomeLabel1=Selamat datang di Kolak Durian
+WelcomeLabel2=Installer ini akan memasang [name/ver] di komputer Anda.%n%nKolak Durian membuat video di Google Flow secara otomatis: dari ZIP proyek atau prompt, sampai video siap diunduh.%n%nKalau Kolak Durian sudah terpasang, akun dan data Anda tetap aman.%n%nKlik Lanjut untuk mulai.
+LicenseLabel=Baca perjanjian ini sebelum melanjutkan.
+LicenseLabel3=Untuk melanjutkan, Anda perlu menerima perjanjian di bawah ini.
+SelectTasksLabel2=Pilih tambahan yang Anda inginkan, lalu klik Lanjut.
+ReadyLabel1=Semua sudah siap. Kolak Durian akan dipasang di komputer Anda.
+ReadyLabel2a=Klik Pasang untuk mulai, atau klik Kembali kalau ingin mengubah pilihan.
+ReadyLabel2b=Klik Pasang untuk mulai.
+InstallingLabel=Tunggu sebentar, Kolak Durian sedang dipasang di komputer Anda.
+FinishedHeadingLabel=Kolak Durian siap dipakai
+FinishedLabelNoIcons=Kolak Durian sudah terpasang di komputer Anda.
+FinishedLabel=Kolak Durian sudah terpasang di komputer Anda. Buka dari ikon di Desktop atau menu Start.
+ClickFinish=Klik Selesai untuk menutup jendela ini.
 
 [Tasks]
 Name: "desktopicon"; Description: "Buat ikon Kolak Durian di Desktop"; GroupDescription: "Ikon:"
