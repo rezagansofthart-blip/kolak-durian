@@ -111,14 +111,14 @@
         <div class="skill-card" id="skillCard" aria-labelledby="skillTitle">
           <div class="skill-row">
             <div class="zip-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M5 21h14"/></svg></div>
-            <div class="zip-text"><b id="skillTitle">Skill Story Creator <span class="skill-ver" id="skillVersion"></span></b><span id="skillMeta">Pembuat ZIP proyek untuk ChatGPT atau Muse.ai.</span></div>
+            <div class="zip-text"><b id="skillTitle">Skill Story Creator <span class="skill-ver" id="skillVersion"></span></b><span id="skillMeta">Pembuat ZIP proyek untuk Claude, ChatGPT, atau Muse.ai.</span></div>
             <button type="button" class="btn btn-ghost" data-action="skill-download" data-kind="story" id="skillBtn">Unduh skill</button>
           </div>
           <details class="skill-help">
             <summary>Cara pakai</summary>
             <ol>
               <li>Klik <b>Unduh skill</b>. File ZIP tersimpan di folder Downloads. <b>Jangan diekstrak.</b></li>
-              <li>Buka <b>ChatGPT</b> atau <b>Muse.ai</b>, lalu lampirkan file ZIP skill itu di kolom chat.</li>
+              <li>Buka <b>Claude</b>, <b>ChatGPT</b>, atau <b>Muse.ai</b>, lalu lampirkan file ZIP skill itu di kolom chat.</li>
               <li>Ketik <q>Jalankan skill ini</q>, lalu kirim.</li>
               <li>Jawab pilihan yang ditanyakan AI (rasio, durasi per scene, jumlah scene), lalu tulis ide cerita Anda. Ketik <q>bebas</q> kalau ingin AI yang membuat ceritanya.</li>
               <li>Tunggu sampai AI memberikan <b>ZIP proyek</b>, lalu unduh.</li>
@@ -326,7 +326,26 @@
 
   <!-- ---------- TUTORIAL ---------- -->
   <section class="page" id="page-tutorial">
-    <div class="page-head"><div><p class="muted">Ikuti urut dari atas. Sekali disiapkan, selanjutnya tinggal pakai.</p></div></div>
+    <div class="page-head"><div><p class="muted">Tonton videonya, atau ikuti langkah tertulis di bawah. Sekali disiapkan, selanjutnya tinggal pakai.</p></div></div>
+
+    <div class="tut-videos" aria-label="Video tutorial">
+      <div class="tv-main">
+        <video id="tutVideo" controls preload="metadata" playsinline poster="/static/tutorial/01-tambah-akun.jpg" src="/static/tutorial/01-tambah-akun.mp4"></video>
+        <div class="tv-now"><b id="tutNowTitle">Video 1 · Tambah akun Flow</b><span class="muted">Animasi tanpa suara. Video berikutnya diputar otomatis.</span></div>
+      </div>
+      <ol class="tv-list" id="tutList">
+          <li><button type="button" class="tv-item active" data-tut-video="01-tambah-akun" aria-pressed="true"><img src="/static/tutorial/01-tambah-akun.jpg" alt="" loading="lazy"><span class="tv-text"><span class="tv-no">Video 1</span><b>Tambah akun Flow</b><span class="tv-dur mono">0:36</span></span></button></li>
+          <li><button type="button" class="tv-item" data-tut-video="02-skill-story-creator" aria-pressed="false"><img src="/static/tutorial/02-skill-story-creator.jpg" alt="" loading="lazy"><span class="tv-text"><span class="tv-no">Video 2</span><b>Buat proyek cerita dengan skill</b><span class="tv-dur mono">0:40</span></span></button></li>
+          <li><button type="button" class="tv-item" data-tut-video="03-skill-affiliator" aria-pressed="false"><img src="/static/tutorial/03-skill-affiliator.jpg" alt="" loading="lazy"><span class="tv-text"><span class="tv-no">Video 3</span><b>Skill Affiliator TikTok</b><span class="tv-dur mono">0:39</span></span></button></li>
+          <li><button type="button" class="tv-item" data-tut-video="04-impor-zip-generate" aria-pressed="false"><img src="/static/tutorial/04-impor-zip-generate.jpg" alt="" loading="lazy"><span class="tv-text"><span class="tv-no">Video 4</span><b>Impor ZIP &amp; Generate</b><span class="tv-dur mono">0:37</span></span></button></li>
+          <li><button type="button" class="tv-item" data-tut-video="05-tinjau-gambar" aria-pressed="false"><img src="/static/tutorial/05-tinjau-gambar.jpg" alt="" loading="lazy"><span class="tv-text"><span class="tv-no">Video 5</span><b>Tinjau gambar sebelum video</b><span class="tv-dur mono">0:27</span></span></button></li>
+          <li><button type="button" class="tv-item" data-tut-video="06-satu-video" aria-pressed="false"><img src="/static/tutorial/06-satu-video.jpg" alt="" loading="lazy"><span class="tv-text"><span class="tv-no">Video 6</span><b>Buat satu video dari prompt</b><span class="tv-dur mono">0:38</span></span></button></li>
+          <li><button type="button" class="tv-item" data-tut-video="07-gabung-video" aria-pressed="false"><img src="/static/tutorial/07-gabung-video.jpg" alt="" loading="lazy"><span class="tv-text"><span class="tv-no">Video 7</span><b>Gabung jadi satu video</b><span class="tv-dur mono">0:29</span></span></button></li>
+          <li><button type="button" class="tv-item" data-tut-video="08-kalau-gagal" aria-pressed="false"><img src="/static/tutorial/08-kalau-gagal.jpg" alt="" loading="lazy"><span class="tv-text"><span class="tv-no">Video 8</span><b>Kalau ada yang gagal</b><span class="tv-dur mono">0:31</span></span></button></li>
+          <li><button type="button" class="tv-item" data-tut-video="09-editor-video" aria-pressed="false"><img src="/static/tutorial/09-editor-video.jpg" alt="" loading="lazy"><span class="tv-text"><span class="tv-no">Video 9</span><b>Editor Video</b><span class="tv-dur mono">0:51</span></span></button></li>
+          <li><button type="button" class="tv-item" data-tut-video="10-pengaturan" aria-pressed="false"><img src="/static/tutorial/10-pengaturan.jpg" alt="" loading="lazy"><span class="tv-text"><span class="tv-no">Video 10</span><b>Pengaturan, Bersihkan &amp; Uninstall</b><span class="tv-dur mono">0:42</span></span></button></li>
+      </ol>
+    </div>
 
     <div class="tut">
       <div class="tut-card tut-intro">
