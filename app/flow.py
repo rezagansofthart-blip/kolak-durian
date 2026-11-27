@@ -158,6 +158,10 @@ DEFAULT_UI = {
     "dismiss_buttons": ["Mulai", "Mengerti", "Oke", "OK", "Tutup", "Lewati", "Nanti", "Nanti saja", "Selesai",
                         "Got it", "Get started", "Start", "Dismiss", "Close", "Skip", "Not now", "No thanks",
                         "Tidak, terima kasih"],
+    # Pop-up hadiah harian Flow ("Klaim 20 poin Flow" → "Klaim poin bonus"): diklaim otomatis atas permintaan
+    # pemilik akun, karena poinnya gratis dan pop-up ini menutupi halaman. "Lain kali" tidak pernah diklik.
+    "claim_buttons": ["Klaim poin bonus", "Klaim poin", "Klaim bonus", "Klaim", "Claim bonus points",
+                      "Claim points", "Claim bonus", "Claim"],
     "model_fallbacks": ["Omni 1.1 Flash"],
     "tile": "flow-video-tile",
     # daftar project di halaman awal (divalidasi di Flow): kartu → link + judul "Nov 18 - 11:17"
@@ -603,6 +607,11 @@ class FlowRunner:
             self.log('Pop-up Flow ditutup: "Log Perubahan"')
         for _ in range(rounds):
             self.check()
+            claimed = self.claim_bonus()
+            if claimed:
+                closed.append(claimed)
+                time.sleep(1.5)
+                continue
             res = self.p.evaluate(
                 """({labels, changelogFrame, dialogs}) => {
                   const want = new Set(labels.map(t => t.toLowerCase()));
@@ -635,6 +644,63 @@ class FlowRunner:
             self.log(f"Pop-up Flow ditutup: \"{res}\"")
             time.sleep(1.2)
         return closed
+
+    def claim_bonus(self):
+        """Klik "Klaim poin bonus" pada pop-up hadiah poin Flow. Setelah diklaim, pop-up konfirmasinya
+        (mis. "Poin berhasil diklaim" → "Oke") juga ditutup. Mengembalikan judul pop-up, atau None."""
+        try:
+            res = self.p.evaluate(
+                """({claims, oks}) => {
+                  const vis = e => {
+                    const r = e.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility === 'visible';
+                  };
+                  const norm = s => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+                  const claimSet = new Set(claims.map(norm)), okSet = new Set(oks.map(norm));
+                  const aboutPoints = /\\bpoin\\b|\\bpoints?\\b|bonus/i;
+                  const btns = [...document.querySelectorAll('button, [role=button], a[role=button]')]
+                    .filter(b => vis(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true');
+                  // wadah pop-up terdekat yang membicarakan poin (bukan panel akun)
+                  const boxOf = b => {
+                    for (let e = b.parentElement, i = 0; e && i < 8; e = e.parentElement, i++) {
+                      const t = e.innerText || '';
+                      if (aboutPoints.test(t) && t.length < 1500) return e;
+                    }
+                    return null;
+                  };
+                  const titleOf = box => ((box.querySelector('h1,h2,h3,[mat-dialog-title]') || {}).innerText
+                                          || (box.innerText || '').split('\\n')[0] || '').trim().slice(0, 80);
+                  for (const b of btns) {
+                    const t = norm(b.innerText);
+                    if (!claimSet.has(t)) continue;
+                    const box = boxOf(b);
+                    if (!box || /kredit Google Flow|Logout|Ganti akun/i.test(box.innerText)) continue;
+                    b.click();
+                    return {kind: 'claim', title: titleOf(box)};
+                  }
+                  // konfirmasi setelah klaim: "Poin ... diklaim" / "points claimed" → Oke/Tutup
+                  for (const b of btns) {
+                    if (!okSet.has(norm(b.innerText))) continue;
+                    const box = boxOf(b);
+                    if (!box || !/diklaim|berhasil|claimed|added|ditambahkan/i.test(box.innerText)) continue;
+                    if (/kredit Google Flow|Logout|Ganti akun/i.test(box.innerText)) continue;
+                    b.click();
+                    return {kind: 'ok', title: titleOf(box)};
+                  }
+                  return null;
+                }""",
+                {"claims": self.ui["claim_buttons"], "oks": self.ui["dismiss_buttons"]},
+            )
+        except Exception:
+            return None
+        if not res:
+            return None
+        title = res.get("title") or "Klaim poin Flow"
+        if res.get("kind") == "claim":
+            self.log(f'Bonus poin Flow diklaim otomatis: "{title}"')
+        else:
+            self.log(f'Pop-up Flow ditutup: "{title}"')
+        return title
 
     def _blocker_note(self):
         b = self.describe_blockers()
