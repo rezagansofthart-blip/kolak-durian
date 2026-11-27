@@ -251,6 +251,21 @@ menambal file secara otomatis.
 - [ ] Tidak ada data pribadi, token, email, atau file dari folder `data/`.
 - [ ] Deskripsi PR: apa yang diubah, kenapa, bagaimana diuji.
 
+## 17. Tampilan installer (dibuat di 1.17.3)
+
+- `WizardStyle=modern dynamic` (ikut mode terang/gelap Windows), halaman sambutan aktif, banner merek
+  `installer/images/wizard-*.png` dan ikon `small-*.png` (beberapa ukuran per skala DPI; dibuat dari `static/icon.png`).
+- Bahasa: `installer/Indonesian.isl` (dasar terjemahan tidak resmi dari repo jrsoftware/issrc, kata-katanya
+  disederhanakan: Lanjut, Folder, File, Uninstall) + `[Messages]` di `kolakdurian.iss` untuk teks sambutan/selesai.
+  Teks tombol lisensi harus tetap "Saya menerima perjanjian ini" karena dirujuk di `eula.txt`.
+
+## 18. Pop-up hadiah poin Flow (1.17.3)
+
+- `FlowRunner.claim_bonus()` (dipanggil di awal setiap putaran `dismiss_popups`) mengklik tombol di
+  `ui["claim_buttons"]` ("Klaim poin bonus", "Claim bonus points", ...) pada pop-up yang membicarakan poin, lalu
+  menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
+  menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
+
 ## 16. Video tutorial animasi di tab Tutorial (dibuat di 1.17.1, dirapikan di 1.17.2)
 
 - 10 video tanpa suara di `static/tutorial/NN-nama.mp4` (+ sampul `.jpg`), total sekitar 37 MB, ikut di installer. Video 10
