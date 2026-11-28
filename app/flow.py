@@ -1225,7 +1225,7 @@ class FlowRunner:
             self.click_css(self.ui["settings"], timeout=3000)
             time.sleep(0.4)
 
-    def generate_image(self, prompt, refs, orientation, dest, timeout_sec=300):
+    def generate_image(self, prompt, refs, orientation, dest, timeout_sec=300, model=None):
         """Buat 1 gambar (x1) dari prompt + gambar referensi (mis. master), lalu unduh 1K ke dest.
         Tiap gambar di project Flow sendiri. Tombol 'Project baru' hanya ada di beranda Flow, jadi kalau
         sesi masih di dalam project (mis. baru membuat gambar master) → kembali ke beranda dulu."""
@@ -1235,7 +1235,7 @@ class FlowRunner:
             self.visible(self.ui["new_project"], timeout=20000)
             self.dismiss_popups()
         self.new_project()
-        self.apply_image_settings(orientation)
+        self.apply_image_settings(orientation, model)
         if refs:
             for ref in refs[:3]:
                 self.check()

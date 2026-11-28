@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 from datetime import datetime, timedelta
 
 from . import chrome
+from .image_jobs import run_image_job
 from .merge import downscale_video, trim_video
 from .store import RUNNING_STATES, safe_name
 from . import license as lic
@@ -286,6 +287,21 @@ class Worker:
                     if claimed:
                         return claimed
                     continue
+                if job.get("kind") == "image":
+                    tried = set(job.get("tried_profiles") or [])
+                    free = self._pick_standalone_image_profile(
+                        job, tried | set(self.busy_profiles) | logins)
+                    if free:
+                        self.busy_profiles[free["id"]] = slot
+                        self.running[slot] = jid
+                        self.store.update_job(jid, status="opening", step=f"Menyiapkan gambar ({free['name']})")
+                        return ("image_job", free["id"], job)
+                    if not self._pick_standalone_image_profile(job, tried):
+                        self.store.update_job(jid, status="failed", step="Tidak ada akun", finished=time.time(),
+                                              error="Tidak ada akun Flow aktif dengan jatah gambar tersisa. "
+                                                    "Tambah akun atau tunggu reset harian.")
+                        self.store.log("Tidak ada akun Flow dengan jatah gambar tersisa.", "error", jid)
+                    continue
                 cost = self.cost_for(job["model"], job.get("duration"), job.get("quality"))
                 tried = set(job.get("tried_profiles") or [])
                 free = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles) | logins)
@@ -390,6 +406,53 @@ class Worker:
                                         "Tunggu reset harian atau tambah akun, lalu klik 'Buat ulang gambar'.")
             self.store.log("Tidak ada akun dengan jatah gambar tersisa.", "error", jid)
         return None
+
+    def _standalone_image_ok(self, prof):
+        """Akun boleh dipakai job gambar mandiri: aktif, login, dan jatah harian belum habis."""
+        if not prof.get("enabled") or prof.get("logged_in") is False:
+            return False
+        used, limit = self.image_quota(prof)
+        return used < limit
+
+    def _pick_standalone_image_profile(self, job, exclude):
+        """Akun untuk job gambar mandiri. Preferensi profile_id dicoba dulu, lalu round-robin."""
+        pref = job.get("profile_id")
+        if pref and pref not in exclude:
+            prof = self.store.get_profile(pref)
+            if prof and self._standalone_image_ok(prof):
+                return prof
+        exclude = set(exclude)
+        while True:
+            prof = self.store.pick_image_profile(exclude=exclude)
+            if not prof:
+                return None
+            if self._standalone_image_ok(prof):
+                return prof
+            exclude.add(prof["id"])
+
+    def _process_standalone_image(self, job, pid, slot):
+        """Jalankan job gambar mandiri; kalau akun tidak bisa dipakai, antrekan lagi untuk akun lain."""
+        jid = job["id"]
+        S = self.store
+        prof = S.get_profile(pid)
+        if not prof:
+            self._finish_job(jid, status="failed", step="Tidak ada akun", finished=time.time(),
+                             error="Akun Flow untuk job gambar ini sudah dihapus.")
+            return
+        tried = set(job.get("tried_profiles") or []) | {pid}
+        S.update_job(jid, profile_id=pid, profile_name=prof["name"], tried_profiles=list(tried),
+                     started=time.time(), error=None, steps_done=[], slot=slot + 1)
+        result = run_image_job(self, job, prof, self.get_cfg(), slot)
+        if result != "switch":
+            return
+        S.log(f"Pindah dari '{prof['name']}' ke akun berikutnya (gambar).", "warn", jid, prof["name"])
+        if self._pick_standalone_image_profile(job, tried):
+            S.update_job(jid, status="queued", step="Menunggu akun lain yang bebas", tried_profiles=list(tried))
+            return
+        S.update_job(jid, status="failed", step="Tidak ada akun", finished=time.time(),
+                     error="Semua akun Flow sudah mencapai batas gambar harian atau belum login. "
+                           "Tunggu reset harian atau tambah akun.")
+        S.log("Semua akun Flow tidak bisa dipakai untuk gambar.", "error", jid)
 
     def _process_image(self, job, pid, slot):
         """Buat gambar scene (dan gambar master kalau belum ada) di akun yang sudah dikunci."""
@@ -571,6 +634,8 @@ class Worker:
                 kind, pid, job = claimed
                 if kind == "image":
                     self._process_image(job, pid, slot)
+                elif kind == "image_job":
+                    self._process_standalone_image(job, pid, slot)
                 elif kind == "task" and job[0] == "redownload":
                     self._redownload(job[2], pid, slot)
                 elif kind == "task":
