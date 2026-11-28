@@ -873,11 +873,8 @@ def cancel_all():
     return {"ok": True}
 
 
-# Cache Chrome per akun yang aman dihapus. Login/cookie (Network, Login Data, Local Storage, IndexedDB)
-# TIDAK ada di sini, jadi akun tetap login. Chrome membuat ulang folder ini sendiri saat dibutuhkan.
-PROFILE_CACHE_DIRS = ("Default/Cache", "Default/Code Cache", "Default/GPUCache", "Default/DawnGraphiteCache",
-                      "Default/DawnWebGPUCache", "Default/Shared Dictionary/cache", "Default/Service Worker/CacheStorage",
-                      "GrShaderCache", "GraphiteDawnCache", "ShaderCache", "GPUPersistentCache")
+# Daftar cache Chrome per akun yang aman dihapus (login tetap): chrome.PROFILE_CACHE_DIRS
+PROFILE_CACHE_DIRS = chrome.PROFILE_CACHE_DIRS
 
 
 def _dir_size(path):

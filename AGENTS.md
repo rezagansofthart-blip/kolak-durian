@@ -266,6 +266,15 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 21. Cache Chrome dibersihkan setiap selesai (1.17.6)
+
+- `ChromeSession.close()` → `chrome.clear_profile_cache()` setelah proses Chrome benar-benar berhenti: menghapus
+  semua folder di `chrome.PROFILE_CACHE_DIRS` (Cache, Code Cache, GPU/Shader cache, Service Worker cache).
+  Cookies, Login Data, Local Storage, IndexedDB, Preferences **tidak** disentuh → akun tetap login.
+- Berlaku setiap kali Chrome akun ditutup (gambar, video, cek kredit). Chrome yang dibiarkan terbuka (`detach`,
+  mis. "Tutup Chrome setelah selesai" mati) dilewati. Bisa dimatikan lewat config `clear_cache_after: false`.
+  Daftar yang sama dipakai tombol Bersihkan (`main.PROFILE_CACHE_DIRS = chrome.PROFILE_CACHE_DIRS`).
+
 ## 20. Kartu "Gagal" di Flow → klik ↻ coba lagi dulu (1.17.5)
 
 - Saat kartu hasil di Flow berisi pesan gagal jenis `unusual`/`busy` ("Kami mendapati aktivitas yang tidak biasa…"),

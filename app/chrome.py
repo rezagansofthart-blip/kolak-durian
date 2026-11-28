@@ -42,6 +42,40 @@ def find_chrome(cfg):
     raise RuntimeError("Google Chrome tidak ditemukan. Isi 'chrome_path' di Pengaturan.")
 
 
+# Cache Chrome per akun yang aman dihapus. Login/cookie (Network/Cookies, Login Data, Local Storage, IndexedDB,
+# Preferences) TIDAK ada di sini, jadi akun tetap login. Chrome membuat ulang folder ini sendiri saat dibutuhkan.
+PROFILE_CACHE_DIRS = ("Default/Cache", "Default/Code Cache", "Default/GPUCache", "Default/DawnGraphiteCache",
+                      "Default/DawnWebGPUCache", "Default/Shared Dictionary/cache", "Default/Service Worker/CacheStorage",
+                      "Default/Service Worker/ScriptCache", "GrShaderCache", "GraphiteDawnCache", "ShaderCache",
+                      "GPUPersistentCache")
+
+
+def _tree_size(path):
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+    return total
+
+
+def clear_profile_cache(profile_dir):
+    """Hapus semua cache di profil Chrome (Chrome-nya harus sudah tertutup). Mengembalikan byte yang terhapus.
+    Cookie dan data login tidak disentuh, jadi akun tetap login."""
+    base = Path(profile_dir)
+    freed = 0
+    for rel in PROFILE_CACHE_DIRS:
+        path = base / rel
+        if not path.is_dir():
+            continue
+        before = _tree_size(path)
+        shutil.rmtree(path, ignore_errors=True)  # file yang masih terkunci dilewati
+        freed += before - (_tree_size(path) if path.exists() else 0)
+    return freed
+
+
 def _base_args(profile_dir):
     return [
         f"--user-data-dir={profile_dir}",
@@ -300,6 +334,9 @@ class ChromeSession:
         from playwright.sync_api import sync_playwright  # impor di sini agar mode demo tidak butuh Playwright
 
         self.log = log
+        self.profile_dir = profile_dir
+        # setelah Chrome ditutup, cache profil dibersihkan (login tetap) — bisa dimatikan: clear_cache_after=false
+        self.clear_cache = bool(cfg.get("clear_cache_after", True))
         chrome = find_chrome(cfg)
         port = int(port or cfg.get("cdp_port", 9333))
         Path(profile_dir).mkdir(parents=True, exist_ok=True)
@@ -390,6 +427,17 @@ class ChromeSession:
                 self.pw.stop()
             except Exception:
                 pass
+            self._clear_cache_after_close()
+
+    def _clear_cache_after_close(self):
+        if not self.clear_cache or getattr(self, "proc", None) is None or self.proc.poll() is None:
+            return  # Chrome masih berjalan (atau dibiarkan terbuka) → file cache terkunci, lewati
+        try:
+            freed = clear_profile_cache(self.profile_dir)
+            if freed >= 1024 * 1024:
+                self.log(f"Cache Chrome akun ini dibersihkan ({freed / 1024 / 1024:.0f} MB); login tetap tersimpan.")
+        except Exception as e:
+            self.log(f"Cache Chrome tidak bisa dibersihkan: {e}", "warn")
 
     def detach(self):
         """Lepas kendali tapi biarkan Chrome tetap terbuka (dipakai saat error untuk dicek manual)."""
