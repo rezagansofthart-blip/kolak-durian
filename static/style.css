@@ -74,13 +74,6 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .image-history-list button { flex: none; width: 92px; height: 120px; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: #10251d; overflow: hidden; cursor: pointer; }
 .image-history-list img { width: 100%; height: 100%; object-fit: contain; }
 .rail-report { display: grid; gap: 12px; margin-top: auto; }
-.rail-report-btn { width: 100%; display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: 1px dashed #4a6352; border-radius: 10px; background: transparent; color: var(--rail-muted); text-align: left; }
-.rail-report-btn svg { width: 17px; height: 17px; color: var(--lime); }
-.rail-report-btn span { display: grid; gap: 1px; min-width: 0; line-height: 1.2; }
-.rail-report-btn b { color: #eef6ea; font-size: 12.5px; font-weight: 650; }
-.rail-report-btn small { font-size: 10.5px; line-height: 1.25; }
-.rail-report-btn:hover:not(:disabled) { background: #263e31; border-color: #5a7a62; }
-.rail-report-btn:focus-visible { outline-color: var(--lime); }
 .rail-foot { display: flex; align-items: center; gap: 8px; padding: 15px 6px 0; border-top: 1px solid #3a5042; color: var(--rail-muted); font-size: 11px; }
 .rail-foot .mono { margin-left: auto; }
 .live-dot { width: 8px; height: 8px; border-radius: 50%; background: #c98875; }
@@ -429,8 +422,6 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   .nav-item svg { width: 14px; height: 14px; }
   .rail-foot { display: none; }
   .rail-report { margin-top: 0; }
-  .rail-report-btn { width: auto; padding: 4px 8px; }
-  .rail-report-btn small { display: none; }
 }
 @media (max-width: 690px) {
   .main { padding: 13px 12px 17px; }

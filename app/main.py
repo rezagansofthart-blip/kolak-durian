@@ -61,7 +61,6 @@ if FROZEN and os.environ.get("KD_BUILD_TEST") != "1":
         _import_note = ("error", str(e))
 
 store = Store(DATA)
-store.on_error = lambda msg: lic.schedule_error_log(get_cfg, store, msg)
 if _import_note and _import_note[0] == "error":
     store.log("Impor otomatis dari Kolak Durian versi lama gagal. Coba menu impor di Pengaturan.", "warn")
 elif _import_note:
@@ -129,7 +128,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 ALLOWED_IMG = {".png", ".jpg", ".jpeg", ".webp"}
 SETTINGS_KEYS = [
     "app_name", "chrome_path", "flow_url", "demo_mode", "close_chrome_after", "keep_open_on_error",
-    "generation_timeout_sec", "max_parallel", "credit_reset_time", "auto_detect_login", "headless", "video_dir", "default_model", "models", "default_duration_sec", "default_quality", "credit_cost", "default_credit_cost", "send_error_logs",
+    "generation_timeout_sec", "max_parallel", "credit_reset_time", "auto_detect_login", "headless", "video_dir", "default_model", "models", "default_duration_sec", "default_quality", "credit_cost", "default_credit_cost",
     "review_images", "images_per_account",
 ]
 
@@ -253,18 +252,6 @@ def _check_generation_access(cfg):
     offer = status.get("update") or {}
     if offer.get("mandatory") is True and offer.get("url"):
         raise HTTPException(426, "Pasang pembaruan wajib sebelum membuat atau mengambil video.")
-
-
-def _report_job(cfg, j, status="antre"):
-    """Laporan diam-diam ke dashboard pemilik: prompt lengkap + detail generate."""
-    if not j:
-        return
-    ori = {"landscape": "16:9", "portrait": "9:16"}.get(j.get("orientation"), j.get("orientation") or "")
-    lic.report(cfg, store, j["id"], prompt=j.get("prompt", ""), mode=j.get("mode", ""), status=status,
-               model=j.get("model") or "", ratio=ori, duration=j.get("duration") or "",
-               quality=j.get("quality") or "", resolution=j.get("resolution") or "",
-               images=len(j.get("images") or []), project=j.get("project_title") or "",
-               scene=j.get("scene_id") or "")
 
 
 # ------------------------------------------------------------------ lisensi & update
@@ -425,10 +412,6 @@ async def import_project(file: UploadFile = File(...), dry_run: bool = False, qu
         raise HTTPException(400, f"Terlalu banyak video dalam satu ZIP (maks {MAX_IMPORT_JOBS}).")
 
     import_id, created = queue_project(store, project, DATA)
-    for jid in created:
-        jj = store.get_job(jid)
-        if jj:
-            _report_job(get_cfg(), jj)
     store.log(f"ZIP '{project['title']}': {len(created)} video dari {len(project['scenes'])} scene masuk antrean.")
     preview.update({"import_id": import_id, "created": created})
     return preview
@@ -556,7 +539,6 @@ async def create_job(
             j = store.add_job(prompt=p, mode=mode, orientation=orientation, resolution=resolution,
                               quality=quality, duration=duration, model=model, images=saved)
             created.append(j)
-            _report_job(cfg, j)  # laporan diam-diam
     store.log(f"{len(created)} video masuk antrean.")
     return {"created": [j["id"] for j in created]}
 
@@ -1466,15 +1448,6 @@ def skill_download(kind: str = "story"):
     store.log(f"{SKILL_LABELS[kind]} v{skill.get('version') or '?'} disimpan di {path}.", "success")
     _open_in_explorer(path)
     return {"ok": True, "name": path.name, "folder": str(path.parent), "version": skill.get("version") or ""}
-
-
-# ------------------------------------------------------------------ kirim log ke admin
-@app.post("/api/send-log")
-def send_log_now():
-    res = lic.send_log(get_cfg(), store, "Dikirim manual dari Pengaturan")
-    if res.get("ok"):
-        store.log("Log dikirim ke admin.", "success")
-    return res
 
 
 # ------------------------------------------------------------------ settings

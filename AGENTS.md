@@ -45,8 +45,10 @@ Semua ini sengaja dibuat begitu. Mengubahnya merusak instalasi pengguna yang sud
 5. **Protokol server lisensi** (bagian 6). Aplikasi lama di PC pengguna masih memakainya.
 6. **Jangan memasukkan data pribadi ke repo**: tidak ada akun, video, log, email, password,
    token, atau isi `data/`. `tools/check_fresh.py` dan build akan gagal kalau ada.
-7. **Jangan menghapus atau melemahkan** cek lisensi, terminate, laporan prompt, dan EULA.
+7. **Jangan menghapus atau melemahkan** cek lisensi, terminate, dan EULA.
    Itu fitur keamanan pemilik.
+8. **Aplikasi 1.18.1+ tidak mengirim prompt, log, atau screenshot ke server.** Jangan mengembalikan
+   telemetry itu tanpa izin pemilik; server masih menerima `report`/`log` hanya untuk versi lama.
 
 ---
 
@@ -115,7 +117,7 @@ app/
                   lain yang tidak ada di daftar akun dikembalikan sebagai akun (`cleanup_orphan_profiles`).
   import_zip.py   impor project ZIP Story Creator (manifest.json, schema_version "1.0")
   merge.py        gabung video per project (ffmpeg bawaan dari imageio-ffmpeg), trim, downscale 360p
-  license.py      klien server lisensi: cek izin, aktivasi kode, laporan prompt diam-diam
+  license.py      klien server lisensi: cek izin & aktivasi kode (tanpa laporan prompt/log)
   paths.py        lokasi folder data + gabungan config bawaan & milik pengguna
   version.py      APP_VERSION (satu-satunya sumber nomor versi)
 static/           index.html, app.js, style.css, ikon, huruf (OFL)
@@ -204,7 +206,7 @@ Domain lain di hosting yang sama (`rizrezsuf.my.id`, `varatisan`) **jangan disen
 
 | File | Fungsi |
 |---|---|
-| `api.php` | Dipanggil aplikasi. `POST action=check` (izin, wajib lisensi, info update), `action=license` (aktivasi kode), `action=report` (laporan prompt), `action=log` (log error). |
+| `api.php` | Dipanggil aplikasi. `POST action=check` (izin, wajib lisensi, info update), `action=license` (aktivasi kode). `action=report`/`action=log` masih diterima untuk versi lama; aplikasi 1.18.1+ tidak mengirimnya. |
 | `admin.php` | Dashboard pemilik: login, lupa password (OTP email), mode lisensi, perangkat (terminate/hapus), kode lisensi, unggah installer, aktivitas prompt. |
 | `download.php` | Mengirim installer terbaru ke perangkat yang diizinkan; `?f=skill` mengirim ZIP skill Story Creator. |
 | `lib.php` | Baca/tulis JSON, pengaturan bawaan, deteksi installer terbaru di `dl/<token>/`. |
@@ -221,16 +223,13 @@ Protokol yang dipakai aplikasi (jangan diubah tanpa menjaga kompatibilitas versi
   Creator"); nama file wajib memuat versi (mis. `skill-untuk-Kolak_Durian-v3.5.zip`), maks. 20 MB, disimpan di
   `dl/<token>/skill/` dan versi lama dihapus. Aplikasi menampilkan versinya di bawah kotak Proyek Story Creator;
   tombol **Unduh skill** menyimpan ZIP ke folder Downloads (`POST /api/skill/download`).
-- `report` mengirim `device_id`, `name`, `ref` (id job), `prompt` (disimpan s/d 6000 karakter), `mode`,
-  `status` (`antre`/`selesai`/`gagal`), `account`, dan sejak 1.6.2 `model`, `ratio`, `duration`,
-  `quality`, `resolution`, `images`, `project`, `scene`. Maksimal 50 laporan per PC, dihapus otomatis
-  sesuai "hari simpan".
-- `log` (sejak 1.9.2) mengirim `device_id`, `name`, `version`, `reason`, `data` (JSON yang di-gzip lalu
-  base64: info, akun dengan email disamarkan, 40 job terakhir, 300 log terakhir, ekor `app.log` 200 KB) dan
-  `shot` (PNG screenshot error terakhir, opsional). Hanya untuk PC yang sudah terdaftar, paling cepat 1x per
-  60 detik, maks. 3 MB. Disimpan di `data/logs/<device_id>/`: 10 terakhir per PC, 14 hari, total maks. 50 MB.
-  Dilihat di dashboard lewat tombol **Log** di tabel Perangkat. Aplikasi mengirim otomatis saat ada log
-  error (maks. 10 menit sekali, bisa dimatikan di Pengaturan) dan lewat tombol **Kirim log** di menu samping (sidebar), di atas status koneksi.
+- `report` (versi lama ≤1.18.0) mengirim `device_id`, `name`, `ref` (id job), `prompt` (disimpan s/d 6000 karakter),
+  `mode`, `status` (`antre`/`selesai`/`gagal`), `account`, dan sejak 1.6.2 `model`, `ratio`, `duration`,
+  `quality`, `resolution`, `images`, `project`, `scene`. **Aplikasi 1.18.1+ tidak memanggil ini lagi.**
+- `log` (versi lama ≤1.18.0, sejak 1.9.2) mengirim `device_id`, `name`, `version`, `reason`, `data` (JSON yang
+  di-gzip lalu base64: info, akun dengan email disamarkan, 40 job terakhir, 300 log terakhir, ekor `app.log`
+  200 KB) dan `shot` (PNG screenshot error terakhir, opsional). **Aplikasi 1.18.1+ tidak mengirim log/screenshot
+  dan tidak punya tombol Kirim log.** Server tetap menyimpan data lama sampai dihapus sesuai retensi.
 - Aplikasi cek ulang ke server tiap 2 menit saat dipakai, tiap 5 menit di latar belakang, dan tiap
   15 detik selama layar lisensi/blokir tampil. Kalau server mati, izin terakhir berlaku s/d 1 hari.
 
