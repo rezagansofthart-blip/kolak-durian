@@ -1095,21 +1095,6 @@ document.addEventListener("click", async (e) => {
       finally { b.disabled = false; b.textContent = "Unduh skill"; }
       return;
     }
-    if (a === "send-log") {
-      if (b.disabled) return;
-      if (!(await confirmBox("Kirim log ke admin?", "Log aktivitas dan screenshot error terakhir dikirim supaya masalahnya bisa diperbaiki. Tanpa password; email akun disamarkan.", "Kirim log"))) return;
-      b.disabled = true;
-      const label = b.querySelector("b");
-      if (label) label.textContent = "Mengirim…";
-      try {
-        const r = await post("/api/send-log");
-        toast(r && r.ok ? "Log terkirim. Kabari admin bahwa log sudah dikirim." : `Log gagal dikirim: ${(r && r.error) || "coba lagi"}`, r && r.ok ? "ok" : "err");
-      } finally {
-        b.disabled = false;
-        if (label) label.textContent = "Kirim log";
-      }
-      return;
-    }
     if (a === "reset-depleted") { await post("/api/profiles/reset-depleted"); toast("Status 'habis' direset.", "ok"); }
     if (a === "open-folder") await post("/api/open-videos-folder");
     if (a === "fullscreen") toggleFullscreen();

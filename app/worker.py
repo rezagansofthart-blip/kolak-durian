@@ -11,7 +11,6 @@ from datetime import datetime, timedelta
 from . import chrome
 from .merge import downscale_video, trim_video
 from .store import RUNNING_STATES, safe_name
-from . import license as lic
 from .flow import (
     Cancelled, FlowError, FlowRejected, FlowRunner, ImageLimit, NotLoggedIn, OutOfCredits,
     is_flow_login_url, is_google_login_url,
@@ -815,7 +814,6 @@ class Worker:
                     msg = (f"{last} Tidak ada akun lain yang bisa dipakai." if last
                            else "Tidak ada akun Flow aktif dengan kredit cukup untuk video ini.")
                     if self._finish_job(jid, status="failed", finished=time.time(), step="Tidak ada akun", error=msg):
-                        lic.report(cfg, self.store, jid, status="gagal", account=prof["name"])
                         self.store.log(msg, "error", jid)
                 return
             current = nxt["id"]
@@ -914,7 +912,6 @@ class Worker:
                                          steps_done=[*job["steps_done"], "done"])
             if not published:
                 return "cancelled"
-            lic.report(cfg, S, jid, status="selesai", account=prof["name"])
             S.log(f"Video selesai ({got}). Sisa kredit '{prof['name']}': {pf.get('credits')}", "success", jid, prof["name"])
             if pf.get("depleted"):
                 S.log(f"Kredit '{prof['name']}' habis → akun ini dilewati sampai reset.", "warn", jid, prof["name"])
@@ -936,7 +933,6 @@ class Worker:
                 return "retry"
             if self._finish_job(jid, status="failed", step="Ditolak Flow" if e.kind == "policy" else "Gagal",
                                 error=e.reason, finished=time.time()):
-                lic.report(cfg, S, jid, status="gagal", account=prof["name"])
                 S.log(f"Gagal: {e.reason}", "error", jid, prof["name"])
                 return "failed"
             return "cancelled"
@@ -954,7 +950,6 @@ class Worker:
                     shot = None
             if not self._finish_job(jid, status="failed", step="Gagal", error=str(e), finished=time.time(), screenshot=shot):
                 return "cancelled"
-            lic.report(cfg, S, jid, status="gagal", account=prof["name"])
             S.log(f"Gagal: {e}", "error", jid, prof["name"])
             keep_open = bool(cfg.get("keep_open_on_error")) and not cfg.get("headless", True)
             return "failed"
