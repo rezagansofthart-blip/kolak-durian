@@ -600,7 +600,8 @@ def retry_job(jid: str, payload: Optional[dict] = Body(default=None)):
                          status="queued", step="Menunggu antrean", error=None, steps_done=[],
                          tried_profiles=[], created=time.time(), started=None, finished=None, screenshot=None,
                          flow_video_ready=False, project_url=None, profile_id=None, profile_name=None,
-                         video_file=None, downloaded_path=None, downloaded_source=None, credits_after=None, demo=False)
+                         video_file=None, downloaded_path=None, downloaded_source=None, credits_after=None, demo=False,
+                         image_tried=[], image_rejects={})
     return {"ok": True}
 
 
@@ -765,7 +766,7 @@ def regenerate_image(jid: str, payload: dict = Body(default={})):
             store.save_meta()
         store.update_job(jid, image_prompt=(prompt.strip() if prompt is not None else job["image_prompt"]),
                          image_status="pending", status="queued", step="Menunggu pembuatan gambar",
-                         error=None, finished=None, image_tried=[], tried_profiles=[], screenshot=None)
+                         error=None, finished=None, image_tried=[], image_rejects={}, tried_profiles=[], screenshot=None)
     store.log("Gambar scene dijadwalkan untuk dibuat ulang.", job_id=jid)
     return {"ok": True}
 
