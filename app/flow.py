@@ -1084,9 +1084,70 @@ class FlowRunner:
                 out.append(t)
         return out
 
+    _RETRY_JS = """({css, needle}) => {
+        const iconSel = 'mat-icon, .material-icons, .material-icons-outlined, .material-symbols-outlined, .material-symbols-rounded, .google-symbols';
+        const norm = s => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+        const icons = ['refresh', 'replay', 'autorenew', 'restart_alt', 'rotate_right', 'sync', 'redo'];
+        const isRetry = b => {
+            const lab = norm([b.getAttribute('aria-label'), b.getAttribute('title'), b.getAttribute('data-tooltip')].join(' '));
+            if (/coba lagi|retry|try again|ulangi|buat ulang|regenerate/.test(lab)) return true;
+            const ic = b.querySelector(iconSel);
+            return icons.includes(norm(ic ? ic.textContent : ''));
+        };
+        const cards = [...document.querySelectorAll(css)].map(t => t.closest('flow-grid-tile-container') || t);
+        for (const c of cards) {
+            if (c.querySelector('img[src], video[src]')) continue;  // kartu yang berhasil
+            if (!norm(c.innerText).includes(needle)) continue;
+            c.dispatchEvent(new MouseEvent('mouseover', {bubbles: true}));
+            const btns = [...c.querySelectorAll('button, [role=button]')];
+            let b = btns.find(isRetry);
+            // Cadangan sesuai tampilan kartu gagal Flow: [↻ coba lagi] [↶ pakai lagi prompt] [🗑 hapus].
+            // Hanya dipakai kalau tombol terakhir memang tombol hapus, supaya tidak salah klik.
+            if (!b && btns.length >= 2) {
+                const last = btns[btns.length - 1];
+                const lab = norm([last.getAttribute('aria-label'), last.getAttribute('title'),
+                                  (last.querySelector(iconSel) || {}).textContent].join(' '));
+                if (/delete|hapus|trash|sampah/.test(lab)) b = btns[0];
+            }
+            if (!b || b.disabled || b.getAttribute('aria-disabled') === 'true') return null;
+            b.scrollIntoView({block: 'center'});
+            b.click();
+            return 'ok';
+        }
+        return null;
+    }"""
+
+    def _click_tile_retry(self, css, text, kind, fail_fn, n, maxn):
+        """Kartu Flow "Gagal" (aktivitas tidak biasa / server sibuk) → klik tombol ↻ (coba lagi) di kartu itu,
+        di project yang sama. Mengembalikan False kalau tombolnya tidak ada (lalu job ditangani seperti biasa)."""
+        needle = re.sub(r"\s+", " ", text).strip().lower()[:40]
+        cur = Counter(fail_fn())[text]
+        try:
+            ok = self.p.evaluate(self._RETRY_JS, {"css": css, "needle": needle})
+        except Exception:
+            ok = None
+        if not ok:
+            return False
+        why = "aktivitas tidak biasa" if kind == "unusual" else "server sibuk"
+        self.log(f"Kartu Flow gagal ({why}) → klik ↻ coba lagi di kartu itu ({n}/{maxn}).", "warn")
+        end = time.time() + 15  # tunggu kartu gagal itu berubah jadi proses lagi
+        while time.time() < end:
+            self.check()
+            if Counter(fail_fn())[text] < cur:
+                break
+            time.sleep(1)
+        return True
+
+    def _retry_limit(self):
+        try:
+            return max(0, int(self.cfg.get("flow_retry_clicks", 3)))
+        except (TypeError, ValueError):
+            return 3
+
     def wait_for_video(self, timeout_sec):
         end = time.time() + timeout_sec
         before = Counter(getattr(self, "fails_before", []))
+        clicks, maxn = 0, self._retry_limit()
         while time.time() < end:
             self.check()
             if self._tile_count() > self.tiles_before:
@@ -1097,6 +1158,10 @@ class FlowRunner:
             if new:
                 text = next(iter(new))
                 kind = classify_fail(text)
+                if kind in ("unusual", "busy") and clicks < maxn and \
+                        self._click_tile_retry(self.ui["tile"], text, kind, self._fail_texts, clicks + 1, maxn):
+                    clicks += 1
+                    continue
                 raise FlowRejected(kind, fail_message(kind, text))
             time.sleep(3)
         raise FlowError(f"Video tidak selesai dalam {timeout_sec} detik.")
@@ -1183,6 +1248,8 @@ class FlowRunner:
             raise ImageLimit("Batas gambar harian akun ini sudah tercapai.")
         self.click_css(self.ui["submit"], timeout=10000, what="tombol 'Mulai pembuatan'")
         end = time.time() + timeout_sec
+        clicks, maxn = 0, self._retry_limit()
+        img_fails = lambda: self._fail_texts_css(self.ui["image_tile"])  # noqa: E731
         time.sleep(2)
         while time.time() < end:
             self.check()
@@ -1192,12 +1259,16 @@ class FlowRunner:
             hit = self._image_limit_hit()
             if hit:
                 raise ImageLimit(f"Flow: batas gambar tercapai ({hit}).")
-            new = Counter(self._fail_texts_css(self.ui["image_tile"])) - fails_before
+            new = Counter(img_fails()) - fails_before
             if new:
                 text = next(iter(new))
                 if any(t.lower() in text.lower() for t in self.ui["image_limit_texts"]):
                     raise ImageLimit(f"Flow: {text}")
                 kind = classify_fail(text)
+                if kind in ("unusual", "busy") and clicks < maxn and \
+                        self._click_tile_retry(self.ui["image_tile"], text, kind, img_fails, clicks + 1, maxn):
+                    clicks += 1
+                    continue
                 raise FlowRejected(kind, fail_message(kind, text))
             time.sleep(2)
         else:
