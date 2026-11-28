@@ -378,6 +378,13 @@ class Worker:
             self.store.update_job(jid, status="opening", step=f"Membuat gambar ({free['name']})")
             return ("image", free["id"], job)
         if not self._pick_image_profile(job, tried) and not self._waiting_for_login(logins, tried):
+            if job.get("image_rejects"):
+                msg = ("Flow menolak pembuatan gambar di semua akun yang dicoba (aktivitas tidak biasa atau server "
+                       "sibuk). Kurangi 'Generate bersamaan' di Pengaturan, tunggu beberapa menit, lalu klik "
+                       "'Buat ulang gambar'.")
+                self.store.update_job(jid, status="failed", step="Gambar ditolak Flow", finished=time.time(), error=msg)
+                self.store.log(msg, "error", jid)
+                return None
             self.store.update_job(jid, status="failed", step="Batas gambar habis", finished=time.time(),
                                   error="Semua akun Flow sudah mencapai batas gambar harian atau belum login. "
                                         "Tunggu reset harian atau tambah akun, lalu klik 'Buat ulang gambar'.")
@@ -464,7 +471,7 @@ class Worker:
                 S.update_job(jid, image_file=name, image_history=history, images=images, storyboard_image=name,
                              image_status="review" if review else "done", status="queued", tried_profiles=[],
                              step="Menunggu persetujuan gambar" if review else "Gambar jadi · menunggu video",
-                             image_tried=[], error=None)
+                             image_tried=[], image_rejects={}, error=None)
             S.log(f"Gambar scene jadi ({prof['name']}).", "success", jid, prof["name"])
         except ImageLimit as e:
             S.update_profile(pid, images_day=self.last_reset_boundary().timestamp(), image_limited=True)
@@ -472,13 +479,14 @@ class Worker:
             self._image_retry(job, master, tried, "Batas gambar akun habis · pindah akun")
         except NotLoggedIn:
             S.update_profile(pid, logged_in=False, last_checked=time.time())
+            S.log(f"Akun '{prof['name']}' belum login → gambar dipindah ke akun lain.", "warn", jid, prof["name"])
             self._image_retry(job, master, tried, "Akun belum login · pindah akun")
         except Cancelled:
             self._reset_master(master)
             self._finish_cancelled(jid)
         except FlowRejected as e:
             if e.kind in ("unusual", "busy"):
-                self._image_retry(job, master, tried - {pid}, "Ditolak Flow · mengulang gambar")
+                self._image_rejected(job, master, tried, prof, e, sess)
             else:
                 self._image_failed(job, master, e.reason)
         except Exception as e:
@@ -508,6 +516,26 @@ class Worker:
         if master is not None and master.get("status") == "running":
             master["status"] = "pending"
             self.store.save_meta()
+
+    def _image_rejected(self, job, master, tried, prof, e, sess=None):
+        """Flow menolak membuat gambar (aktivitas tidak biasa / server sibuk). Dulu job diulang langsung di akun
+        yang sama tanpa batas dan tanpa log, sehingga scene yang sama berputar terus. Sekarang dicatat di log dan
+        langsung pindah ke akun berikutnya; kalau semua akun sudah menolak, scene gagal dengan pesan jelas."""
+        jid, pid, S = job["id"], prof["id"], self.store
+        rejects = dict((S.get_job(jid) or job).get("image_rejects") or {})
+        rejects[pid] = rejects.get(pid, 0) + 1
+        reason = e.reason.split(" Video diulang")[0]  # pesan Flow untuk video → kalimat pertamanya saja
+        S.log(f"Gambar ditolak Flow di '{prof['name']}': {reason} → pindah ke akun berikutnya.", "warn", jid, prof["name"])
+        if sess:
+            try:
+                shot = f"error_{jid}.png"
+                sess.page.screenshot(path=str(S.dir / "screenshots" / shot))
+                S.update_job(jid, screenshot=shot)
+            except Exception:
+                pass
+        self._reset_master(master)
+        self._finish_job(jid, status="queued", step="Ditolak Flow · pindah akun", image_status="pending",
+                         image_tried=list(set(tried) | {pid}), image_rejects=rejects, error=reason)
 
     def _image_retry(self, job, master, tried, step):
         self._reset_master(master)

@@ -266,6 +266,14 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 19. Flow menolak gambar: langsung pindah akun (1.17.4)
+
+- Dulu `FlowRejected` ("unusual"/"busy") di tahap gambar mengantrekan ulang job di akun yang sama **tanpa batas
+  dan tanpa log**, sehingga scene yang sama berputar puluhan menit. Sekarang `Worker._image_rejected()` mencatatnya
+  di log dan **langsung pindah ke akun berikutnya** (permintaan pemilik). Kalau semua akun sudah menolak → gagal
+  "Gambar ditolak Flow" dengan saran mengurangi 'Generate bersamaan'. Hitungan per akun ada di job `image_rejects`
+  (direset saat sukses, Buat ulang gambar, dan Generate ulang). Tahap video tidak diubah (ulang 4x di akun sama).
+
 ## 16. Video tutorial animasi di tab Tutorial (dibuat di 1.17.1, dirapikan di 1.17.2)
 
 - 10 video tanpa suara di `static/tutorial/NN-nama.mp4` (+ sampul `.jpg`), total sekitar 37 MB, ikut di installer. Video 10
