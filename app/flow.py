@@ -574,20 +574,78 @@ class FlowRunner:
             return True  # sudah tidak ada di beranda
         if state != "ok":
             raise FlowError(f"Kartu project Flow tidak bisa dihapus ({state}).")
-        return self._confirm_delete(pid)
+        self._confirm_delete(pid)
+        if self._still_listed([pid]):
+            raise FlowError("Project masih ada setelah beranda dimuat ulang (Flow tidak benar-benar menghapusnya).")
+        return True
+
+    DELETE_RPC = "QI2zvc"  # rpcids batchexecute 'hapus project' di Flow (dilihat langsung Nov 2026)
 
     def _confirm_delete(self, pid):
-        """Tombol 'Hapus project' di kartu sudah diklik: konfirmasi dialognya lalu tunggu kartunya hilang."""
-        end = time.time() + 8
-        while time.time() < end and not self.p.evaluate(self._CONFIRM_JS, ["Hapus project", "Delete project", "Hapus", "Delete"]):
-            time.sleep(0.5)
-        end = time.time() + 15  # tunggu kartunya hilang
+        """Tombol 'Hapus project' di kartu sudah diklik: konfirmasi dialognya, lalu tunggu JAWABAN SERVER Flow.
+        Kartu langsung hilang dari layar sebelum server selesai menghapus, jadi hilangnya kartu saja tidak cukup:
+        kalau Chrome ditutup / kartu berikutnya diklik terlalu cepat, project-nya tidak benar-benar terhapus."""
+        rpc = self.ui.get("delete_rpc") or self.DELETE_RPC
+        seen = []
+
+        def on_resp(r):
+            try:
+                if "batchexecute" in r.url and r.request.method == "POST":
+                    seen.append(r)
+            except Exception:
+                pass
+
+        self.p.on("response", on_resp)
+        try:
+            end = time.time() + 8
+            while not self.p.evaluate(self._CONFIRM_JS, ["Hapus project", "Delete project", "Hapus", "Delete"]):
+                if time.time() > end:
+                    raise FlowError("Dialog konfirmasi hapus project tidak muncul.")
+                self.p.wait_for_timeout(500)
+            end = time.time() + 20  # tunggu jawaban server
+            hit = []
+            while time.time() < end:
+                self.check()
+                hit = [r for r in seen if f"rpcids={rpc}" in r.url]
+                if hit:
+                    break
+                self.p.wait_for_timeout(300)
+            if not hit:
+                if not seen:
+                    raise FlowError("Flow tidak mengirim permintaan hapus ke server.")
+                hit = seen[-1:]  # nama rpc di Flow mungkin berubah: pakai jawaban terakhir
+            r = hit[-1]
+            try:
+                body = r.text()
+            except Exception:
+                body = ""
+            if r.status != 200 or re.search(r'"wrb\.fr","[^"]*",null,null,null,\[\d+', body):
+                code = re.search(r'"wrb\.fr","[^"]*",null,null,null,\[(\d+)', body)
+                raise FlowError(f"Server Flow menolak hapus project (HTTP {r.status}"
+                                f"{', kode ' + code.group(1) if code else ''}).")
+            end = time.time() + 10  # kartunya hilang dari beranda
+            while time.time() < end:
+                if self.p.evaluate(self._DELETE_JS, {"pid": pid, "labels": []}) in ("tidak-ada", "belum-muat"):
+                    return True
+                self.p.wait_for_timeout(500)
+            raise FlowError("Project Flow belum terhapus setelah dikonfirmasi.")
+        finally:
+            self.p.remove_listener("response", on_resp)
+
+    def _still_listed(self, ids, wait=12):
+        """Muat ulang beranda Flow, lalu kembalikan id project yang ternyata MASIH ada (= tidak terhapus di server)."""
+        self.p.goto(self.cfg["flow_url"], wait_until="domcontentloaded")
+        end = time.time() + wait
+        cards = []
         while time.time() < end:
             self.check()
-            if self.p.evaluate(self._DELETE_JS, {"pid": pid, "labels": []}) in ("tidak-ada", "belum-muat"):  # belum-muat = 0 kartu
-                return True
-            time.sleep(1)
-        raise FlowError("Project Flow belum terhapus setelah dikonfirmasi.")
+            cards = self.p.evaluate(self._LIST_JS, ["Hapus project", "Delete project"])
+            if cards:
+                self.p.wait_for_timeout(1500)  # biarkan kartu lain selesai dimuat
+                cards = self.p.evaluate(self._LIST_JS, ["Hapus project", "Delete project"])
+                break
+            self.p.wait_for_timeout(1000)
+        return [i for i in ids if i in set(cards)]
 
     _LIST_JS = """(labels) => [...document.querySelectorAll('flow-project-card')].map(c => {
         const a = c.querySelector('a[href*="/project/"]') || c.closest('a[href*="/project/"]');
@@ -610,6 +668,27 @@ class FlowRunner:
         Mengembalikan (terhapus, gagal)."""
         labels = ["Hapus project", "Delete project"]
         deleted, failed, skip, fails = 0, 0, set(), {}
+        pending, verified = [], [False]
+
+        def verify():
+            """Muat ulang beranda: project yang 'terhapus' tapi masih ada = tidak terhapus di server."""
+            nonlocal deleted, failed
+            if not pending:
+                return
+            still = self._still_listed(pending)
+            if still:
+                deleted -= len(still)
+                failed += len(still)
+                skip.update(still)
+                if progress:
+                    progress(deleted)
+                if not verified[0] and len(still) == len(pending):
+                    raise FlowError("Flow tidak benar-benar menghapus project: setelah beranda dimuat ulang, "
+                                    "project-nya masih ada.")
+                self.log(f"{len(still)} project masih ada setelah dimuat ulang, dilewati.", "warn")
+            verified[0] = True
+            pending.clear()
+
         self.check()
         self.p.goto(self.cfg["flow_url"], wait_until="domcontentloaded")
         end = time.time() + max_secs
@@ -619,6 +698,9 @@ class FlowRunner:
             self.dismiss_popups(rounds=1)
             ids = [i for i in self.p.evaluate(self._LIST_JS, labels) if i not in skip]
             if not ids:
+                if pending:
+                    verify()  # sekalian memuat ulang beranda
+                    continue
                 empty_rounds += 1
                 if empty_rounds > 4:
                     break  # gulir 2x + muat ulang 1x + tunggu: tetap kosong → selesai
@@ -635,6 +717,7 @@ class FlowRunner:
                     raise FlowError("tombol hapus tidak bisa diklik")
                 self._confirm_delete(pid)
                 deleted += 1
+                pending.append(pid)
                 if progress:
                     progress(deleted)
             except Cancelled:
@@ -645,10 +728,13 @@ class FlowRunner:
                     skip.add(pid)
                     failed += 1
                     self.log(f"Project {pid[:8]}… dilewati, tidak bisa dihapus: {e}", "warn")
-                if sum(fails.values()) >= 8 and deleted == 0:
-                    raise FlowError("Project Flow tidak bisa dihapus (gagal berulang kali).")
+                if sum(fails.values()) >= 6 and deleted == 0:
+                    raise FlowError(f"Project Flow tidak bisa dihapus (gagal berulang kali): {e}")
                 self.p.keyboard.press("Escape")
                 time.sleep(1)
+            if pending and (not verified[0] or len(pending) >= 10):
+                verify()  # di luar try: kalau Flow sama sekali tidak menghapus, langsung berhenti dengan pesan jelas
+        verify()
         return deleted, failed
 
     def cleanup_project(self, url=None):

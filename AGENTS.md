@@ -266,6 +266,18 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 26. Hapus project: tunggu jawaban server Flow (1.17.9)
+
+- Masalah di 1.17.8: kartu project langsung hilang dari layar (optimistis), tapi server Flow baru menjawab
+  **1,2–2,8 detik** kemudian (diukur langsung di Flow pemilik). Aplikasi menganggap "kartu hilang = terhapus" lalu
+  lanjut / menutup Chrome, jadi di akun pemilik 37 project "terhapus" ternyata masih ada semua.
+- Sekarang `_confirm_delete` menunggu respons `batchexecute?rpcids=QI2zvc` (`FlowRunner.DELETE_RPC`, bisa diganti
+  lewat `flow_ui.delete_rpc`). Respons `"wrb.fr","…",null,null,null,[kode]` = ditolak → `FlowError` dengan kodenya.
+  Tidak ada permintaan sama sekali → `FlowError`.
+- Lalu dicek ulang dengan muat ulang beranda (`_still_listed`): `delete_project` setiap kali, `delete_all_projects`
+  setelah project pertama dan setiap 10 project. Kalau project pertama masih ada → berhenti dengan pesan jelas.
+- Uji nyata: 5 project di akun pemilik dihapus dengan langkah yang sama, semuanya hilang setelah dimuat ulang (39 → 34).
+
 ## 25. Hapus SEMUA project Flow per akun / semua akun (1.17.8)
 
 - Halaman Akun: tombol **Hapus project Flow** (semua akun aktif yang sudah login) dan ikon folder-× per kartu akun.
