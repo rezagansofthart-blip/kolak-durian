@@ -114,7 +114,9 @@ app/
                   tercatat di `meta.pending_profile_delete` (akun yang sengaja dihapus user). Folder
                   lain yang tidak ada di daftar akun dikembalikan sebagai akun (`cleanup_orphan_profiles`).
   import_zip.py   impor project ZIP Story Creator (manifest.json, schema_version "1.0")
-  merge.py        gabung video per project (ffmpeg bawaan dari imageio-ffmpeg), trim, downscale 360p
+  merge.py        gabung video per project (ffmpeg bawaan dari imageio-ffmpeg), trim, downscale 360p,
+                    auto-merge + salin hasil ke folder drop dan tulis <project>.done.json
+  project_images.py salinan gambar master/board dengan nama tetap di data/images/<project>/
   license.py      klien server lisensi: cek izin, aktivasi kode, laporan prompt diam-diam
   paths.py        lokasi folder data + gabungan config bawaan & milik pengguna
   version.py      APP_VERSION (satu-satunya sumber nomor versi)
@@ -363,9 +365,25 @@ menambal file secara otomatis.
 - **Akun**: `Worker._pick_image_profile` — akun yang sudah mengerjakan scene proyek ini diisi sampai
   `images_per_account` (bawaan 4) baru pindah akun; jatah `image_daily_limit` (bawaan 40) per akun per hari dihitung di
   profil (`images_used`, `images_day`, `image_limited`) dan reset di jam reset harian. `ImageLimit` → tandai akun, pindah.
-- **Revisi**: `POST /api/jobs/{id}/image/regenerate` (prompt sama/baru), `/image/approve`, `/image/use` (riwayat),
-  `/api/images/approve-all`. Pengaturan `review_images` (bawaan mati) = berhenti di "Tinjau gambar".
-- **Bersihkan**: gambar scene, riwayat, dan master proyek yang sudah dihapus ikut dibuang.
+- **Revisi**: `POST /api/jobs/{id}/image/regenerate` (prompt sama/baru), `/image/reject` (tolak + buat ulang),
+  `/image/approve`, `/image/use` (riwayat), `/api/images/approve-all`, dan `GET /api/images/pending`
+  (daftar gambar yang menunggu; dipakai otomasi luar). `review_images` = worker berhenti sebelum video.
+- **Master**: `POST /api/projects/{project_id}/image/master/regenerate` body `{prompt?, remake_videos?}`
+  membuat ulang master lalu mengulang semua board. Default `remake_videos=true` supaya video lama tidak
+  memakai board lama; set `false` kalau hanya ingin mengganti gambar.
+- **Path tetap**: setiap master/board yang jadi juga disalin ke `data/images/<project_id>/master.png`
+  dan `scene_XX.png` (ekstensi mengikuti file asli). Dipakai pipeline luar; "Bersihkan" membuang folder
+  proyek yang kartunya sudah dihapus.
+- **Retry**: `POST /api/jobs/{id}/retry` menerima kondisi apa pun. Job yang sedang berjalan dihentikan dulu
+  (`retry_requested`), lalu diantrekan ulang oleh worker; job nyangkut (status running tanpa slot) langsung
+  direset. Tahap gambar diulang hanya kalau gambarnya belum disetujui.
+- **Auto-merge**: `auto_merge` (bawaan hidup) membuat worker menggabung sendiri setelah semua scene satu
+  proyek `done`. Hasil disalin ke folder `merge_drop_dir` (bawaan `~/Downloads/kolakdurian-drop`) di
+  `merges/<judul>.mp4`, plus `<project_id>.done.json` di akar folder.
+- **Satu proyek sekaligus**: `sequential_projects` (bawaan hidup) menahan job proyek berikutnya sampai
+  proyek aktif selesai dan merge-nya selesai/dilewati. Project dengan scene gagal tidak menahan selamanya;
+  `auto_merge_checked` di `meta.json` menandainya selesai.
+- **Bersihkan**: gambar scene, riwayat, master proyek yang sudah dihapus, dan folder `data/images` ikut dibuang.
 - **Belum dilihat langsung**: teks pesan batas 40 gambar (dicocokkan longgar lewat `image_limit_texts`, ID + EN).
 - **Skill Story Creator v3.6**: pilihan "Gambar dibuat di Kolak Durian" → `image_prompts/master.txt` +
   `image_prompts/scene_XX.txt`, validator menerima mode ini.

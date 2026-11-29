@@ -1,13 +1,17 @@
 """Gabungkan video hasil generate menjadi satu file per project (scene 1..N)."""
+import os
 import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 from uuid import uuid4
 
+from . import safejson
 from .store import MAX_PROJECT_SCENES, safe_name, scene_order, video_dir
+from .version import APP_VERSION
 
 
 class MergeError(ValueError):
@@ -251,16 +255,168 @@ def merge_videos(cfg, data_dir, plan, merge_id=None):
     return {"file": name, "mode": mode, "duration": round(info["duration"], 2), "size": size}
 
 
+AUTO_MERGE_LOCK = threading.Lock()
+TERMINAL_STATUS = {"done", "failed", "cancelled"}
+APP_NAME_FOR_DROP = "Kolak Durian"
+
+
+def drop_root(cfg):
+    """Folder tetap untuk hasil gabungan + penanda selesai."""
+    custom = str((cfg or {}).get("merge_drop_dir") or "").strip()
+    root = Path(custom).expanduser() if custom else Path.home() / "Downloads" / "kolakdurian-drop"
+    if not root.is_absolute():
+        root = Path.home() / root
+    return root
+
+
+def finalize_merge(store, cfg, data_dir, merge_id):
+    """Salin hasil merge ke folder drop dan tulis <project>.done.json.
+
+    Dipanggil untuk merge otomatis maupun manual, supaya folder hasil selalu
+    sama dan pemroses luar tidak perlu membaca jobs.json.
+    """
+    merge = store.get_merge(merge_id)
+    if not merge or merge.get("status") != "done" or not merge.get("file"):
+        return None
+    project_id = merge.get("project_id") or merge.get("title") or "project"
+    source = Path(data_dir) / "videos" / Path(merge["file"]).name
+    if not source.is_file():
+        return None
+    root = drop_root(cfg)
+    merges_dir = root / "merges"
+    merges_dir.mkdir(parents=True, exist_ok=True)
+    title = merge.get("title") or project_id
+    dest = merges_dir / f"{safe_name(title)}.mp4"
+    tmp = dest.with_name(dest.stem + ".tmp" + dest.suffix)
+    shutil.copyfile(source, tmp)
+    os.replace(tmp, dest)
+    done_path = root / f"{safe_name(project_id)}.done.json"
+    done = {
+        "app": APP_NAME_FOR_DROP,
+        "version": APP_VERSION,
+        "project_id": project_id,
+        "title": title,
+        "merge_id": merge_id,
+        "scenes": merge.get("scenes"),
+        "duration": merge.get("duration"),
+        "size": merge.get("size"),
+        "finished": merge.get("finished"),
+        "source": source.name,
+        "video": str(dest),
+    }
+    safejson.write_json(done_path, done)
+    finished = merge.get("finished") or time.time()
+    with store.lock:
+        store.meta.setdefault("auto_merge_done", {})[project_id] = finished
+        store.meta.setdefault("auto_merge_checked", {})[project_id] = finished
+        store.save_meta()
+    store.update_merge(merge_id, drop_file=str(dest), done_file=str(done_path))
+    store.log(f"Hasil gabungan disalin ke {dest}", "success")
+    return dest
+
+
+def _project_jobs(store):
+    groups = {}
+    for job in store.jobs:
+        project_id = job.get("project_id")
+        if project_id:
+            groups.setdefault(project_id, []).append(job)
+    return groups
+
+
+def _project_latest(jobs):
+    return max((j.get("finished") or j.get("created") or 0) for j in jobs)
+
+
+def _mark_checked(store, project_id, latest):
+    with store.lock:
+        store.meta.setdefault("auto_merge_checked", {})[project_id] = latest
+        store.save_meta()
+
+
+def maybe_auto_merge(store, cfg, data_dir):
+    """Gabungkan satu project yang semua scenenya sudah selesai (satu per panggilan).
+
+    Mode `sequential_projects` memakai penanda ini untuk menahan project berikutnya
+    sampai merge project aktif selesai.
+    """
+    if not cfg.get("auto_merge", True):
+        return False
+    if not AUTO_MERGE_LOCK.acquire(blocking=False):
+        return False
+    try:
+        with store.lock:
+            if any(m.get("status") == "running" for m in store.merges):
+                return False
+            groups = _project_jobs(store)
+            merges = [dict(m) for m in store.merges]
+            checked = dict(store.meta.get("auto_merge_checked") or {})
+        ordered = sorted(groups.items(), key=lambda item: (min((j.get("project_seq") or 0) for j in item[1]),
+                                                          min((j.get("created") or 0) for j in item[1])))
+        for project_id, jobs in ordered:
+            latest = _project_latest(jobs)
+            if any(j.get("status") not in TERMINAL_STATUS for j in jobs):
+                continue
+            if any(j.get("status") != "done" for j in jobs):
+                # jangan tahan antrean karena satu scene gagal; project dianggap selesai
+                _mark_checked(store, project_id, latest)
+                continue
+            if checked.get(project_id, 0) >= latest:
+                continue
+            done_merge = next((m for m in merges if m.get("project_id") == project_id
+                               and m.get("status") == "done"
+                               and (m.get("finished") or 0) >= latest), None)
+            if done_merge:
+                if not done_merge.get("done_file"):
+                    try:
+                        finalize_merge(store, cfg, data_dir, done_merge["id"])
+                    except Exception as e:
+                        store.log(f"Penanda hasil gabungan '{project_id}' gagal ditulis: {e}", "warn")
+                _mark_checked(store, project_id, latest)
+                continue
+            try:
+                plan = plan_project(store, cfg, data_dir, project_id)
+            except (MergeError, OSError) as e:
+                _mark_checked(store, project_id, latest)
+                store.log(f"Auto-merge '{project_id}' dilewati: {e}", "warn")
+                continue
+            inputs = [[scene["job_id"], scene["path"].name] for scene in plan["scenes"]]
+            merge = store.add_merge(project_id=project_id, title=plan["title"], scenes=len(plan["scenes"]),
+                                    inputs=inputs, started=time.time(), auto=True)
+            try:
+                threading.Thread(target=run_merge,
+                                 args=(store, cfg, data_dir, merge["id"], plan), daemon=True).start()
+            except RuntimeError as e:
+                store.update_merge(merge["id"], status="failed", finished=time.time(),
+                                   error=f"Penggabungan otomatis tidak dapat dimulai: {e}")
+                _mark_checked(store, project_id, latest)
+                continue
+            store.log(f"Semua scene '{plan['title']}' selesai; menggabungkan otomatis…")
+            return True
+    finally:
+        AUTO_MERGE_LOCK.release()
+    return False
+
+
 def run_merge(store, cfg, data_dir, merge_id, plan):
-    """Worker thread: jalankan merge lalu simpan status ke store."""
+    """Worker thread: jalankan merge, salin ke folder drop, lalu simpan status."""
     title = plan["title"]
     try:
         result = merge_videos(cfg, data_dir, plan, merge_id)
         store.update_merge(merge_id, status="done", finished=time.time(), scenes=len(plan["scenes"]), **result)
         store.log(f"Gabungan '{title}' selesai: {len(plan['scenes'])} scene, {result['duration']}s.", "success")
+        try:
+            finalize_merge(store, cfg, data_dir, merge_id)
+        except Exception as e:
+            store.log(f"Hasil gabungan '{title}' gagal disalin ke folder drop: {e}", "error")
     except Exception as e:
-        store.update_merge(merge_id, status="failed", finished=time.time(), error=str(e))
+        merge = store.update_merge(merge_id, status="failed", finished=time.time(), error=str(e))
         store.log(f"Gagal menggabungkan '{title}': {e}", "error")
+        if merge and merge.get("auto"):
+            jobs = [j for j in store.jobs if j.get("project_id") == plan["project_id"]]
+            _mark_checked(store, plan["project_id"],
+                          _project_latest(jobs) if jobs else time.time())
+
 
 def trim_video(path, seconds, cfg=None):
     """Potong video jadi `seconds` detik pertama (dipakai untuk durasi 1–2 dtk atau durasi model yang lebih panjang)."""

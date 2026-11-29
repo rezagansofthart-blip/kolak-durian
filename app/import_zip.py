@@ -21,6 +21,7 @@ import zipfile
 from pathlib import PurePosixPath
 
 from .store import MAX_PROJECT_SCENES
+from .project_images import stable_image
 
 MAX_ZIP_BYTES = 200 * 1024 * 1024
 MAX_TOTAL_BYTES = 600 * 1024 * 1024
@@ -350,12 +351,16 @@ def save_upload(data_dir, data, suffix, tag):
     return name
 
 
-def queue_project(store, project, data_dir, import_id=None):
+def queue_project(store, project, data_dir, import_id=None, project_seq=None, review_images=False):
     """Antrekan satu job per scene (dan per output). Mengembalikan (import_id, job_ids)."""
     import_id = import_id or uuid.uuid4().hex[:8]
     master_name = None
     if project["master"]:
         master_name = save_upload(data_dir, project["master"]["data"], project["master"]["suffix"], "zipmaster")
+        try:
+            stable_image(store, project["project_id"], "master", data_dir / "uploads" / master_name)
+        except Exception:
+            pass
     # foto wajah dulu, lalu produk (urutan ini dipakai saat melampirkan maks. 3 gambar di Flow)
     photos = sorted(project.get("reference_photos") or [], key=lambda item: item["role"] != "model")
     ref_names = [save_upload(data_dir, item["data"], item["suffix"], "zipref") for item in photos]
@@ -388,6 +393,10 @@ def queue_project(store, project, data_dir, import_id=None):
                            "step": "Menunggu pembuatan gambar"}
         else:
             story_name = save_upload(data_dir, scene["storyboard_data"], scene["storyboard_suffix"], "zipscene")
+            try:
+                stable_image(store, project["project_id"], scene["id"], data_dir / "uploads" / story_name)
+            except Exception:
+                pass
             if project["mode"] == "ingredients":
                 images = [name for name in (master_name, story_name) if name]
                 images = (images + ref_names[:1])[:3]   # + foto wajah model kalau masih muat
@@ -395,6 +404,9 @@ def queue_project(store, project, data_dir, import_id=None):
                 images = [story_name]
             else:
                 images = []
+            if review_images and story_name and project["mode"] in ("frames", "ingredients"):
+                image_stage = {"image_file": story_name, "image_status": "review",
+                               "step": "Menunggu persetujuan gambar"}
         for part in range(project["outputs_per_scene"]):
             job = store.add_job(
                 prompt=scene["prompt"],
@@ -410,6 +422,7 @@ def queue_project(store, project, data_dir, import_id=None):
                 ref_photos=ref_names,
                 project_id=project["project_id"],
                 project_title=project["title"],
+                project_seq=project_seq,
                 import_id=import_id,
                 scene_id=scene["id"],
                 scene_order=scene["order"],

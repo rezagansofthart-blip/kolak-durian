@@ -20,8 +20,9 @@ from fastapi.staticfiles import StaticFiles
 from . import chrome
 from .editor import VideoEditor
 from .import_zip import MAX_PROMPT_BYTES, ZipImportError, parse_zip, queue_project
-from .merge import MergeError, ffmpeg_bin, merge_projects, plan_project, run_merge
-from .store import RUNNING_STATES, Store, scene_order, video_dir
+from .merge import MergeError, ffmpeg_bin, finalize_merge, merge_projects, plan_project, run_merge
+from .project_images import stable_image
+from .store import RUNNING_STATES, Store, safe_name, scene_order, video_dir
 from .uninstall import export_fingerprint, record_export
 from .updater import download_installer, launch_installer, read_update_error
 from .worker import Worker, can_redownload
@@ -130,7 +131,7 @@ ALLOWED_IMG = {".png", ".jpg", ".jpeg", ".webp"}
 SETTINGS_KEYS = [
     "app_name", "chrome_path", "flow_url", "demo_mode", "close_chrome_after", "keep_open_on_error",
     "generation_timeout_sec", "max_parallel", "credit_reset_time", "auto_detect_login", "headless", "video_dir", "default_model", "models", "default_duration_sec", "default_quality", "credit_cost", "default_credit_cost", "send_error_logs",
-    "review_images", "images_per_account",
+    "review_images", "images_per_account", "auto_merge", "sequential_projects", "merge_drop_dir",
 ]
 
 
@@ -424,7 +425,9 @@ async def import_project(file: UploadFile = File(...), dry_run: bool = False, qu
     if preview["videos"] > MAX_IMPORT_JOBS:
         raise HTTPException(400, f"Terlalu banyak video dalam satu ZIP (maks {MAX_IMPORT_JOBS}).")
 
-    import_id, created = queue_project(store, project, DATA)
+    project_seq = store.next_project_seq()
+    import_id, created = queue_project(store, project, DATA, project_seq=project_seq,
+                                       review_images=bool(get_cfg().get("review_images")))
     for jid in created:
         jj = store.get_job(jid)
         if jj:
@@ -458,6 +461,11 @@ def start_merge(payload: dict = Body(default={})):
         for m in sorted(store.merges, key=lambda x: x.get("finished") or 0, reverse=True):
             if (m.get("project_id") == project_id and m.get("status") == "done" and m.get("file")
                     and m.get("inputs") == inputs and (DATA / "videos" / Path(m["file"]).name).is_file()):
+                if not m.get("done_file"):
+                    try:
+                        finalize_merge(store, cfg, DATA, m["id"])
+                    except Exception as e:
+                        store.log(f"Penanda hasil gabungan gagal ditulis: {e}", "warn")
                 return {**m, "reused": True}
         merge = store.add_merge(project_id=project_id, title=plan["title"], scenes=len(plan["scenes"]),
                                 inputs=inputs, started=time.time())
@@ -570,39 +578,59 @@ def cancel_job(jid: str):
     return {"ok": True}
 
 
+def _image_prompt_text(value):
+    if not isinstance(value, str) or not value.strip():
+        raise HTTPException(422, "Prompt gambar tidak boleh kosong.")
+    if len(value) > 20000:
+        raise HTTPException(422, "Prompt gambar terlalu panjang.")
+    return value.strip()
+
+
+def _delete_old_video(jid, name):
+    """Hapus salinan video internal lama kalau tidak dipakai kartu lain."""
+    if not name:
+        return
+    name = Path(name).name
+    if any(o["id"] != jid and o.get("video_file") and Path(o["video_file"]).name == name
+           for o in store.jobs):
+        return
+    try:  # salinan di Downloads tetap aman
+        (DATA / "videos" / name).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 @app.post("/api/jobs/{jid}/retry")
 def retry_job(jid: str, payload: Optional[dict] = Body(default=None)):
+    """Antrekan ulang job dari kondisi apa pun, termasuk yang nyangkut di tengah."""
     _check_generation_access(get_cfg())
     with store.lock:
         j = store.get_job(jid)
         if not j:
             raise HTTPException(404)
-        if j["status"] not in {"done", "failed", "cancelled"} or worker.job_active(jid):
-            raise HTTPException(409, "Tunggu sampai proses video selesai.")
         if store.running_merge_uses(jid) or editor.uses_job(jid):
             raise HTTPException(409, "Video sedang dipakai dalam penggabungan atau Editor Video.")
         if j.get("manual_scene"):
             raise HTTPException(409, "Lepas klip manual dari proyek sebelum generate ulang.")
-        replacement = payload.get("prompt", j.get("prompt_draft")) if payload is not None else j.get("prompt_draft")
-        prompt = scene_prompt_text(replacement) if replacement is not None else j.get("prompt")
-        history = list(j.get("prompt_history") or [])
-        if prompt != j.get("prompt") and j.get("prompt"):
-            history.append(j["prompt"])
+        prompt = None
+        if payload is not None and "prompt" in payload:
+            prompt = scene_prompt_text(payload.get("prompt"))
+        elif j.get("prompt_draft") is not None:
+            prompt = scene_prompt_text(j.get("prompt_draft"))
+        image_prompt = None
+        if payload is not None and "image_prompt" in payload:
+            image_prompt = _image_prompt_text(payload.get("image_prompt"))
+        if worker.job_active(jid) and worker.request_retry(jid, prompt=prompt, image_prompt=image_prompt):
+            store.log("Job sedang berjalan; dihentikan lalu diantrekan ulang.", "warn", jid)
+            return {"ok": True, "queued": True, "cancel_first": True}
         old_video = Path(j["video_file"]).name if j.get("video_file") else None
-        if old_video and not any(o["id"] != jid and o.get("video_file") and Path(o["video_file"]).name == old_video
-                                 for o in store.jobs):
-            try:  # video lama diganti hasil baru; salinan di Downloads tetap aman
-                (DATA / "videos" / old_video).unlink(missing_ok=True)
-            except OSError:
-                pass
-        store.update_job(jid, prompt=prompt, prompt_draft=None, prompt_history=history[-10:],
+        _delete_old_video(jid, old_video)
+        store.reset_for_retry(jid, prompt=prompt, image_prompt=image_prompt)
+        store.update_job(jid, prompt_draft=None,
                          original_prompt=j.get("original_prompt") or j.get("prompt"),
-                         status="queued", step="Menunggu antrean", error=None, steps_done=[],
-                         tried_profiles=[], created=time.time(), started=None, finished=None, screenshot=None,
-                         flow_video_ready=False, project_url=None, profile_id=None, profile_name=None,
-                         video_file=None, downloaded_path=None, downloaded_source=None, credits_after=None, demo=False,
-                         image_tried=[], image_rejects={})
-    return {"ok": True}
+                         profile_id=None, profile_name=None)
+        store.log("Job diantrekan ulang.", "warn", jid)
+    return {"ok": True, "queued": True}
 
 
 def scene_prompt_text(value):
@@ -729,7 +757,8 @@ async def save_scene_images(jid: str, order: str = Form(...), files: List[Upload
             scene_img = names[-1] if job.get("mode") == "ingredients" else names[0]
             history = [h for h in [job.get("image_file"), *(job.get("image_history") or [])] if h and h != scene_img][:5]
             updates.update(image_file=scene_img, image_history=history, image_status="review" if reviewing else "done")
-        store.update_job(jid, **updates)
+        updated = store.update_job(jid, **updates)
+        _publish_job_image(updated)
         _drop_unused_uploads((set(current) | {story}) - set(names))
     return {"ok": True, "images": names}
 
@@ -746,17 +775,35 @@ def _image_job(jid):
     return job
 
 
-@app.post("/api/jobs/{jid}/image/regenerate")
-def regenerate_image(jid: str, payload: dict = Body(default={})):
-    """Buat ulang gambar (prompt sama atau prompt baru). Kalau video sudah jadi, video ikut dibuat ulang."""
-    prompt = payload.get("image_prompt")
+def _job_review_image(job):
+    """Gambar yang ditampilkan/diperiksa untuk satu kartu scene."""
+    if not job:
+        return None
+    return (job.get("image_file") or job.get("storyboard_image")
+            or next((n for n in reversed(job.get("images") or []) if n), None))
+
+
+def _publish_job_image(job, name=None):
+    """Salin gambar scene ke path tetap; kegagalan salin tidak menggagalkan aksi."""
+    if not job:
+        return
+    name = name or _job_review_image(job)
+    project_id = job.get("project_id")
+    scene = job.get("scene_id")
+    if not (name and project_id and scene):
+        return
+    try:
+        stable_image(store, project_id, scene, DATA / "uploads" / Path(name).name)
+    except Exception as e:
+        store.log(f"Gagal menyalin gambar tetap {scene}: {e}", "warn", job.get("id"))
+
+
+def _requeue_image(jid, payload, step):
+    prompt = payload.get("image_prompt") if isinstance(payload, dict) else None
     with store.lock:
         job = _image_job(jid)
         if prompt is not None:
-            if not isinstance(prompt, str) or not prompt.strip():
-                raise HTTPException(422, "Prompt gambar tidak boleh kosong.")
-            if len(prompt) > 20000:
-                raise HTTPException(422, "Prompt gambar terlalu panjang.")
+            prompt = _image_prompt_text(prompt)
         if store.running_merge_uses(jid) or editor.uses_job(jid):
             raise HTTPException(409, "Scene sedang dipakai proses gabung/editor.")
         masters = store.meta.get("image_masters") or {}
@@ -764,14 +811,55 @@ def regenerate_image(jid: str, payload: dict = Body(default={})):
         if master and master.get("status") == "failed":
             master.update(status="pending", error=None)
             store.save_meta()
-        store.update_job(jid, image_prompt=(prompt.strip() if prompt is not None else job["image_prompt"]),
-                         image_status="pending", status="queued", step="Menunggu pembuatan gambar",
-                         error=None, finished=None, image_tried=[], image_rejects={}, tried_profiles=[], screenshot=None)
-    store.log("Gambar scene dijadwalkan untuk dibuat ulang.", job_id=jid)
+        store.update_job(jid, image_prompt=(prompt if prompt is not None else job["image_prompt"]),
+                         image_status="pending", status="queued", step=step,
+                         error=None, started=None, finished=None, image_tried=[], image_rejects={},
+                         tried_profiles=[], screenshot=None, video_file=None, downloaded_path=None,
+                         downloaded_source=None, flow_video_ready=False, project_url=None)
+    store.log(f"{step} (gambar gratis, video memakai kredit).", job_id=jid)
     return {"ok": True}
 
 
+@app.post("/api/jobs/{jid}/image/regenerate")
+def regenerate_image(jid: str, payload: dict = Body(default={})):
+    """Buat ulang gambar (prompt sama atau prompt baru). Kalau video sudah jadi, video ikut dibuat ulang."""
+    return _requeue_image(jid, payload, "Menunggu pembuatan gambar")
+
+
+@app.post("/api/jobs/{jid}/image/reject")
+def reject_image(jid: str, payload: dict = Body(default={})):
+    """Tolak gambar yang menunggu, lalu buat ulang board scene ini."""
+    return _requeue_image(jid, payload, "Gambar ditolak · membuat ulang")
+
+
+@app.get("/api/images/pending")
+def pending_images(project_id: str = ""):
+    """Gambar yang menunggu persetujuan (untuk API/otomasi di luar dashboard)."""
+    with store.lock:
+        jobs = [j for j in store.jobs if j.get("image_status") == "review"]
+    if project_id:
+        jobs = [j for j in jobs if j.get("project_id") == project_id]
+    jobs.sort(key=lambda j: (j.get("project_id") or "", scene_order(j) or 0, j.get("created") or 0))
+    out = []
+    for job in jobs:
+        name = _job_review_image(job)
+        out.append({
+            "id": job["id"],
+            "project_id": job.get("project_id"),
+            "project_title": job.get("project_title"),
+            "scene_id": job.get("scene_id"),
+            "scene_order": scene_order(job),
+            "image_file": name,
+            "image_url": f"/uploads/{Path(name).name}" if name else None,
+            "image_prompt": job.get("image_prompt"),
+            "status": job.get("status"),
+            "step": job.get("step"),
+        })
+    return {"count": len(out), "jobs": out}
+
+
 def _approve(job):
+    _publish_job_image(job)
     store.update_job(job["id"], image_status="done", step="Gambar disetujui · menunggu video")
 
 
@@ -796,6 +884,59 @@ def approve_all_images():
     return {"ok": True, "approved": len(jobs)}
 
 
+@app.post("/api/projects/{project_id}/image/master/regenerate")
+def regenerate_master(project_id: str, payload: dict = Body(default={})):
+    """Buat ulang master satu proyek, lalu ulangi semua gambar board dengan master baru."""
+    with store.lock:
+        jobs = [j for j in store.jobs if j.get("project_id") == project_id and not j.get("manual_scene")]
+        if not jobs:
+            raise HTTPException(404, "Proyek tidak ditemukan.")
+        masters = store.meta.get("image_masters") or {}
+        master = masters.get(project_id)
+        if not master:
+            raise HTTPException(404, "Proyek ini tidak memakai gambar master.")
+        if any(worker.job_active(j["id"]) for j in jobs):
+            raise HTTPException(409, "Tunggu semua scene proyek ini selesai diproses.")
+        if any(store.running_merge_uses(j["id"]) or editor.uses_job(j["id"]) for j in jobs):
+            raise HTTPException(409, "Proyek sedang dipakai proses gabung/editor.")
+        image_jobs = [j for j in jobs if j.get("image_prompt")]
+        if not image_jobs:
+            raise HTTPException(400, "Proyek ini tidak punya scene bergambar untuk dibuat ulang.")
+        prompt = payload.get("prompt")
+        if prompt is not None:
+            prompt = _image_prompt_text(prompt)
+        prompt = prompt or master.get("prompt")
+        if not prompt:
+            raise HTTPException(400, "Proyek ini tidak punya prompt master. Isi prompt baru.")
+        remake_videos = bool(payload.get("remake_videos", True))
+        old_file = master.get("file")
+        history = [h for h in [old_file, *(master.get("history") or [])] if h]
+        master.update(prompt=prompt, status="pending", error=None, file=None, history=history[:5],
+                      updated=time.time())
+        reset = 0
+        videos = 0
+        for job in image_jobs:
+            fields = {"image_status": "pending", "status": "queued", "step": "Menunggu gambar master",
+                      "error": None, "finished": None, "started": None, "screenshot": None,
+                      "image_tried": [], "image_rejects": {}, "tried_profiles": []}
+            if remake_videos:
+                fields.update(video_file=None, downloaded_path=None, downloaded_source=None,
+                              flow_video_ready=False, project_url=None)
+                if job.get("video_file"):
+                    videos += 1
+            store.update_job(job["id"], **fields)
+            reset += 1
+        if not reset:
+            raise HTTPException(400, "Proyek ini tidak punya scene bergambar untuk dibuat ulang.")
+        store.meta.setdefault("auto_merge_done", {}).pop(project_id, None)
+        store.meta.setdefault("auto_merge_checked", {}).pop(project_id, None)
+        store.save_meta()
+    store.log(f"Master proyek '{project_id}' dibuat ulang; {reset} board diantrekan"
+              + (f", {videos} video ikut dibuat ulang." if videos else "."), "warn")
+    return {"ok": True, "project_id": project_id, "scenes": reset, "videos_requeued": videos,
+            "remake_videos": remake_videos}
+
+
 @app.post("/api/jobs/{jid}/image/use")
 def use_image_from_history(jid: str, payload: dict = Body(...)):
     """Kembalikan gambar lama dari riwayat. Video dibuat ulang memakai gambar itu."""
@@ -810,10 +951,13 @@ def use_image_from_history(jid: str, payload: dict = Body(...)):
         images = [n for n in (job.get("images") or []) if n != current]
         images = [*images, name] if job.get("mode") == "ingredients" else [name] if job.get("mode") == "frames" else []
         review = bool(get_cfg().get("review_images"))
-        store.update_job(jid, image_file=name, image_history=new_history, images=images, storyboard_image=name,
-                         image_status="review" if review else "done", status="queued", error=None, finished=None,
-                         step="Menunggu persetujuan gambar" if review else "Gambar dipilih · menunggu video",
-                         tried_profiles=[])
+        updated = store.update_job(jid, image_file=name, image_history=new_history, images=images,
+                                   storyboard_image=name,
+                                   image_status="review" if review else "done", status="queued",
+                                   error=None, finished=None,
+                                   step="Menunggu persetujuan gambar" if review else "Gambar dipilih · menunggu video",
+                                   tried_profiles=[])
+        _publish_job_image(updated)
     return {"ok": True}
 
 
@@ -925,6 +1069,13 @@ def clean_storage():
             for f in folder.iterdir():
                 if f.is_file() and f.name not in keep:
                     stats["freed"] += _remove(f)
+    # salinan gambar nama tetap untuk proyek yang kartunya sudah dihapus
+    live_image_projects = {safe_name(j.get("project_id")) for j in store.jobs if j.get("project_id")}
+    img_root = DATA / "images"
+    if img_root.is_dir():
+        for folder in img_root.iterdir():
+            if folder.is_dir() and folder.name not in live_image_projects:
+                stats["freed"] += _remove(folder)
     # video internal yang tidak dipakai kartu/gabungan mana pun (mis. video lama sebelum "Ulangi")
     vdir = DATA / "videos"
     if vdir.is_dir() and not editor.busy() and not any(m.get("status") == "running" for m in store.merges):
