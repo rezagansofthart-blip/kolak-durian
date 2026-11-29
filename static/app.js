@@ -977,8 +977,36 @@ function ago(t) {
   if (s < 86400) return `${Math.floor(s / 3600)} jam lalu`;
   return `${Math.floor(s / 86400)} hari lalu`;
 }
+function whenLabel(t) {
+  if (!t) return "—";
+  const d = new Date(t * 1000), now = new Date();
+  const hm = d.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === now.toDateString() ? `hari ini ${hm}` : `${d.toLocaleDateString("id-ID", { day: "numeric", month: "short" })} ${hm}`;
+}
+function renderRejects(st) {
+  const box = $("#accRejects");
+  if (!box) return;
+  const order = new Map(st.profiles.map((p, i) => [p.id, i + 1]));
+  const rows = st.profiles.filter((p) => (p.flow_rejects || 0) > 0)
+    .sort((a, b) => (b.flow_rejects - a.flow_rejects) || ((a.flow_ok || 0) - (b.flow_ok || 0)));
+  box.classList.toggle("hidden", rows.length === 0);
+  const markup = rows.map((p) => `
+    <div class="rej-row">
+      <span class="rej-no">#${order.get(p.id)}</span>
+      <span class="rej-name"><b>${esc(p.name)}</b><small>${esc(p.email || "email belum terbaca")}</small></span>
+      <span class="rej-count"><b>${p.flow_rejects}x</b> ditolak</span>
+      <span class="rej-ok">${p.flow_ok || 0} berhasil</span>
+      <span class="rej-last">terakhir ${whenLabel(p.flow_reject_last)}</span>
+      <span class="rej-act">${p.login_open
+        ? `<button class="btn btn-primary" data-acc="login-done" data-id="${p.id}">${ICONS.check}Selesai login</button>`
+        : `<button class="btn btn-ghost" data-acc="login" data-id="${p.id}" ${p.in_use ? "disabled" : ""}>${ICONS.login}Login ulang</button>`}
+        <button class="icon-btn" title="Nolkan hitungan akun ini" data-acc="reset-rejects" data-id="${p.id}">${ICONS.refresh}</button></span>
+    </div>`).join("");
+  if (ui.rejectsMarkup !== markup) { $("#accRejList").innerHTML = markup; ui.rejectsMarkup = markup; }
+}
 function renderAccounts(st) {
   const cost = st.totals.cost;
+  renderRejects(st);
   const list = $("#accList");
   if (document.activeElement && document.activeElement.closest("#accList input")) return; // jangan ganggu saat mengetik
   $("#accEmpty").classList.toggle("hidden", st.profiles.length > 0);
@@ -989,7 +1017,7 @@ function renderAccounts(st) {
         ? `<div class="acc-email" title="${esc(p.google_name ? `${p.google_name} · ${p.email}` : p.email)}">${ICONS.mail}<span>${esc(p.email)}</span></div>`
         : `<div class="acc-email muted">${ICONS.mail}<span>Email terbaca setelah cek kredit</span></div>`}<div class="acc-status">${accStatus(p, cost)}</div></div>
       <div class="acc-credit"><b>${p.credits ?? "—"}</b><small>kredit · ≈ ${p.credits != null ? Math.floor(p.credits / cost) : "?"} video</small></div>
-      <div class="acc-meta"><b>${p.videos_made || 0} video</b><small>dicek ${ago(p.last_checked)}</small>${p.reset_daily || p.reset_at ? `<span class="acc-reset">${ICONS.clock}${p.reset_daily ? `Kredit diperbarui setiap hari pukul ${esc(p.reset_daily)}` : `Kredit direset ${resetLabel(p.reset_at)}`}</span>` : ""}</div>
+      <div class="acc-meta"><b>${p.videos_made || 0} video</b><small>dicek ${ago(p.last_checked)}</small>${p.flow_rejects ? `<span class="pill p-bad" title="Ditolak Flow (aktivitas tidak biasa/server sibuk) sejak login terakhir. Login ulang akun ini untuk memulihkan.">Ditolak Flow ${p.flow_rejects}x</span>` : ""}${p.reset_daily || p.reset_at ? `<span class="acc-reset">${ICONS.clock}${p.reset_daily ? `Kredit diperbarui setiap hari pukul ${esc(p.reset_daily)}` : `Kredit direset ${resetLabel(p.reset_at)}`}</span>` : ""}</div>
       <div class="acc-actions">
         ${p.login_open
           ? `<button class="btn btn-primary" data-acc="login-done" data-id="${p.id}">${ICONS.check}Selesai login</button>`
@@ -1008,7 +1036,7 @@ function renderAccounts(st) {
     if (action?.acc) $$("[data-acc]", list).find((button) => button.dataset.acc === action.acc && button.dataset.id === action.id)?.focus();
   }
 }
-$("#accList").addEventListener("click", async (e) => {
+async function accClick(e) {
   const b = e.target.closest("[data-acc]");
   if (!b) return;
   const id = b.dataset.id, act = b.dataset.acc;
@@ -1017,6 +1045,7 @@ $("#accList").addEventListener("click", async (e) => {
     if (act === "login") { await post(`/api/profiles/${id}/login`); toast("Chrome dibuka. Setelah login, klik 'Selesai login'.", "ok"); }
     if (act === "login-done") { await post(`/api/profiles/${id}/login-done`); toast(`Menutup Chrome & mengecek ${p.name}…`, "ok"); }
     if (act === "check") { await post(`/api/profiles/${id}/check`); toast(`Mengecek kredit ${p.name}…`); }
+    if (act === "reset-rejects") { await post(`/api/profiles/${id}/reset-rejects`); toast(`Hitungan ditolak ${p.name} dinolkan.`, "ok"); }
     if (act === "toggle") { await api(`/api/profiles/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: !p.enabled }) }); }
     if (act === "up" || act === "down") { await post(`/api/profiles/${id}/move/${act}`); }
     if (act === "delete") {
@@ -1029,7 +1058,9 @@ $("#accList").addEventListener("click", async (e) => {
     }
     refresh();
   } catch (err) { toast(err.message, "err"); }
-});
+}
+$("#accList").addEventListener("click", accClick);
+$("#accRejects")?.addEventListener("click", accClick);
 $("#accList").addEventListener("change", async (e) => {
   const inp = e.target.closest("[data-rename]");
   if (!inp) return;
@@ -1111,6 +1142,7 @@ document.addEventListener("click", async (e) => {
       return;
     }
     if (a === "reset-depleted") { await post("/api/profiles/reset-depleted"); toast("Status 'habis' direset.", "ok"); }
+    if (a === "reset-rejects-all") { await post("/api/profiles/reset-rejects-all"); toast("Semua hitungan ditolak dinolkan.", "ok"); ui.rejectsMarkup = null; }
     if (a === "open-folder") await post("/api/open-videos-folder");
     if (a === "fullscreen") toggleFullscreen();
     if (a === "zip-clear") {

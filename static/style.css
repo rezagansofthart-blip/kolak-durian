@@ -324,6 +324,21 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .acc-reset { flex-basis: 100%; }
 .acc-actions { grid-area: act; display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
 .acc-actions .btn { min-height: 34px; }
+/* rangkuman akun yang ditolak Flow (halaman Akun) */
+.rej-card { margin-bottom: 12px; padding: 12px; border: 1px solid #e7c9c1; border-radius: 12px; background: #fdf7f5; }
+.rej-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px 16px; flex-wrap: wrap; margin-bottom: 8px; }
+.rej-head > div > b { color: var(--ink); font-size: 13.5px; }
+.rej-head p { max-width: 80ch; margin: 3px 0 0; font-size: 12px; }
+.rej-list { display: grid; gap: 5px; }
+.rej-row { display: grid; grid-template-columns: 34px minmax(0, 1.4fr) 90px 80px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; background: var(--paper); border: 1px solid var(--line); font-size: 12px; }
+.rej-no { color: var(--forest); font: 700 12px var(--mono); }
+.rej-name { display: grid; min-width: 0; } .rej-name b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rej-name small { overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.rej-count b { color: var(--red); font-size: 15px; }
+.rej-ok, .rej-last { color: var(--muted); }
+.rej-act { display: flex; gap: 4px; }
+.rej-act .btn { min-height: 30px; }
+@media (max-width: 860px) { .rej-row { grid-template-columns: 30px minmax(0, 1fr) auto; } .rej-ok, .rej-last { display: none; } }
 .log { overflow: hidden; }
 .log-row { display: grid; grid-template-columns: 78px 65px minmax(50px, 120px) minmax(0, 1fr); gap: 7px; padding: 8px; border-bottom: 1px solid var(--line); font-size: 12px; overflow-wrap: anywhere; }
 .log-row:last-child { border-bottom: 0; }
