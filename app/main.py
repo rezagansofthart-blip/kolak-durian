@@ -130,7 +130,7 @@ ALLOWED_IMG = {".png", ".jpg", ".jpeg", ".webp"}
 SETTINGS_KEYS = [
     "app_name", "chrome_path", "flow_url", "demo_mode", "close_chrome_after", "keep_open_on_error",
     "generation_timeout_sec", "max_parallel", "credit_reset_time", "auto_detect_login", "headless", "video_dir", "default_model", "models", "default_duration_sec", "default_quality", "credit_cost", "default_credit_cost", "send_error_logs",
-    "review_images", "images_per_account",
+    "review_images", "images_per_account", "delete_flow_project",
 ]
 
 
@@ -194,7 +194,8 @@ def state(view: str = ""):
         running = set(worker.running_jobs())
         running_profiles = {j.get("profile_id") for j in jobs if j["id"] in running}
         profiles = [dict(p, login_open=chrome.login_running(p["id"]), watching=p["id"] in worker.watch_logins,
-                         in_use=p["id"] in worker.busy_profiles and p["id"] in running_profiles)
+                         in_use=p["id"] in worker.busy_profiles and p["id"] in running_profiles,
+                         cleaning=worker.cleaning.get(p["id"]))
                     for p in store.profiles]
         logs = store.logs[-200:]
     known = [p["credits"] for p in profiles if p["enabled"] and p["credits"] is not None]
@@ -1291,6 +1292,34 @@ def reset_rejects_all():
             if p.get("flow_rejects") or p.get("flow_ok"):
                 store.update_profile(p["id"], flow_rejects=0, flow_ok=0, flow_reject_last=None)
     return {"ok": True}
+
+
+@app.post("/api/profiles/{pid}/delete-projects")
+def delete_projects(pid: str):
+    """Hapus SEMUA project di Flow akun ini (permanen, termasuk project yang dibuat di luar Kolak Durian)."""
+    prof = store.get_profile(pid)
+    if not prof:
+        raise HTTPException(404)
+    if prof.get("logged_in") is False:
+        raise HTTPException(400, f"Akun '{prof['name']}' belum login.")
+    if pid in worker.login_profiles():
+        raise HTTPException(400, f"Tutup dulu jendela login '{prof['name']}'.")
+    queued = worker.queue_delete_projects(pid)
+    return {"ok": True, "queued": queued}
+
+
+@app.post("/api/profiles/delete-projects-all")
+def delete_projects_all():
+    logins = worker.login_profiles()
+    n = sum(1 for p in store.profiles
+            if p["enabled"] and p.get("logged_in") is not False and p["id"] not in logins
+            and worker.queue_delete_projects(p["id"]))
+    return {"ok": True, "queued": n}
+
+
+@app.post("/api/profiles/delete-projects-stop")
+def delete_projects_stop(payload: dict = Body(default={})):
+    return {"ok": True, "stopped": worker.stop_delete_projects((payload or {}).get("id"))}
 
 
 @app.post("/api/profiles/{pid}/check")

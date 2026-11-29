@@ -574,16 +574,82 @@ class FlowRunner:
             return True  # sudah tidak ada di beranda
         if state != "ok":
             raise FlowError(f"Kartu project Flow tidak bisa dihapus ({state}).")
+        return self._confirm_delete(pid)
+
+    def _confirm_delete(self, pid):
+        """Tombol 'Hapus project' di kartu sudah diklik: konfirmasi dialognya lalu tunggu kartunya hilang."""
         end = time.time() + 8
         while time.time() < end and not self.p.evaluate(self._CONFIRM_JS, ["Hapus project", "Delete project", "Hapus", "Delete"]):
             time.sleep(0.5)
         end = time.time() + 15  # tunggu kartunya hilang
         while time.time() < end:
             self.check()
-            if self.p.evaluate(self._DELETE_JS, {"pid": pid, "labels": []}) == "tidak-ada":
+            if self.p.evaluate(self._DELETE_JS, {"pid": pid, "labels": []}) in ("tidak-ada", "belum-muat"):  # belum-muat = 0 kartu
                 return True
             time.sleep(1)
         raise FlowError("Project Flow belum terhapus setelah dikonfirmasi.")
+
+    _LIST_JS = """(labels) => [...document.querySelectorAll('flow-project-card')].map(c => {
+        const a = c.querySelector('a[href*="/project/"]') || c.closest('a[href*="/project/"]');
+        const m = a && a.getAttribute('href').match(/\\/project\\/([0-9a-zA-Z-]+)/);
+        const ok = [...c.querySelectorAll('button')].some(x => labels.includes((x.getAttribute('aria-label') || '').trim()));
+        return m && ok ? m[1] : null;
+    }).filter(Boolean)"""
+    _SCROLL_JS = """() => {
+        const els = [document.scrollingElement || document.documentElement,
+                     ...[...document.querySelectorAll('*')].filter(e => e.scrollHeight > e.clientHeight + 20
+                         && /(auto|scroll)/.test(getComputedStyle(e).overflowY))];
+        els.forEach(e => { e.scrollTop = e.scrollHeight; });
+        window.scrollTo(0, document.body.scrollHeight);
+        return document.querySelectorAll('flow-project-card').length;
+    }"""
+
+    def delete_all_projects(self, progress=None, max_count=1000, max_secs=3600):
+        """Hapus SEMUA project di beranda Flow akun ini, satu per satu. Beranda memuat kartu bertahap saat
+        digulir, jadi kalau kartu habis: gulir ke bawah → tunggu → muat ulang beranda, baru dianggap selesai.
+        Mengembalikan (terhapus, gagal)."""
+        labels = ["Hapus project", "Delete project"]
+        deleted, failed, skip, fails = 0, 0, set(), {}
+        self.check()
+        self.p.goto(self.cfg["flow_url"], wait_until="domcontentloaded")
+        end = time.time() + max_secs
+        empty_rounds = 0
+        while time.time() < end and deleted < max_count:
+            self.check()
+            self.dismiss_popups(rounds=1)
+            ids = [i for i in self.p.evaluate(self._LIST_JS, labels) if i not in skip]
+            if not ids:
+                empty_rounds += 1
+                if empty_rounds > 4:
+                    break  # gulir 2x + muat ulang 1x + tunggu: tetap kosong → selesai
+                if empty_rounds == 3:
+                    self.p.goto(self.cfg["flow_url"], wait_until="domcontentloaded")
+                else:
+                    self.p.evaluate(self._SCROLL_JS)
+                time.sleep(3)
+                continue
+            empty_rounds = 0
+            pid = ids[0]
+            try:
+                if self.p.evaluate(self._DELETE_JS, {"pid": pid, "labels": labels}) != "ok":
+                    raise FlowError("tombol hapus tidak bisa diklik")
+                self._confirm_delete(pid)
+                deleted += 1
+                if progress:
+                    progress(deleted)
+            except Cancelled:
+                raise
+            except Exception as e:
+                fails[pid] = fails.get(pid, 0) + 1
+                if fails[pid] >= 2:
+                    skip.add(pid)
+                    failed += 1
+                    self.log(f"Project {pid[:8]}… dilewati, tidak bisa dihapus: {e}", "warn")
+                if sum(fails.values()) >= 8 and deleted == 0:
+                    raise FlowError("Project Flow tidak bisa dihapus (gagal berulang kali).")
+                self.p.keyboard.press("Escape")
+                time.sleep(1)
+        return deleted, failed
 
     def cleanup_project(self, url=None):
         """Hapus project Flow yang baru dipakai (kalau diaktifkan, bawaan aktif). Tidak pernah menggagalkan job."""

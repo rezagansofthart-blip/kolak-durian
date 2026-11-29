@@ -266,6 +266,20 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 25. Hapus SEMUA project Flow per akun / semua akun (1.17.8)
+
+- Halaman Akun: tombol **Hapus project Flow** (semua akun aktif yang sudah login) dan ikon folder-× per kartu akun.
+  Konfirmasi wajib centang "Saya paham…" (permanen, termasuk project di luar Kolak Durian).
+- `worker.queue_delete_projects(pid)` → tugas `("delete_projects", pid)` lewat antrean `tasks` (sama seperti cek
+  kredit: menunggu akunnya bebas, akun terkunci selama proses). `worker.cleaning[pid]` = jumlah terhapus (-1 antre),
+  dikirim ke UI sebagai `profile.cleaning`. Hentikan: `POST /api/profiles/delete-projects-stop` (`{id}` opsional) →
+  `cleaning_stop` → `Cancelled` di runner.
+- `FlowRunner.delete_all_projects()`: ambil daftar kartu (`_LIST_JS`), hapus satu per satu (`_DELETE_JS` +
+  `_confirm_delete`). Beranda Flow memuat kartu **bertahap saat digulir** (21 → 39 di akun pemilik), jadi saat kartu
+  habis: gulir 2x (`_SCROLL_JS`, window + kontainer scroll) → muat ulang beranda → baru dianggap selesai. Kartu yang
+  gagal 2x dilewati. 0 kartu tersisa (`belum-muat`) juga dihitung terhapus.
+- Setelah selesai, job akun itu `project_url=None, flow_video_ready=False` (Unduh ulang dari Flow tidak mungkin lagi).
+
 ## 24. Project Flow otomatis dihapus (1.17.8)
 
 - `FlowRunner.new_project()` mencatat `project_url`; `cleanup_project()` → `delete_project()`: buka beranda Flow
@@ -275,7 +289,8 @@ menambal file secara otomatis.
 - Dipanggil: gambar selesai diunduh / ditolak (di `generate_image`), video selesai diunduh (worker, lalu job
   `project_url=None`), video ditolak sebelum siap (`flow_video_ready` false). Project yang videonya sudah jadi tapi
   gagal diunduh **tidak** dihapus (dipakai "Unduh ulang"). Gagal hapus hanya dicatat warn, tidak menggagalkan job.
-  Bisa dimatikan: config `delete_flow_project: false`.
+  Bisa dimatikan: sakelar **Pengaturan → Hapus project Flow setelah selesai** (`delete_flow_project`, bawaan true).
+  Uji nyata di Flow pemilik (Nov 2026): project uji dibuat lalu terhapus dengan JS yang sama, project lama utuh.
 
 ## 23. Maks. 2 percobaan per akun (1.17.8)
 
