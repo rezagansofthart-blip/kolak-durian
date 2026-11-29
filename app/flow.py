@@ -37,8 +37,8 @@ class FlowRejected(FlowError):
     kind: 'unusual' (aktivitas tidak biasa), 'busy' (server Flow penuh, kredit dikembalikan),
     'policy' (prompt melanggar kebijakan), 'other'."""
 
-    def __init__(self, kind, reason):
-        self.kind, self.reason = kind, reason
+    def __init__(self, kind, reason, text=""):
+        self.kind, self.reason, self.text = kind, reason, (text or "").strip()
         super().__init__(reason)
 
 
@@ -300,6 +300,7 @@ class FlowRunner:
         self.log = log
         self.is_cancelled = is_cancelled
         self.project_url = None
+        self.last_shot = None  # screenshot (PNG) saat Flow menolak, diambil SEBELUM project dihapus
         self.cost = None
         self.tiles_before = 0
         self.model_used = None
@@ -764,7 +765,10 @@ class FlowRunner:
         end = time.time() + 30
         while "/project/" not in self.p.url and time.time() < end:
             self.check()
-            time.sleep(0.25)
+            # BUKAN time.sleep: Flow membuka project tanpa memuat ulang halaman (pushState), dan page.url di
+            # Playwright (sync) baru diperbarui saat ada panggilan ke browser. Dengan time.sleep alamatnya tidak
+            # pernah berubah, jadi dulu langkah ini selalu menunggu sampai batas 30 dtk.
+            self.p.wait_for_timeout(200)
         self.project_url = self.p.url if "/project/" in self.p.url else None
         self.dismiss_popups()
         if not self.visible(self.ui["prompt"], timeout=30000):
@@ -1417,6 +1421,14 @@ class FlowRunner:
         except (TypeError, ValueError):
             return 1
 
+    def snap(self):
+        """Simpan screenshot halaman sekarang di memori (dipakai worker saat Flow menolak)."""
+        try:
+            self.last_shot = self.p.screenshot()
+        except Exception:
+            self.last_shot = None
+        return self.last_shot
+
     def wait_for_video(self, timeout_sec):
         end = time.time() + timeout_sec
         before = Counter(getattr(self, "fails_before", []))
@@ -1435,7 +1447,8 @@ class FlowRunner:
                         self._click_tile_retry(self.ui["tile"], text, kind, self._fail_texts, clicks + 1, maxn):
                     clicks += 1
                     continue
-                raise FlowRejected(kind, fail_message(kind, text))
+                self.snap()
+                raise FlowRejected(kind, fail_message(kind, text), text)
             time.sleep(3)
         raise FlowError(f"Video tidak selesai dalam {timeout_sec} detik.")
 
@@ -1446,6 +1459,32 @@ class FlowRunner:
             " return i && i.src && !t.querySelector('flow-pending-tile'); }).length",
             self.ui["image_tile"],
         )
+
+    _IMG_SRCS_JS = """(css) => [...document.querySelectorAll(css)].map(t => {
+        const i = t.querySelector('img'); return i ? (i.currentSrc || i.src || '') : ''; })"""
+
+    def _image_srcs(self):
+        try:
+            return [x for x in self.p.evaluate(self._IMG_SRCS_JS, self.ui["image_tile"]) if x]
+        except Exception:
+            return []
+
+    def _new_image_tile(self, old_srcs):
+        """Kartu gambar HASIL generate: gambarnya belum ada sebelum generate. Gambar referensi yang diunggah dan
+        kartu gagal (setelah ↻) juga ada di project, jadi 'kartu pertama' bisa salah."""
+        conts = self.p.locator(self.ui["tile_container"]).filter(has=self.p.locator(self.ui["image_tile"]))
+        try:
+            srcs = self.p.evaluate(
+                """({cont, tile}) => [...document.querySelectorAll(cont)].filter(c => c.querySelector(tile)).map(c => {
+                    const i = c.querySelector(tile + ' img'); return i ? (i.currentSrc || i.src || '') : ''; })""",
+                {"cont": self.ui["tile_container"], "tile": self.ui["image_tile"]})
+            idx = next((i for i, x in enumerate(srcs) if x and x not in old_srcs), None)
+            if idx is not None and idx < conts.count():
+                return conts.nth(idx)
+        except Exception:
+            pass
+        done = conts.filter(has=self.p.locator(f"{self.ui['image_tile']} img[src]"))
+        return done.first if done.count() else conts.first
 
     def _image_limit_hit(self):
         text = self.body_text().lower()
@@ -1519,6 +1558,7 @@ class FlowRunner:
         if self._image_limit_hit():
             raise ImageLimit("Batas gambar harian akun ini sudah tercapai.")
         self.pause_before_generate()
+        old_srcs = set(self._image_srcs())
         before = self._image_tiles_done()
         fails_before = Counter(self._fail_texts_css(self.ui["image_tile"]))
         if self._image_limit_hit():
@@ -1546,12 +1586,13 @@ class FlowRunner:
                         self._click_tile_retry(self.ui["image_tile"], text, kind, img_fails, clicks + 1, maxn):
                     clicks += 1
                     continue
+                self.snap()  # sebelum project dihapus, supaya screenshot menampilkan kartu yang ditolak
                 self.cleanup_project()  # project gagal tidak berguna → hapus supaya tidak menumpuk
-                raise FlowRejected(kind, fail_message(kind, text))
+                raise FlowRejected(kind, fail_message(kind, text), text)
             time.sleep(2)
         else:
             raise FlowError(f"Gambar tidak selesai dalam {timeout_sec} detik.")
-        tile = self.p.locator(self.ui["tile_container"]).filter(has=self.p.locator(self.ui["image_tile"])).first
+        tile = self._new_image_tile(old_srcs)
         for attempt in range(3):
             self.check()
             try:
@@ -1689,7 +1730,11 @@ class FlowRunner:
         if str(quality).lower() == "360p":
             # video 360p: Flow hanya menyediakan unduhan 360p (+ peningkatan resolusi), 720p tidak ada
             order = [k for k in order if k != "download_720"]
-        tile = self.p.locator(self.ui["tile_container"]).filter(has=self.p.locator(self.ui["tile"])).first
+        # Kartu video yang SUDAH JADI (punya gambar/video). Dulu diambil kartu video pertama, padahal setelah ↻
+        # (coba lagi) kartu pertama bisa kartu gagal tanpa menu Download → timeout 20 dtk.
+        tiles = self.p.locator(self.ui["tile_container"]).filter(has=self.p.locator(self.ui["tile"]))
+        done = tiles.filter(has=self.p.locator(f"{self.ui['tile']} img[src], {self.ui['tile']} video[src]"))
+        tile = done.first if done.count() else tiles.first
         last_err = None
         for key in order:
             try:
