@@ -37,8 +37,8 @@ class FlowRejected(FlowError):
     kind: 'unusual' (aktivitas tidak biasa), 'busy' (server Flow penuh, kredit dikembalikan),
     'policy' (prompt melanggar kebijakan), 'other'."""
 
-    def __init__(self, kind, reason):
-        self.kind, self.reason = kind, reason
+    def __init__(self, kind, reason, text=""):
+        self.kind, self.reason, self.text = kind, reason, (text or "").strip()
         super().__init__(reason)
 
 
@@ -300,6 +300,7 @@ class FlowRunner:
         self.log = log
         self.is_cancelled = is_cancelled
         self.project_url = None
+        self.last_shot = None  # screenshot (PNG) saat Flow menolak, diambil SEBELUM project dihapus
         self.cost = None
         self.tiles_before = 0
         self.model_used = None
@@ -1417,6 +1418,14 @@ class FlowRunner:
         except (TypeError, ValueError):
             return 1
 
+    def snap(self):
+        """Simpan screenshot halaman sekarang di memori (dipakai worker saat Flow menolak)."""
+        try:
+            self.last_shot = self.p.screenshot()
+        except Exception:
+            self.last_shot = None
+        return self.last_shot
+
     def wait_for_video(self, timeout_sec):
         end = time.time() + timeout_sec
         before = Counter(getattr(self, "fails_before", []))
@@ -1435,7 +1444,8 @@ class FlowRunner:
                         self._click_tile_retry(self.ui["tile"], text, kind, self._fail_texts, clicks + 1, maxn):
                     clicks += 1
                     continue
-                raise FlowRejected(kind, fail_message(kind, text))
+                self.snap()
+                raise FlowRejected(kind, fail_message(kind, text), text)
             time.sleep(3)
         raise FlowError(f"Video tidak selesai dalam {timeout_sec} detik.")
 
@@ -1546,8 +1556,9 @@ class FlowRunner:
                         self._click_tile_retry(self.ui["image_tile"], text, kind, img_fails, clicks + 1, maxn):
                     clicks += 1
                     continue
+                self.snap()  # sebelum project dihapus, supaya screenshot menampilkan kartu yang ditolak
                 self.cleanup_project()  # project gagal tidak berguna → hapus supaya tidak menumpuk
-                raise FlowRejected(kind, fail_message(kind, text))
+                raise FlowRejected(kind, fail_message(kind, text), text)
             time.sleep(2)
         else:
             raise FlowError(f"Gambar tidak selesai dalam {timeout_sec} detik.")

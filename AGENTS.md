@@ -266,6 +266,15 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 30. Screenshot penolakan cocok dengan pesannya + teks asli Flow di log (1.17.12)
+
+- Bug: penolakan video (`FlowRejected`, terutama 'policy') tidak mengambil screenshot dan project langsung dihapus,
+  jadi kartu job menampilkan screenshot LAMA dari kegagalan lain (contoh nyata: pesan "melanggar kebijakan" dari Akun 8,
+  screenshot "aktivitas tidak biasa" + "kredit habis" dari tahap gambar di Akun 2).
+- `FlowRunner.snap()` menyimpan PNG di `last_shot` tepat sebelum `FlowRejected` (video & gambar, sebelum
+  `cleanup_project`). `worker._save_shot(jid, runner, sess)` selalu menimpa `error_<jid>.png`.
+- `FlowRejected.text` = teks kartu asli dari Flow; `worker._log_flow_text` mencatatnya ("Pesan asli dari Flow: …").
+
 ## 29. Unggah gambar lebih cepat + tidak salah pilih gambar lama (1.17.11)
 
 - Diukur di Flow asli (Chrome pemilik, Nov 2026): kolom prompt project baru siap ±0,8 dtk; pemilih aset muncul ±0,3 dtk
