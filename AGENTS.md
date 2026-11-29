@@ -266,6 +266,17 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 29. Unggah gambar lebih cepat + tidak salah pilih gambar lama (1.17.11)
+
+- Diukur di Flow asli (Chrome pemilik, Nov 2026): kolom prompt project baru siap ±0,8 dtk; pemilih aset muncul ±0,3 dtk
+  setelah tombol bahan; unggahan diproses Flow **±10 dtk** (spinner), aset baru otomatis `button.asset-item.asset-item-active`,
+  pemilih **tidak menutup sendiri** (tetap perlu klik "Tambahkan ke perintah").
+- `_upload_via_picker`: cek status tiap 0,4 dtk (dulu 1,5 dtk + jeda tetap); `click_text(timeout=0)` = cek sekali.
+- Bug lama: gambar pertama di pemilih langsung diklik (±1,5 dtk) walau unggahan belum selesai → pada unggahan ke-2/3 di
+  project yang sama bisa terlampir **aset lama**. Sekarang src gambar sebelum unggah disimpan (`_PICKER_IMGS_JS`) dan hanya
+  aset baru yang dipilih; cadangan "gambar pertama setelah 6 dtk" hanya kalau daftar sebelumnya kosong.
+- `new_project`: jeda tetap 1,5 → 0,5 dtk.
+
 ## 28. Jeda setelah unggah & sebelum generate (1.17.10)
 
 - Permintaan pemilik: jeda 10 dtk setelah unggah gambar selesai (sebelum isi prompt) dan 5 dtk sebelum klik generate.
