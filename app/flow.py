@@ -343,7 +343,7 @@ class FlowRunner:
         rx = re.compile("|".join(re.escape(t) for t in texts), re.I)
         root = scope or self.p
         end = time.time() + timeout / 1000
-        while time.time() < end:
+        while True:  # minimal sekali dicek (timeout=0 = cek sekali tanpa menunggu)
             self.check()
             for role in roles:
                 loc = root.get_by_role(role).filter(has_text=rx)
@@ -355,8 +355,9 @@ class FlowRunner:
                             return True
                     except Exception:
                         pass
+            if time.time() >= end:
+                return False
             time.sleep(0.3)
-        return False
 
     def toggle(self, label):
         """Klik toggle di panel setelan berdasarkan teks label (Indonesia/Inggris).
@@ -763,14 +764,14 @@ class FlowRunner:
         end = time.time() + 30
         while "/project/" not in self.p.url and time.time() < end:
             self.check()
-            time.sleep(0.5)
+            time.sleep(0.25)
         self.project_url = self.p.url if "/project/" in self.p.url else None
         self.dismiss_popups()
         if not self.visible(self.ui["prompt"], timeout=30000):
             self.dismiss_popups()
             if not self.visible(self.ui["prompt"], timeout=10000):
                 raise FlowError("Halaman project tidak terbuka (kolom prompt tidak muncul)." + self._blocker_note())
-        time.sleep(1.5)
+        time.sleep(0.5)  # di Flow asli kolom prompt siap ±1 dtk setelah klik 'Project baru'
         self.dismiss_popups()
 
     def _panel_open(self):
@@ -1121,7 +1122,7 @@ class FlowRunner:
                 if el.is_visible():
                     el.click()
                     self.log("Dialog 'Hak untuk menggunakan gambar ini' disetujui (Saya setuju).")
-                    time.sleep(1)
+                    time.sleep(0.5)
                     return True
             except Exception:
                 pass
@@ -1143,22 +1144,38 @@ class FlowRunner:
                 pass
         return None
 
+    _PICKER_IMGS_JS = """() => { const p = [...document.querySelectorAll('.cdk-overlay-pane')].pop();
+        return p ? [...p.querySelectorAll('img')].map(i => i.currentSrc || i.src || '') : []; }"""
+
+    def _picker_open(self):
+        op = self.p.get_by_role("button").filter(has_text=re.compile("Upload media", re.I))
+        try:
+            return op.count() > 0 and op.first.is_visible()
+        except Exception:
+            return False
+
     def _upload_via_picker(self, path):
+        """Unggah 1 gambar lewat jendela pemilih aset Flow. Dipercepat (1.17.11): status unggahan diperiksa
+        setiap ±0,4 dtk, bukan 1,5 dtk + jeda tetap; jeda 'setelah unggah' (Pengaturan) tetap menjadi pengaman."""
         end = time.time() + 25
         btn = None
         while time.time() < end and btn is None:
             self.accept_upload_consent()
             btn = self._picker_upload_button()
             if btn is None:
-                time.sleep(0.5)
+                time.sleep(0.25)
         if btn is None:
             raise FlowError("Tombol 'Upload media' di jendela pemilih aset tidak ditemukan.")
+        try:
+            old_imgs = set(self.p.evaluate(self._PICKER_IMGS_JS))
+        except Exception:
+            old_imgs = set()
         chosen = False
         for attempt in range(2):
             try:
                 with self.p.expect_file_chooser(timeout=15000) as fc:
                     btn.click()
-                    time.sleep(0.8)
+                    time.sleep(0.3)
                     self.accept_upload_consent()  # kalau dialog muncul sebelum jendela pilih file
                 fc.value.set_files(str(path))
                 chosen = True
@@ -1170,49 +1187,54 @@ class FlowRunner:
                 raise FlowError(f"Gagal membuka jendela upload: {str(e).splitlines()[0]}")
         if not chosen:
             raise FlowError("Gagal memilih file untuk diunggah.")
-        # tunggu upload selesai: pemilih aset tertutup sendiri, atau pilih aset terbaru
-        end = time.time() + 60
+        # tunggu upload selesai: pemilih aset tertutup sendiri, atau pilih aset yang BARU diunggah
+        t0 = time.time()
+        end = t0 + 60
         selected = False
         while time.time() < end:
             self.check()
-            time.sleep(1.5)
+            time.sleep(0.4)
             if self.accept_upload_consent():
                 continue
-            if self.click_text(["Pangkas dan simpan", "Crop and save"], roles=("button",), timeout=500):
-                time.sleep(1.5)
+            if self.click_text(["Pangkas dan simpan", "Crop and save"], roles=("button",), timeout=0):
+                time.sleep(0.8)
                 continue
-            open_picker = self.p.get_by_role("button").filter(has_text=re.compile("Upload media", re.I))
-            if open_picker.count() == 0 or not open_picker.first.is_visible():
-                time.sleep(1)
+            if not self._picker_open():
+                time.sleep(0.3)
                 return
-            # Pilih aset yang baru diunggah, lalu konfirmasi bila picker tidak menutup sendiri.
-            pane = self.p.locator(".cdk-overlay-pane").last
-            imgs = pane.locator("img")
-            if imgs.count() and not selected:
-                try:
-                    imgs.first.click()
-                    time.sleep(0.8)
-                    selected = True
-                except Exception:
-                    pass
             if not selected:
-                continue
+                # Pilih aset BARU (gambar yang belum ada sebelum unggah). Di Flow asli unggahan butuh ±10 dtk dan
+                # pemilih tidak menutup sendiri; aset lama di daftar tidak boleh terpilih. Hanya kalau sebelumnya
+                # daftar kosong dan src tidak bisa dibedakan, setelah 6 dtk pilih gambar pertama.
+                pane = self.p.locator(".cdk-overlay-pane").last
+                imgs = pane.locator("img")
+                try:
+                    srcs = self.p.evaluate(self._PICKER_IMGS_JS)
+                except Exception:
+                    srcs = []
+                idx = next((i for i, src in enumerate(srcs) if src and src not in old_imgs), None)
+                if idx is None and srcs and not old_imgs and time.time() - t0 > 6:
+                    idx = 0
+                if idx is not None and imgs.count() > idx:
+                    try:
+                        imgs.nth(idx).click()
+                        time.sleep(0.4)
+                        selected = True
+                    except Exception:
+                        pass
+                if not selected:
+                    continue
             confirm = self._picker_confirm()
             if confirm is not None:
                 try:
                     confirm.click()
                 except Exception:
                     pass
-                time.sleep(1.5)
-                # tunggu picker tertutup (maks 8 detik)
-                for _ in range(16):
-                    op = self.p.get_by_role("button").filter(has_text=re.compile("Upload media", re.I))
-                    if op.count() == 0 or not op.first.is_visible():
+                for _ in range(32):  # tunggu picker tertutup (maks 8 detik)
+                    if not self._picker_open():
                         return
-                    time.sleep(0.5)
+                    time.sleep(0.25)
                 return
-            if selected:
-                time.sleep(1)
         raise FlowError("Upload gambar tidak selesai dalam 60 detik.")
 
     def _pause(self, key, default, why):
