@@ -9,7 +9,7 @@ from urllib.parse import urlparse
 from datetime import datetime, timedelta
 
 from . import chrome
-from .merge import TERMINAL_STATUS, downscale_video, maybe_auto_merge, trim_video
+from .merge import current_project, downscale_video, maybe_auto_merge, trim_video
 from .project_images import stable_image
 from .store import RUNNING_STATES, safe_name
 from . import license as lic
@@ -273,32 +273,8 @@ class Worker:
             self.store.log(f"Reset kredit: {', '.join(changed)} aktif lagi.", "success")
 
     def _current_project(self):
-        """Project tertua yang masih harus diselesaikan (mode satu proyek sekaligus).
-
-        Project dianggap selesai setelah semua job terminal DAN merge selesai
-        (atau merge dilewati/gagal). Satu scene gagal tidak menahan antrean.
-        """
-        cfg = self.get_cfg()
-        if not cfg.get("sequential_projects", True):
-            return None
-        with self.store.lock:
-            groups = {}
-            for job in self.store.jobs:
-                project_id = job.get("project_id")
-                if project_id:
-                    groups.setdefault(project_id, []).append(job)
-            done = dict(self.store.meta.get("auto_merge_done") or {})
-            checked = dict(self.store.meta.get("auto_merge_checked") or {})
-        open_projects = []
-        for project_id, jobs in groups.items():
-            latest = max((j.get("finished") or j.get("created") or 0) for j in jobs)
-            seq = min((j.get("project_seq") or 0) for j in jobs)
-            created = min((j.get("created") or 0) for j in jobs)
-            if any(j.get("status") not in TERMINAL_STATUS for j in jobs):
-                open_projects.append((seq, created, project_id))
-            elif cfg.get("auto_merge", True) and done.get(project_id, 0) < latest and checked.get(project_id, 0) < latest:
-                open_projects.append((seq, created, project_id))
-        return min(open_projects)[2] if open_projects else None
+        """Project yang sedang dikerjakan (lihat merge.current_project)."""
+        return current_project(self.store, self.get_cfg())
 
     def _claim(self, slot):
         """Ambil 1 tugas/job + kunci akunnya secara atomik supaya 2 slot tidak memakai akun yang sama."""

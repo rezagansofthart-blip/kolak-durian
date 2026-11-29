@@ -328,6 +328,26 @@ def _project_latest(jobs):
     return max((j.get("finished") or j.get("created") or 0) for j in jobs)
 
 
+def current_project(store, cfg):
+    """Project tertua yang belum selesai; None kalau mode paralel atau semua selesai."""
+    if not cfg.get("sequential_projects", True):
+        return None
+    with store.lock:
+        groups = _project_jobs(store)
+        done = dict(store.meta.get("auto_merge_done") or {})
+        checked = dict(store.meta.get("auto_merge_checked") or {})
+    open_projects = []
+    for project_id, jobs in groups.items():
+        latest = _project_latest(jobs)
+        seq = min((j.get("project_seq") or 0) for j in jobs)
+        created = min((j.get("created") or 0) for j in jobs)
+        if any(j.get("status") not in TERMINAL_STATUS for j in jobs):
+            open_projects.append((seq, created, project_id))
+        elif cfg.get("auto_merge", True) and done.get(project_id, 0) < latest and checked.get(project_id, 0) < latest:
+            open_projects.append((seq, created, project_id))
+    return min(open_projects)[2] if open_projects else None
+
+
 def _mark_checked(store, project_id, latest):
     with store.lock:
         store.meta.setdefault("auto_merge_checked", {})[project_id] = latest
@@ -351,8 +371,12 @@ def maybe_auto_merge(store, cfg, data_dir):
             groups = _project_jobs(store)
             merges = [dict(m) for m in store.merges]
             checked = dict(store.meta.get("auto_merge_checked") or {})
-        ordered = sorted(groups.items(), key=lambda item: (min((j.get("project_seq") or 0) for j in item[1]),
-                                                          min((j.get("created") or 0) for j in item[1])))
+        if cfg.get("sequential_projects", True):
+            active = current_project(store, cfg)
+            ordered = [(active, groups[active])] if active in groups else []
+        else:
+            ordered = sorted(groups.items(), key=lambda item: (min((j.get("project_seq") or 0) for j in item[1]),
+                                                              min((j.get("created") or 0) for j in item[1])))
         for project_id, jobs in ordered:
             latest = _project_latest(jobs)
             if any(j.get("status") not in TERMINAL_STATUS for j in jobs):
