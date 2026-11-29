@@ -266,6 +266,17 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 24. Project Flow otomatis dihapus (1.17.8)
+
+- `FlowRunner.new_project()` mencatat `project_url`; `cleanup_project()` → `delete_project()`: buka beranda Flow
+  (`flow_url`), cari `flow-project-card` yang punya link `/project/<id>`, klik `button[aria-label="Hapus project"]`
+  (EN: "Delete project"), lalu di `flow-confirmation-dialog` ("Yakin ingin menghapus project ini?…") klik tombol
+  "Hapus project". Struktur ini dicek langsung di Flow asli (Nov 2026) tanpa menghapus apa pun.
+- Dipanggil: gambar selesai diunduh / ditolak (di `generate_image`), video selesai diunduh (worker, lalu job
+  `project_url=None`), video ditolak sebelum siap (`flow_video_ready` false). Project yang videonya sudah jadi tapi
+  gagal diunduh **tidak** dihapus (dipakai "Unduh ulang"). Gagal hapus hanya dicatat warn, tidak menggagalkan job.
+  Bisa dimatikan: config `delete_flow_project: false`.
+
 ## 23. Maks. 2 percobaan per akun (1.17.8)
 
 - Permintaan pemilik: setiap akun dicoba **maks. 2x** lalu lanjut ke akun berikutnya. Percobaan 1 = generate,

@@ -850,6 +850,7 @@ class Worker:
         published = False
         before = None
         keep_open = False
+        r = None
         try:
             S.mark_step(jid, "open", f"Membuka Chrome ({prof['name']})", "opening")
             S.log(f"Membuka Chrome profil '{prof['name']}'", job_id=jid, profile=prof["name"])
@@ -927,6 +928,8 @@ class Worker:
             if pf.get("credits") is not None:
                 pf["depleted"] = pf["credits"] < self.min_cost()
             S.update_profile(prof["id"], **pf)
+            if r.cleanup_project():  # video sudah di PC → project Flow dihapus supaya akun tidak penuh
+                S.update_job(jid, project_url=None)
             published = self._finish_job(jid, status="done", step="Selesai", video_file=output.name, finished=time.time(),
                                          credits_after=pf.get("credits"), resolution_got=got, cost=real_cost,
                                          steps_done=[*job["steps_done"], "done"])
@@ -948,6 +951,12 @@ class Worker:
             S.log(f"Akun '{prof['name']}' belum login → dilewati.", "warn", jid, prof["name"])
             return "switch"
         except FlowRejected as e:
+            if r is not None and not (S.get_job(jid) or {}).get("flow_video_ready"):
+                try:  # project yang ditolak tidak berisi video → hapus supaya tidak menumpuk
+                    if r.cleanup_project():
+                        S.update_job(jid, project_url=None)
+                except Cancelled:
+                    pass
             if e.kind in ("unusual", "busy"):
                 # bukan salah prompt: dicoba ulang otomatis di akun ini; kalau sudah MAX_REJECTS kali, pindah akun
                 S.update_job(jid, error=e.reason)

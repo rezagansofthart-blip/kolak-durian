@@ -299,6 +299,7 @@ class FlowRunner:
         self.ui = {**DEFAULT_UI, **(cfg.get("flow_ui") or {})}
         self.log = log
         self.is_cancelled = is_cancelled
+        self.project_url = None
         self.cost = None
         self.tiles_before = 0
         self.model_used = None
@@ -531,6 +532,77 @@ class FlowRunner:
                 pass
 
     # ------------------------------------------------------------ project & setelan
+    _DELETE_JS = """({pid, labels}) => {
+        const cards = [...document.querySelectorAll('flow-project-card')];
+        const card = cards.find(c => [...c.querySelectorAll('a[href]')].some(a => a.getAttribute('href').includes('/project/' + pid))
+                                     || (c.closest('a[href]') && c.closest('a[href]').getAttribute('href').includes('/project/' + pid)));
+        if (!card) return cards.length ? 'tidak-ada' : 'belum-muat';
+        const b = [...card.querySelectorAll('button')].find(x => labels.includes((x.getAttribute('aria-label') || '').trim()));
+        if (!b) return 'tanpa-tombol';
+        b.click();
+        return 'ok';
+    }"""
+    _CONFIRM_JS = """(labels) => {
+        const dlg = [...document.querySelectorAll('flow-confirmation-dialog, mat-dialog-container, [role=dialog]')]
+            .find(d => /menghapus project|delete (this )?project/i.test(d.innerText || ''));
+        if (!dlg) return false;
+        const b = [...dlg.querySelectorAll('button')].find(x => labels.includes((x.innerText || '').trim()));
+        if (!b) return false;
+        b.click();
+        return true;
+    }"""
+
+    def delete_project(self, url):
+        """Hapus project Flow (beranda → kartu project → 'Hapus project' → konfirmasi 'Hapus project'), supaya
+        project di akun tidak menumpuk. True kalau terhapus / sudah tidak ada."""
+        m = re.search(r"/project/([0-9a-zA-Z-]+)", url or "")
+        if not m:
+            return False
+        pid = m.group(1)
+        self.check()
+        self.p.goto(self.cfg["flow_url"], wait_until="domcontentloaded")
+        end = time.time() + 25
+        state = None
+        while time.time() < end:
+            self.check()
+            self.dismiss_popups(rounds=1)
+            state = self.p.evaluate(self._DELETE_JS, {"pid": pid, "labels": ["Hapus project", "Delete project"]})
+            if state in ("ok", "tidak-ada", "tanpa-tombol"):
+                break
+            time.sleep(1)
+        if state == "tidak-ada":
+            return True  # sudah tidak ada di beranda
+        if state != "ok":
+            raise FlowError(f"Kartu project Flow tidak bisa dihapus ({state}).")
+        end = time.time() + 8
+        while time.time() < end and not self.p.evaluate(self._CONFIRM_JS, ["Hapus project", "Delete project", "Hapus", "Delete"]):
+            time.sleep(0.5)
+        end = time.time() + 15  # tunggu kartunya hilang
+        while time.time() < end:
+            self.check()
+            if self.p.evaluate(self._DELETE_JS, {"pid": pid, "labels": []}) == "tidak-ada":
+                return True
+            time.sleep(1)
+        raise FlowError("Project Flow belum terhapus setelah dikonfirmasi.")
+
+    def cleanup_project(self, url=None):
+        """Hapus project Flow yang baru dipakai (kalau diaktifkan, bawaan aktif). Tidak pernah menggagalkan job."""
+        url = url or self.project_url
+        if not url or not self.cfg.get("delete_flow_project", True):
+            return False
+        try:
+            ok = self.delete_project(url)
+        except Cancelled:
+            raise
+        except Exception as e:
+            self.log(f"Project Flow tidak bisa dihapus: {e}", "warn")
+            return False
+        if ok:
+            self.log("Project Flow dihapus supaya project di akun tidak menumpuk.")
+            if url == self.project_url:
+                self.project_url = None
+        return ok
+
     def new_project(self):
         self._close_account_panel() if self.p.locator(self.ui["account_panel"]).count() else None
         if not self.click_css(self.ui["new_project"], timeout=15000):
@@ -540,6 +612,7 @@ class FlowRunner:
         while "/project/" not in self.p.url and time.time() < end:
             self.check()
             time.sleep(0.5)
+        self.project_url = self.p.url if "/project/" in self.p.url else None
         self.dismiss_popups()
         if not self.visible(self.ui["prompt"], timeout=30000):
             self.dismiss_popups()
@@ -1269,6 +1342,7 @@ class FlowRunner:
                         self._click_tile_retry(self.ui["image_tile"], text, kind, img_fails, clicks + 1, maxn):
                     clicks += 1
                     continue
+                self.cleanup_project()  # project gagal tidak berguna → hapus supaya tidak menumpuk
                 raise FlowRejected(kind, fail_message(kind, text))
             time.sleep(2)
         else:
@@ -1287,6 +1361,7 @@ class FlowRunner:
                     raise FlowError("Menu Download gambar tidak ditemukan.")
                 time.sleep(0.6)
                 self._save_download("image_download", dest, 90)
+                self.cleanup_project()  # gambar sudah tersimpan di PC → project Flow-nya dihapus
                 return
             except (Cancelled, ImageLimit):
                 raise
