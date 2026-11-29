@@ -76,6 +76,28 @@ def clear_profile_cache(profile_dir):
     return freed
 
 
+# Supaya ringan di PC/laptop: tanpa suara, video di halaman tidak diputar otomatis (banner & pratinjau Flow),
+# dan fitur Chrome yang tidak dipakai (terjemahan, Cast, update komponen) dimatikan.
+LIGHT_ARGS = [
+    "--mute-audio",
+    "--autoplay-policy=user-gesture-required",
+    "--disable-features=Translate,MediaRouter,OptimizationHints",
+    "--disable-component-update",
+]
+OFFSCREEN_POS = -32000
+OFFSCREEN_SIZE = (1280, 900)
+
+
+def _no_focus_kw():
+    """Windows: buka jendela tanpa merebut fokus dari aplikasi yang sedang dipakai pengguna."""
+    if not sys.platform.startswith("win"):
+        return {}
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 4  # SW_SHOWNOACTIVATE
+    return {"startupinfo": si}
+
+
 def _base_args(profile_dir):
     return [
         f"--user-data-dir={profile_dir}",
@@ -340,13 +362,26 @@ class ChromeSession:
         chrome = find_chrome(cfg)
         port = int(port or cfg.get("cdp_port", 9333))
         Path(profile_dir).mkdir(parents=True, exist_ok=True)
-        self.headless = bool(cfg.get("headless", True))
-        args = [chrome, *_base_args(profile_dir), f"--remote-debugging-port={port}"]
+        hidden = bool(cfg.get("headless", True))
+        # "Chrome tersembunyi" punya 2 cara: jendela Chrome BIASA di luar layar (bawaan, hide_window=true) atau
+        # headless. Jendela biasa = browser normal apa adanya; headless bisa dinyalakan lagi untuk dibandingkan.
+        self.offscreen = hidden and bool(cfg.get("hide_window", True))
+        self.headless = hidden and not self.offscreen
+        base = _base_args(profile_dir)
+        if self.offscreen:
+            base = [a for a in base if a != "--start-maximized"]
+        args = [chrome, *base, f"--remote-debugging-port={port}", *LIGHT_ARGS]
         if self.headless:
             # Chrome tersembunyi: tidak ada jendela yang muncul di layar
-            args += ["--headless=new", "--window-size=1600,1000", "--hide-scrollbars", "--mute-audio"]
+            args += ["--headless=new", "--window-size=1600,1000", "--hide-scrollbars"]
+        elif self.offscreen:
+            args += [f"--window-position={OFFSCREEN_POS},{OFFSCREEN_POS}", f"--window-size={OFFSCREEN_SIZE[0]},{OFFSCREEN_SIZE[1]}",
+                     # jendela di luar layar dianggap "tertutup" oleh Chrome → tanpa ini halaman diperlambat/dihentikan
+                     "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
+                     "--disable-background-timer-throttling"]
         args.append("about:blank")
-        self.proc = subprocess.Popen(args)
+        self._popen_kw = _no_focus_kw() if self.offscreen else {}
+        self.proc = subprocess.Popen(args, **self._popen_kw)
         self.pw = sync_playwright().start()
         self.browser = None
         last_err = None
@@ -360,7 +395,7 @@ class ChromeSession:
                 log("Chrome akun ini masih tertinggal dari sesi sebelumnya → ditutup, lalu dibuka ulang.", "warn")
                 kill_profile_chromes(profile_dir)
                 time.sleep(1)
-                self.proc = subprocess.Popen(args)
+                self.proc = subprocess.Popen(args, **self._popen_kw)
                 continue
             try:
                 self.browser = self.pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}", slow_mo=cfg.get("slow_mo_ms", 0))
@@ -389,10 +424,24 @@ class ChromeSession:
                 ctx.on("page", self._apply_ua)
             except Exception as e:
                 log(f"Gagal mengatur user-agent headless: {e}", "warn")
+        if self.offscreen:
+            self._move_offscreen()
+        else:
+            try:
+                self.page.bring_to_front()
+            except Exception:
+                pass
+
+    def _move_offscreen(self):
+        """Pastikan jendela berada di luar layar (Chrome kadang menggeser jendela agar terlihat)."""
         try:
-            self.page.bring_to_front()
-        except Exception:
-            pass
+            cdp = self.context.new_cdp_session(self.page)
+            win = cdp.send("Browser.getWindowForTarget")["windowId"]
+            cdp.send("Browser.setWindowBounds", {"windowId": win, "bounds": {"windowState": "normal"}})
+            cdp.send("Browser.setWindowBounds", {"windowId": win, "bounds": {
+                "left": OFFSCREEN_POS, "top": OFFSCREEN_POS, "width": OFFSCREEN_SIZE[0], "height": OFFSCREEN_SIZE[1]}})
+        except Exception as e:
+            self.log(f"Jendela Chrome tidak bisa dipindah ke luar layar: {e}", "warn")
 
     def _apply_ua(self, page):
         try:

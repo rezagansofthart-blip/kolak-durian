@@ -266,6 +266,21 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 32. Chrome tersembunyi: jendela biasa di luar layar (bawaan) atau headless + argumen ringan (1.17.14)
+
+- `headless` (sakelar "Chrome tersembunyi") + `hide_window` (bawaan true, "Sembunyikan dengan jendela Chrome biasa"):
+  tersembunyi & hide_window → Chrome BIASA (bukan headless) di `--window-position=-32000,-32000`, 1280×900, tanpa
+  `--start-maximized`, + `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding
+  --disable-background-timer-throttling` (jendela di luar layar dianggap tertutup → tanpa ini halaman diperlambat
+  dan rAF berhenti, padahal klik Playwright butuh rAF). Setelah tersambung, `_move_offscreen()` memastikan posisi
+  lewat CDP `Browser.setWindowBounds`; tidak `bring_to_front` (tidak merebut fokus). Windows: `STARTUPINFO`
+  `SW_SHOWNOACTIVATE`. Tidak ada pemalsuan apa pun (user-agent asli). hide_window=false → headless seperti dulu.
+- `LIGHT_ARGS` untuk semua sesi generate: `--mute-audio --autoplay-policy=user-gesture-required
+  --disable-features=Translate,MediaRouter,OptimizationHints --disable-component-update`. Dicek di Flow asli: kartu
+  video jadi = `<img>` thumbnail (tanpa `<video>` sampai di-hover) → deteksi & unduh tidak terpengaruh autoplay.
+- Uji (Linux + Xvfb, Chromium dibungkus `--no-sandbox` khusus uji): luar layar → posisi (-32000,-32000),
+  `visibilityState` visible, 61 rAF/dtk, klik jalan, autoplay mati; headless & terlihat tetap normal.
+
 ## 31. Setelan tidak diatur ulang kalau sudah sesuai + unggah gambar sekaligus (1.17.13)
 
 - Diperiksa di Flow asli: chip setelan = "Video · 720p · 10 dtk crop_9_16 x1" (tanpa model & mode Bahan/Frame);

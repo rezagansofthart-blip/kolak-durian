@@ -14,6 +14,7 @@
   "delay_after_upload_sec": 10,
   "delay_before_generate_sec": 5,
   "upload_together": true,
+  "hide_window": true,
   "keep_open_on_error": true,
   "generation_timeout_sec": 900,
   "download_1080_timeout_sec": 420,
