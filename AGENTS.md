@@ -266,6 +266,12 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 23. Maks. 2 percobaan per akun (1.17.8)
+
+- Permintaan pemilik: setiap akun dicoba **maks. 2x** lalu lanjut ke akun berikutnya. Percobaan 1 = generate,
+  percobaan 2 = 1x klik ↻ di kartu gagal (`flow_retry_clicks` = 1). `MAX_REJECTS` = 0, jadi video tidak lagi
+  diulang dengan project baru di akun yang sama; gambar memang sudah langsung pindah akun (bagian 19).
+
 ## 22. Rangkuman akun yang ditolak Flow (1.17.7)
 
 - Per akun di `profiles.json`: `flow_rejects` (+1 tiap `FlowRejected` unusual/busy di gambar maupun video),
@@ -288,7 +294,7 @@ menambal file secara otomatis.
 
 - Saat kartu hasil di Flow berisi pesan gagal jenis `unusual`/`busy` ("Kami mendapati aktivitas yang tidak biasa…"),
   `FlowRunner._click_tile_retry()` mengklik tombol ↻ di kartu itu (project yang sama) sampai `flow_retry_clicks`
-  kali (bawaan 3), untuk gambar (`generate_image`) dan video (`wait_for_video`). Baru setelah itu `FlowRejected`
+  kali (bawaan 1 sejak 1.17.8), untuk gambar (`generate_image`) dan video (`wait_for_video`). Baru setelah itu `FlowRejected`
   dilempar dan worker menanganinya seperti biasa (gambar → akun berikutnya, video → ulang/pindah akun).
 - Tombol dikenali dari aria-label/tooltip (coba lagi/retry/…) atau ikon (refresh/replay/…). Cadangan: tombol
   pertama, hanya kalau tombol terakhir di kartu itu tombol hapus (urutan Flow: ↻, ↶ pakai lagi prompt, 🗑).

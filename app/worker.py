@@ -24,7 +24,9 @@ MAX_SLOTS = 6
 IMAGE_DAILY_LIMIT = 40   # batas gambar Flow per akun per hari (tanpa kredit)
 IMAGES_PER_ACCOUNT = 4   # bawaan "Gambar per akun": tiap akun mengerjakan 4 scene berbeda per proyek
 
-MAX_REJECTS = 4  # ulangi otomatis di akun yang sama sebanyak ini kalau Flow menolak, baru pindah ke akun lain
+# Ulang otomatis di akun yang sama kalau Flow menolak (project baru), baru pindah akun. 0 = langsung pindah:
+# setiap akun dicoba maks. 2x (generate + 1x klik ↻ di kartu gagal, lihat flow_retry_clicks), lalu akun berikutnya.
+MAX_REJECTS = 0
 
 
 def _ref_label(name):
@@ -808,7 +810,8 @@ class Worker:
                     self.store.update_job(jid, step=f"Mengulang otomatis ({rejects}/{MAX_REJECTS})")
                     tried.discard(current)  # tetap di akun ini, belum dianggap gagal
                     continue
-                self.store.log(f"'{prof['name']}' tetap ditolak Flow setelah {MAX_REJECTS}x diulang → pindah akun.", "warn", jid, prof["name"])
+                self.store.log(f"'{prof['name']}' ditolak Flow setelah 2x percobaan → lanjut ke akun berikutnya.",
+                               "warn", jid, prof["name"])
                 result = "switch"
             if result != "switch":
                 return

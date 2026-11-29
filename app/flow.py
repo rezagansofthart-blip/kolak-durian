@@ -1129,7 +1129,7 @@ class FlowRunner:
         if not ok:
             return False
         why = "aktivitas tidak biasa" if kind == "unusual" else "server sibuk"
-        self.log(f"Kartu Flow gagal ({why}) → klik ↻ coba lagi di kartu itu ({n}/{maxn}).", "warn")
+        self.log(f"Kartu Flow gagal ({why}) → klik ↻ coba lagi di kartu itu (percobaan {n + 1}/{maxn + 1}).", "warn")
         end = time.time() + 15  # tunggu kartu gagal itu berubah jadi proses lagi
         while time.time() < end:
             self.check()
@@ -1140,9 +1140,9 @@ class FlowRunner:
 
     def _retry_limit(self):
         try:
-            return max(0, int(self.cfg.get("flow_retry_clicks", 3)))
+            return max(0, int(self.cfg.get("flow_retry_clicks", 1)))
         except (TypeError, ValueError):
-            return 3
+            return 1
 
     def wait_for_video(self, timeout_sec):
         end = time.time() + timeout_sec
