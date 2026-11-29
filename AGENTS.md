@@ -266,6 +266,17 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 27. Akun yang ditolak Flow tidak dipakai lagi sampai dinolkan (1.17.10)
+
+- Permintaan pemilik: akun yang sudah 1x ditolak Flow (hitungan `flow_rejects` dari `_note_flow`, yaitu setelah
+  2x percobaan di akun itu) tidak dipakai generate lagi sampai hitungannya dinolkan (↻ / Nolkan semua / Login ulang).
+- `store.pick_profile(..., skip_rejected=True)` dan `worker._pick_image_profile(..., skip_rejected=None→cfg)`
+  melewati akun `flow_rejects > 0`. Sakelar: Pengaturan → "Jangan pakai akun yang ditolak Flow"
+  (`skip_rejected_accounts`, bawaan true).
+- Kalau akun yang tersisa hanya akun yang ditolak (`_only_rejected_left`), job **tidak digagalkan**: tetap `queued`
+  dengan step `WAIT_REJECTED`. Begitu ada akun yang dinolkan, `_claim` otomatis memakainya.
+- Akun yang ditolak tetap bisa dipakai untuk cek kredit dan hapus project.
+
 ## 26. Hapus project: tunggu jawaban server Flow (1.17.9)
 
 - Masalah di 1.17.8: kartu project langsung hilang dari layar (optimistis), tapi server Flow baru menjawab

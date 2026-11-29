@@ -330,11 +330,14 @@ class Store:
     def profile_dir(self, prof):
         return self.dir / "profiles" / prof["dir"]
 
-    def pick_profile(self, cost, exclude=()):
-        """Profil aktif pertama (sesuai urutan) yang kreditnya cukup atau belum diketahui."""
+    def pick_profile(self, cost, exclude=(), skip_rejected=False):
+        """Profil aktif pertama (sesuai urutan) yang kreditnya cukup atau belum diketahui. skip_rejected: lewati
+        akun yang pernah ditolak Flow (hitungan 'Ditolak Flow' > 0) sampai hitungannya dinolkan / login ulang."""
         with self.lock:
             for p in self.profiles:
                 if not p["enabled"] or p["depleted"] or p.get("logged_in") is False or p["id"] in exclude:
+                    continue
+                if skip_rejected and int(p.get("flow_rejects") or 0) > 0:
                     continue
                 if p["credits"] is None or p["credits"] >= cost:
                     return p

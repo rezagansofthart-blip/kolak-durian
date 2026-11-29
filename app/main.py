@@ -130,7 +130,7 @@ ALLOWED_IMG = {".png", ".jpg", ".jpeg", ".webp"}
 SETTINGS_KEYS = [
     "app_name", "chrome_path", "flow_url", "demo_mode", "close_chrome_after", "keep_open_on_error",
     "generation_timeout_sec", "max_parallel", "credit_reset_time", "auto_detect_login", "headless", "video_dir", "default_model", "models", "default_duration_sec", "default_quality", "credit_cost", "default_credit_cost", "send_error_logs",
-    "review_images", "images_per_account", "delete_flow_project",
+    "review_images", "images_per_account", "delete_flow_project", "skip_rejected_accounts",
 ]
 
 
@@ -200,7 +200,7 @@ def state(view: str = ""):
         logs = store.logs[-200:]
     known = [p["credits"] for p in profiles if p["enabled"] and p["credits"] is not None]
     cost = worker.cost_for(cfg["default_model"], None, cfg.get("default_quality"))
-    active = store.pick_profile(cost)
+    active = store.pick_profile(cost, skip_rejected=worker.skip_rejected())
     return {
         "costs": dict(worker.store.meta.get("costs") or {}),
         "merges": merges[:20],
