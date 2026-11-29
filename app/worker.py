@@ -24,7 +24,9 @@ MAX_SLOTS = 6
 IMAGE_DAILY_LIMIT = 40   # batas gambar Flow per akun per hari (tanpa kredit)
 IMAGES_PER_ACCOUNT = 4   # bawaan "Gambar per akun": tiap akun mengerjakan 4 scene berbeda per proyek
 
-MAX_REJECTS = 4  # ulangi otomatis di akun yang sama sebanyak ini kalau Flow menolak, baru pindah ke akun lain
+# Ulang otomatis di akun yang sama kalau Flow menolak (project baru), baru pindah akun. 0 = langsung pindah:
+# setiap akun dicoba maks. 2x (generate + 1x klik ↻ di kartu gagal, lihat flow_retry_clicks), lalu akun berikutnya.
+MAX_REJECTS = 0
 
 
 def _ref_label(name):
@@ -76,6 +78,8 @@ class Worker:
         self.finishing_logins = set()
         self.auto_checking = set()
         self.pending_checks = set()
+        self.cleaning = {}  # id profil -> jumlah project Flow yang sudah dihapus (-1 = masih antre)
+        self.cleaning_stop = set()  # id profil yang hapus-semua-project-nya dihentikan pengguna
         self.auto_last = {}
         self.threads = []
 
@@ -168,6 +172,27 @@ class Worker:
                 return  # sudah ada di antrean / sedang dicek
             self.pending_checks.add(pid)
             self.tasks.put(("check", pid))
+
+    def queue_delete_projects(self, pid):
+        """Antrekan 'Hapus semua project Flow' untuk 1 akun (jalan saat akunnya tidak sedang dipakai)."""
+        with self.store.lock:
+            if pid in self.cleaning:
+                if self.cleaning[pid] < 0 and pid in self.cleaning_stop:
+                    self.cleaning_stop.discard(pid)  # dihentikan saat antre lalu diminta lagi
+                    return True
+                return False  # sudah antre / sedang berjalan
+            self.cleaning[pid] = -1
+            self.cleaning_stop.discard(pid)
+            self.tasks.put(("delete_projects", pid))
+            return True
+
+    def stop_delete_projects(self, pid=None):
+        with self.store.lock:
+            ids = [pid] if pid else list(self.cleaning)
+            for i in ids:
+                if i in self.cleaning:
+                    self.cleaning_stop.add(i)
+            return len(ids)
 
     def queue_redownload(self, jid, pid):
         """Antrekan 'Unduh ulang': ambil video yang sudah jadi di Flow tanpa generate (tanpa kredit)."""
@@ -265,6 +290,12 @@ class Worker:
                     jid, ticket = details
                     if self.pending_redownloads.get(jid) is not ticket:
                         item = None  # sudah dibatalkan saat menunggu
+                elif kind == "delete_projects" and pid in self.cleaning_stop:
+                    self.cleaning.pop(pid, None)  # dihentikan saat masih antre
+                    self.cleaning_stop.discard(pid)
+                    prof = self.store.get_profile(pid)
+                    self.store.log(f"Hapus project '{prof['name'] if prof else pid}' dibatalkan sebelum dimulai.", "warn")
+                    item = None
                 if item is not None:
                     if pid in self.busy_profiles or pid in logins:
                         self.tasks.put(item)
@@ -588,6 +619,13 @@ class Worker:
                     self._process_image(job, pid, slot)
                 elif kind == "task" and job[0] == "redownload":
                     self._redownload(job[2], pid, slot)
+                elif kind == "task" and job[0] == "delete_projects":
+                    try:
+                        self._delete_projects(pid, slot)
+                    finally:
+                        with self.store.lock:
+                            self.cleaning.pop(pid, None)
+                            self.cleaning_stop.discard(pid)
                 elif kind == "task":
                     try:
                         self._check_profile(pid, slot)
@@ -748,6 +786,64 @@ class Worker:
             if sess:
                 sess.close()
 
+    def _delete_projects(self, pid, slot=0):
+        """Hapus SEMUA project di Flow akun ini (beranda Flow), satu per satu."""
+        prof = self.store.get_profile(pid)
+        if not prof:
+            return
+        name = prof["name"]
+        log = lambda m, lvl="info": self.store.log(m, lvl, profile=name)
+        with self.store.lock:
+            self.cleaning[pid] = 0
+
+        def progress(n):
+            with self.store.lock:
+                self.cleaning[pid] = n
+            if n % 10 == 0:
+                log(f"'{name}': {n} project Flow sudah dihapus…")
+
+        stopped = lambda: pid in self.cleaning_stop
+        log(f"Menghapus semua project Flow di '{name}'…")
+        if self.get_cfg().get("demo_mode"):
+            for i in range(5):
+                if stopped():
+                    log(f"[Demo] Hapus project '{name}' dihentikan setelah {i} project.", "warn")
+                    return
+                time.sleep(0.6)
+                progress(i + 1)
+            log(f"[Demo] {5} project Flow di '{name}' dihapus.", "success")
+            return
+        sess = None
+        deleted = 0
+        try:
+            sess = chrome.ChromeSession(self.get_cfg(), self.store.profile_dir(prof), self.store.log, self.port_for(slot))
+            runner = FlowRunner(sess.page, self.get_cfg(), log, stopped)
+            runner.open_flow()
+
+            def count(n):
+                nonlocal deleted
+                deleted = n
+                progress(n)
+
+            deleted, failed = runner.delete_all_projects(progress=count)
+            with self.store.lock:  # project-nya sudah tidak ada → 'Unduh ulang' dari Flow tidak mungkin lagi
+                for j in self.store.jobs:
+                    if (j.get("profile_id") == pid and (j.get("project_url") or j.get("flow_video_ready"))
+                            and not self.job_active(j["id"])):
+                        self.store.update_job(j["id"], project_url=None, flow_video_ready=False)
+            extra = f", {failed} project tidak bisa dihapus" if failed else ""
+            if deleted or failed:
+                log(f"Selesai: {deleted} project Flow di '{name}' dihapus{extra}.", "warn" if failed else "success")
+            else:
+                log(f"Tidak ada project di Flow '{name}'. Sudah bersih.", "success")
+        except Cancelled:
+            log(f"Hapus project '{name}' dihentikan. {deleted} project sudah terhapus.", "warn")
+        except Exception as e:
+            log(f"Gagal menghapus project Flow '{name}' ({deleted} sudah terhapus): {e}", "error")
+        finally:
+            if sess:
+                sess.close()
+
     def _read_into_profile(self, runner, prof, cfg):
         """Buka Flow di sesi yang sudah ada, baca login + kredit + jadwal reset, simpan ke profil."""
         pid = prof["id"]
@@ -808,7 +904,8 @@ class Worker:
                     self.store.update_job(jid, step=f"Mengulang otomatis ({rejects}/{MAX_REJECTS})")
                     tried.discard(current)  # tetap di akun ini, belum dianggap gagal
                     continue
-                self.store.log(f"'{prof['name']}' tetap ditolak Flow setelah {MAX_REJECTS}x diulang → pindah akun.", "warn", jid, prof["name"])
+                self.store.log(f"'{prof['name']}' ditolak Flow setelah 2x percobaan → lanjut ke akun berikutnya.",
+                               "warn", jid, prof["name"])
                 result = "switch"
             if result != "switch":
                 return
@@ -847,6 +944,7 @@ class Worker:
         published = False
         before = None
         keep_open = False
+        r = None
         try:
             S.mark_step(jid, "open", f"Membuka Chrome ({prof['name']})", "opening")
             S.log(f"Membuka Chrome profil '{prof['name']}'", job_id=jid, profile=prof["name"])
@@ -924,6 +1022,8 @@ class Worker:
             if pf.get("credits") is not None:
                 pf["depleted"] = pf["credits"] < self.min_cost()
             S.update_profile(prof["id"], **pf)
+            if r.cleanup_project():  # video sudah di PC → project Flow dihapus supaya akun tidak penuh
+                S.update_job(jid, project_url=None)
             published = self._finish_job(jid, status="done", step="Selesai", video_file=output.name, finished=time.time(),
                                          credits_after=pf.get("credits"), resolution_got=got, cost=real_cost,
                                          steps_done=[*job["steps_done"], "done"])
@@ -945,6 +1045,12 @@ class Worker:
             S.log(f"Akun '{prof['name']}' belum login → dilewati.", "warn", jid, prof["name"])
             return "switch"
         except FlowRejected as e:
+            if r is not None and not (S.get_job(jid) or {}).get("flow_video_ready"):
+                try:  # project yang ditolak tidak berisi video → hapus supaya tidak menumpuk
+                    if r.cleanup_project():
+                        S.update_job(jid, project_url=None)
+                except Cancelled:
+                    pass
             if e.kind in ("unusual", "busy"):
                 # bukan salah prompt: dicoba ulang otomatis di akun ini; kalau sudah MAX_REJECTS kali, pindah akun
                 S.update_job(jid, error=e.reason)

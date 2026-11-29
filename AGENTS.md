@@ -266,6 +266,38 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 25. Hapus SEMUA project Flow per akun / semua akun (1.17.8)
+
+- Halaman Akun: tombol **Hapus project Flow** (semua akun aktif yang sudah login) dan ikon folder-× per kartu akun.
+  Konfirmasi wajib centang "Saya paham…" (permanen, termasuk project di luar Kolak Durian).
+- `worker.queue_delete_projects(pid)` → tugas `("delete_projects", pid)` lewat antrean `tasks` (sama seperti cek
+  kredit: menunggu akunnya bebas, akun terkunci selama proses). `worker.cleaning[pid]` = jumlah terhapus (-1 antre),
+  dikirim ke UI sebagai `profile.cleaning`. Hentikan: `POST /api/profiles/delete-projects-stop` (`{id}` opsional) →
+  `cleaning_stop` → `Cancelled` di runner.
+- `FlowRunner.delete_all_projects()`: ambil daftar kartu (`_LIST_JS`), hapus satu per satu (`_DELETE_JS` +
+  `_confirm_delete`). Beranda Flow memuat kartu **bertahap saat digulir** (21 → 39 di akun pemilik), jadi saat kartu
+  habis: gulir 2x (`_SCROLL_JS`, window + kontainer scroll) → muat ulang beranda → baru dianggap selesai. Kartu yang
+  gagal 2x dilewati. 0 kartu tersisa (`belum-muat`) juga dihitung terhapus.
+- Setelah selesai, job akun itu `project_url=None, flow_video_ready=False` (Unduh ulang dari Flow tidak mungkin lagi).
+
+## 24. Project Flow otomatis dihapus (1.17.8)
+
+- `FlowRunner.new_project()` mencatat `project_url`; `cleanup_project()` → `delete_project()`: buka beranda Flow
+  (`flow_url`), cari `flow-project-card` yang punya link `/project/<id>`, klik `button[aria-label="Hapus project"]`
+  (EN: "Delete project"), lalu di `flow-confirmation-dialog` ("Yakin ingin menghapus project ini?…") klik tombol
+  "Hapus project". Struktur ini dicek langsung di Flow asli (Nov 2026) tanpa menghapus apa pun.
+- Dipanggil: gambar selesai diunduh / ditolak (di `generate_image`), video selesai diunduh (worker, lalu job
+  `project_url=None`), video ditolak sebelum siap (`flow_video_ready` false). Project yang videonya sudah jadi tapi
+  gagal diunduh **tidak** dihapus (dipakai "Unduh ulang"). Gagal hapus hanya dicatat warn, tidak menggagalkan job.
+  Bisa dimatikan: sakelar **Pengaturan → Hapus project Flow setelah selesai** (`delete_flow_project`, bawaan true).
+  Uji nyata di Flow pemilik (Nov 2026): project uji dibuat lalu terhapus dengan JS yang sama, project lama utuh.
+
+## 23. Maks. 2 percobaan per akun (1.17.8)
+
+- Permintaan pemilik: setiap akun dicoba **maks. 2x** lalu lanjut ke akun berikutnya. Percobaan 1 = generate,
+  percobaan 2 = 1x klik ↻ di kartu gagal (`flow_retry_clicks` = 1). `MAX_REJECTS` = 0, jadi video tidak lagi
+  diulang dengan project baru di akun yang sama; gambar memang sudah langsung pindah akun (bagian 19).
+
 ## 22. Rangkuman akun yang ditolak Flow (1.17.7)
 
 - Per akun di `profiles.json`: `flow_rejects` (+1 tiap `FlowRejected` unusual/busy di gambar maupun video),
@@ -288,7 +320,7 @@ menambal file secara otomatis.
 
 - Saat kartu hasil di Flow berisi pesan gagal jenis `unusual`/`busy` ("Kami mendapati aktivitas yang tidak biasa…"),
   `FlowRunner._click_tile_retry()` mengklik tombol ↻ di kartu itu (project yang sama) sampai `flow_retry_clicks`
-  kali (bawaan 3), untuk gambar (`generate_image`) dan video (`wait_for_video`). Baru setelah itu `FlowRejected`
+  kali (bawaan 1 sejak 1.17.8), untuk gambar (`generate_image`) dan video (`wait_for_video`). Baru setelah itu `FlowRejected`
   dilempar dan worker menanganinya seperti biasa (gambar → akun berikutnya, video → ulang/pindah akun).
 - Tombol dikenali dari aria-label/tooltip (coba lagi/retry/…) atau ikon (refresh/replay/…). Cadangan: tombol
   pertama, hanya kalau tombol terakhir di kartu itu tombol hapus (urutan Flow: ↻, ↶ pakai lagi prompt, 🗑).

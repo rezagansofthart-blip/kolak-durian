@@ -18,6 +18,7 @@ const ICONS = {
   retry: '<svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 103-6.7L3 8M3 3v5h5"/></svg>',
   copy: '<svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 011-1h10"/></svg>',
   trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>',
+  folderX: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="m10 11 4 4M14 11l-4 4"/></svg>',
   stop: '<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>',
   clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
   x: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/></svg>',
@@ -952,6 +953,7 @@ function accStatus(p, cost) {
   if (p.in_use) out.push(["p-gold", "Sedang dipakai"]);
   if (p.login_open) out.push(["p-blue", "Menunggu login… (terdeteksi otomatis)"]);
   if (p.status === "checking") out.push(["p-blue", "Mengecek…"]);
+  if (p.cleaning != null) out.push(["p-blue", p.cleaning < 0 ? "Antre hapus project Flow" : `Menghapus project Flow… ${p.cleaning} terhapus`]);
   if (!p.enabled) out.push(["p-mute", "Nonaktif"]);
   else if (p.logged_in === false) out.push(["p-bad", "Belum login"]);
   else if (p.depleted) out.push(["p-bad", "Kredit habis"]);
@@ -1023,12 +1025,17 @@ function renderAccounts(st) {
           ? `<button class="btn btn-primary" data-acc="login-done" data-id="${p.id}">${ICONS.check}Selesai login</button>`
           : `<button class="btn btn-ghost" data-acc="login" data-id="${p.id}" ${p.in_use ? "disabled" : ""}>${ICONS.login}Login</button>`}
         <button class="icon-btn" title="Cek kredit" data-acc="check" data-id="${p.id}">${ICONS.refresh}</button>
+        ${p.cleaning != null
+          ? `<button class="icon-btn danger" title="Hentikan hapus project" data-acc="stop-projects" data-id="${p.id}">${ICONS.stop}</button>`
+          : `<button class="icon-btn danger" title="Hapus semua project di Flow akun ini" data-acc="del-projects" data-id="${p.id}" ${p.login_open ? "disabled" : ""}>${ICONS.folderX}</button>`}
         <button class="icon-btn" title="${p.enabled ? "Nonaktifkan" : "Aktifkan"}" data-acc="toggle" data-id="${p.id}" style="${p.enabled ? "color:var(--green)" : ""}">${ICONS.power}</button>
         <button class="icon-btn" title="Naikkan urutan" data-acc="up" data-id="${p.id}">${ICONS.up}</button>
         <button class="icon-btn" title="Turunkan urutan" data-acc="down" data-id="${p.id}">${ICONS.down}</button>
         <button class="icon-btn danger" title="Hapus akun" data-acc="delete" data-id="${p.id}">${ICONS.trash}</button>
       </div>
     </div>`).join("");
+  const cleaning = st.profiles.some((p) => p.cleaning != null);
+  $("#stopProjectsBtn")?.classList.toggle("hidden", !cleaning);
   if (ui.accountsMarkup !== markup) {
     const action = list.contains(document.activeElement) ? document.activeElement.dataset : null;
     list.innerHTML = markup;
@@ -1045,6 +1052,16 @@ async function accClick(e) {
     if (act === "login") { await post(`/api/profiles/${id}/login`); toast("Chrome dibuka. Setelah login, klik 'Selesai login'.", "ok"); }
     if (act === "login-done") { await post(`/api/profiles/${id}/login-done`); toast(`Menutup Chrome & mengecek ${p.name}…`, "ok"); }
     if (act === "check") { await post(`/api/profiles/${id}/check`); toast(`Mengecek kredit ${p.name}…`); }
+    if (act === "del-projects") {
+      const ans = await confirmBox("Hapus semua project Flow di akun ini?",
+        `Semua project di Google Flow akun "${p.name}"${p.email ? ` (${p.email})` : ""} dihapus permanen, termasuk project yang dibuat di luar Kolak Durian, beserta klip dan gambarnya di Flow. Video yang sudah terunduh di PC tetap aman. Akun ini tidak dipakai generate selama proses berjalan.`,
+        "Hapus semua project", "Saya paham, project yang dihapus tidak bisa dikembalikan");
+      if (!ans) return;
+      if (!ans.checked) { toast("Centang dulu kotak 'Saya paham' untuk melanjutkan.", "err"); return; }
+      const r = await post(`/api/profiles/${id}/delete-projects`);
+      toast(r.queued ? `Menghapus semua project Flow di ${p.name}…` : `${p.name} sudah antre/sedang dihapus.`, "ok");
+    }
+    if (act === "stop-projects") { await post("/api/profiles/delete-projects-stop", { id }); toast(`Hapus project ${p.name} dihentikan.`); }
     if (act === "reset-rejects") { await post(`/api/profiles/${id}/reset-rejects`); toast(`Hitungan ditolak ${p.name} dinolkan.`, "ok"); }
     if (act === "toggle") { await api(`/api/profiles/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: !p.enabled }) }); }
     if (act === "up" || act === "down") { await post(`/api/profiles/${id}/move/${act}`); }
@@ -1115,6 +1132,16 @@ document.addEventListener("click", async (e) => {
       return;
     }
     if (a === "check-all") { await post("/api/profiles/check-all"); toast("Mengecek kredit semua akun…"); }
+    if (a === "delete-projects-all") {
+      const ans = await confirmBox("Hapus semua project Flow di SEMUA akun?",
+        "Semua project di Google Flow setiap akun yang aktif & sudah login dihapus permanen, termasuk project yang dibuat di luar Kolak Durian, beserta klip dan gambarnya di Flow. Video yang sudah terunduh di PC tetap aman. Akun yang sedang generate menunggu sampai selesai, lalu dikerjakan bergantian.",
+        "Hapus semua project", "Saya paham, project yang dihapus tidak bisa dikembalikan");
+      if (!ans) return;
+      if (!ans.checked) { toast("Centang dulu kotak 'Saya paham' untuk melanjutkan.", "err"); return; }
+      const r = await post("/api/profiles/delete-projects-all");
+      toast(r.queued ? `Menghapus project Flow di ${r.queued} akun…` : "Tidak ada akun aktif yang sudah login.", r.queued ? "ok" : "err");
+    }
+    if (a === "delete-projects-stop") { const r = await post("/api/profiles/delete-projects-stop"); toast(`Hapus project dihentikan (${r.stopped} akun).`); }
     if (a === "skill-download") {
       if (b.disabled) return;
       b.disabled = true;

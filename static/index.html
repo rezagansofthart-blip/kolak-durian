@@ -309,6 +309,8 @@
       <p class="muted">Akun Flow dipakai sesuai urutan kartu. Akun yang kehabisan kredit dilewati hingga jadwal reset.</p>
       <div class="head-actions">
         <button class="ghost-btn" data-action="reset-depleted">Reset status habis</button>
+        <button class="ghost-btn hidden" id="stopProjectsBtn" data-action="delete-projects-stop"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>Hentikan hapus project</button>
+        <button class="ghost-btn" data-action="delete-projects-all" title="Hapus semua project di Google Flow setiap akun supaya tidak menumpuk"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="m10 11 4 4M14 11l-4 4"/></svg>Hapus project Flow</button>
         <button class="ghost-btn" data-action="check-all"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 11-3-6.7L21 8M21 3v5h-5"/></svg>Cek semua kredit</button>
         <button class="primary-btn" data-action="add-account"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Tambah akun</button>
       </div>
@@ -513,6 +515,7 @@
             <li><b>Ditolak Flow</b>: baca pesannya, ubah prompt lewat <b>Edit prompt</b>, lalu generate ulang.</li>
             <li>Setelah berhasil, scene kembali ke nomornya dan bisa langsung digabung.</li>
             <li>Sering ditolak "aktivitas tidak biasa"? Lihat rangkuman <b>Akun yang sering ditolak Flow</b> di halaman <b>Akun</b>, lalu klik <b>Login ulang</b>: logout dari akun Google, login lagi, lalu klik <b>Selesai login</b>.</li>
+            <li>Project di Flow menumpuk? Klik <b>Hapus project Flow</b> di halaman <b>Akun</b> untuk semua akun, atau ikon folder bertanda × di kartu satu akun. Semua project di Flow akun itu terhapus permanen. Video yang sudah ada di PC tetap aman.</li>
           </ul>
           <p class="tut-tip">Masih bingung? Klik <b>Kirim log</b> di menu samping supaya admin bisa membantu. Password tidak ikut terkirim.</p>
           </div>
@@ -611,6 +614,7 @@
         <h3>Umum</h3>
         <label class="set-row"><div><b>Generate bersamaan</b><span>Maksimal Chrome/akun yang berjalan sekaligus (1–6).</span></div><input type="number" name="max_parallel" min="1" max="6"></label>
         <label class="set-row"><div><b>Tutup Chrome setelah selesai</b><span>Ditutup setelah video diunduh & kredit dicek.</span></div><span class="switch"><input type="checkbox" name="close_chrome_after"><i></i></span></label>
+        <label class="set-row"><div><b>Hapus project Flow setelah selesai</b><span>Project di Flow langsung dihapus setelah video/gambar terunduh supaya project di akun tidak menumpuk. Video di PC tetap aman.</span></div><span class="switch"><input type="checkbox" name="delete_flow_project"><i></i></span></label>
         <label class="set-row"><div><b>Chrome tersembunyi (headless)</b><span>Generate & cek kredit berjalan tanpa jendela Chrome. Matikan untuk melihat prosesnya.</span></div><span class="switch"><input type="checkbox" name="headless"><i></i></span></label>
         <label class="set-row"><div><b>Biarkan Chrome terbuka saat gagal</b><span>Hanya berlaku kalau mode tersembunyi dimatikan.</span></div><span class="switch"><input type="checkbox" name="keep_open_on_error"><i></i></span></label>
         <label class="set-row"><div><b>Deteksi login otomatis</b><span>Jendela Chrome ditutup setelah sesi Flow terverifikasi.</span></div><span class="switch"><input type="checkbox" name="auto_detect_login"><i></i></span></label>
