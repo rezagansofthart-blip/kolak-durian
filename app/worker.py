@@ -27,6 +27,12 @@ IMAGES_PER_ACCOUNT = 4   # bawaan "Gambar per akun": tiap akun mengerjakan 4 sce
 # Ulang otomatis di akun yang sama kalau Flow menolak (project baru), baru pindah akun. 0 = langsung pindah:
 # setiap akun dicoba maks. 2x (generate + 1x klik ↻ di kartu gagal, lihat flow_retry_clicks), lalu akun berikutnya.
 MAX_REJECTS = 0
+MAX_CLOSED_RETRIES = 2  # Chrome tertutup saat bekerja (mis. jendela ditutup manual) → job diulang otomatis
+
+
+def _browser_closed(e):
+    t = str(e)
+    return "has been closed" in t or "Target closed" in t or "Browser closed" in t or "Connection closed" in t
 WAIT_REJECTED = "Menunggu akun: akun lain ditolak Flow, nolkan hitungannya di halaman Akun"
 
 
@@ -526,7 +532,7 @@ class Worker:
                 S.update_job(jid, image_file=name, image_history=history, images=images, storyboard_image=name,
                              image_status="review" if review else "done", status="queued", tried_profiles=[],
                              step="Menunggu persetujuan gambar" if review else "Gambar jadi · menunggu video",
-                             image_tried=[], image_rejects={}, error=None)
+                             image_tried=[], image_rejects={}, error=None, closed_tries=None)
             S.log(f"Gambar scene jadi ({prof['name']}).", "success", jid, prof["name"])
             self._note_flow(pid, ok=True)
         except ImageLimit as e:
@@ -548,6 +554,13 @@ class Worker:
             else:
                 self._image_failed(job, master, e.reason)
         except Exception as e:
+            n = int((S.get_job(jid) or {}).get("closed_tries") or 0) + 1
+            if _browser_closed(e) and not self._is_cancelled(jid) and n <= MAX_CLOSED_RETRIES:
+                S.update_job(jid, closed_tries=n)
+                S.log(f"Jendela Chrome '{prof['name']}' tertutup saat membuat gambar → diulang otomatis "
+                      f"({n}/{MAX_CLOSED_RETRIES}).", "warn", jid, prof["name"])
+                self._image_retry(job, master, tried - {pid}, "Chrome tertutup · diulang")
+                return
             if sess:
                 try:
                     shot = f"error_{jid}.png"
@@ -555,6 +568,9 @@ class Worker:
                     S.update_job(jid, screenshot=shot)
                 except Exception:
                     pass
+            if _browser_closed(e):
+                e = RuntimeError("Jendela Chrome akun ini tertutup saat membuat gambar. Jangan tutup jendela Chrome "
+                                 "yang dibuka aplikasi, atau nyalakan 'Chrome tersembunyi' di Pengaturan.")
             self._image_failed(job, master, str(e))
         finally:
             if sess:
@@ -949,6 +965,10 @@ class Worker:
                 tried.discard(current)
                 self._finish_job(jid, status="queued", step="Menunggu login akun Flow", tried_profiles=list(tried))
                 return
+            if result == "requeue":
+                tried.discard(current)
+                self._finish_job(jid, status="queued", step="Chrome tertutup · diulang", tried_profiles=list(tried))
+                return
             if result == "retry":
                 rejects = rejects_here.get(current, 0) + 1
                 rejects_here[current] = rejects
@@ -1080,13 +1100,16 @@ class Worker:
             if pf.get("credits") is not None:
                 pf["depleted"] = pf["credits"] < self.min_cost()
             S.update_profile(prof["id"], **pf)
-            if r.cleanup_project():  # video sudah di PC → project Flow dihapus supaya akun tidak penuh
-                S.update_job(jid, project_url=None)
             published = self._finish_job(jid, status="done", step="Selesai", video_file=output.name, finished=time.time(),
                                          credits_after=pf.get("credits"), resolution_got=got, cost=real_cost,
-                                         steps_done=[*job["steps_done"], "done"])
+                                         steps_done=[*job["steps_done"], "done"], closed_tries=None)
             if not published:
                 return "cancelled"
+            try:  # video sudah di PC → project Flow dihapus supaya akun tidak penuh (setelah job tampil Selesai)
+                if r.cleanup_project():
+                    S.update_job(jid, project_url=None)
+            except Cancelled:
+                pass
             lic.report(cfg, S, jid, status="selesai", account=prof["name"])
             S.log(f"Video selesai ({got}). Sisa kredit '{prof['name']}': {pf.get('credits')}", "success", jid, prof["name"])
             self._note_flow(prof["id"], ok=True)
@@ -1128,6 +1151,15 @@ class Worker:
             S.log("Job dibatalkan.", "warn", jid)
             return "cancelled"
         except Exception as e:
+            n = int((S.get_job(jid) or {}).get("closed_tries") or 0) + 1
+            if _browser_closed(e) and not self._is_cancelled(jid) and n <= MAX_CLOSED_RETRIES:
+                S.update_job(jid, closed_tries=n, error=None)
+                S.log(f"Jendela Chrome '{prof['name']}' tertutup saat bekerja → job diulang otomatis "
+                      f"({n}/{MAX_CLOSED_RETRIES}).", "warn", jid, prof["name"])
+                return "requeue"
+            if _browser_closed(e):
+                e = RuntimeError("Jendela Chrome akun ini tertutup saat bekerja. Jangan tutup jendela Chrome yang "
+                                 "dibuka aplikasi, atau nyalakan 'Chrome tersembunyi' di Pengaturan.")
             shot = None
             if sess:
                 shot = f"error_{jid}.png"
@@ -1212,6 +1244,12 @@ class Worker:
                                          cost=job.get("cost") or self.cost_for(job["model"], want, job.get("quality")))
             if published:
                 S.log(f"Unduh ulang berhasil ({got}).", "success", jid, prof["name"])
+                r.project_url = url
+                try:
+                    if r.cleanup_project():
+                        S.update_job(jid, project_url=None, flow_video_ready=False)
+                except Cancelled:
+                    pass
         except Cancelled:
             self._finish_cancelled(jid)
         except Exception as e:

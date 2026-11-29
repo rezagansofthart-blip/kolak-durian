@@ -279,6 +279,15 @@ menambal file secara otomatis.
   berubah → langkah "Membuat project baru" selalu menunggu batas 30 dtk, dan `project_url` = None sehingga
   **hapus project otomatis tidak pernah jalan** (log pemilik: 0 kali dari ±500 video/gambar). Sekarang
   `page.wait_for_timeout(200)`. Pelajaran: loop yang hanya membaca `page.url` WAJIB memakai `wait_for_timeout`.
+- Pemeriksaan menyeluruh (log asli pemilik + kode + UI demo), diperbaiki sekalian:
+  - Unduh video memilih kartu video yang SUDAH JADI (punya img/video); dulu kartu pertama, yang setelah ↻ bisa
+    kartu gagal tanpa menu Download (log: "Timeout 20000ms … Opsi lainnya").
+  - Unduh gambar memilih kartu yang gambarnya baru muncul setelah generate (`_image_srcs` / `_new_image_tile`);
+    dulu kartu pertama, bisa kartu gagal atau gambar referensi yang diunggah.
+  - Chrome tertutup saat bekerja ("Target page, context or browser has been closed", log pemilik) → job diulang
+    otomatis maks. `MAX_CLOSED_RETRIES`=2 (`closed_tries`), lalu gagal dengan pesan yang jelas (video & gambar).
+  - Video ditandai Selesai dulu, baru project Flow-nya dihapus (hapus + cek ulang ±5–10 dtk tidak menahan kartu).
+  - Unduh ulang yang berhasil ikut menghapus project-nya.
 
 ## 29. Unggah gambar lebih cepat + tidak salah pilih gambar lama (1.17.11)
 
