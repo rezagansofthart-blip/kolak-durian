@@ -1215,7 +1215,32 @@ class FlowRunner:
                 time.sleep(1)
         raise FlowError("Upload gambar tidak selesai dalam 60 detik.")
 
+    def _pause(self, key, default, why):
+        """Jeda yang bisa diatur di Pengaturan (detik), tetap bisa dibatalkan."""
+        try:
+            sec = max(0.0, float(self.cfg.get(key, default)))
+        except (TypeError, ValueError):
+            sec = float(default)
+        if sec <= 0:
+            return
+        self.log(f"Jeda {sec:g} detik {why}.")
+        end = time.time() + sec
+        while time.time() < end:
+            self.check()
+            time.sleep(min(0.5, max(0.0, end - time.time())))
+
+    def pause_after_upload(self):
+        self._pause("delay_after_upload_sec", 10, "setelah unggah gambar selesai, sebelum mengisi prompt")
+
+    def pause_before_generate(self):
+        self._pause("delay_before_generate_sec", 5, "sebelum klik generate")
+
     def attach_images(self, mode, images):
+        if images:
+            self._attach_images(mode, images)
+            self.pause_after_upload()
+
+    def _attach_images(self, mode, images):
         if mode == "ingredients":
             for img in images[:3]:
                 self.check()
@@ -1267,6 +1292,7 @@ class FlowRunner:
             raise OutOfCredits()
         if self.cost is not None and known_credits is not None and known_credits < self.cost:
             raise OutOfCredits()
+        self.pause_before_generate()
         self.tiles_before = self._tile_count()
         self.fails_before = self._fail_texts()
         self.click_css(self.ui["submit"], timeout=10000, what="tombol 'Mulai pembuatan'")
@@ -1466,7 +1492,11 @@ class FlowRunner:
                 self.check()
                 self.click_css(self.ui["add_ingredient"], timeout=10000, what="tombol 'Tambahkan bahan'")
                 self._upload_via_picker(ref)
+            self.pause_after_upload()
         self.enter_prompt(prompt)
+        if self._image_limit_hit():
+            raise ImageLimit("Batas gambar harian akun ini sudah tercapai.")
+        self.pause_before_generate()
         before = self._image_tiles_done()
         fails_before = Counter(self._fail_texts_css(self.ui["image_tile"]))
         if self._image_limit_hit():

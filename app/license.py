@@ -193,7 +193,8 @@ _LOG = {"last": 0.0, "pending": False}
 _SKIP_AUTO = ("melanggar kebijakan", "Dibatalkan", "dibatalkan")
 _CFG_KEYS = ("demo_mode", "headless", "max_parallel", "default_model", "default_quality", "default_duration_sec",
              "close_chrome_after", "keep_open_on_error", "auto_detect_login", "generation_timeout_sec", "flow_url",
-             "send_error_logs", "delete_flow_project")
+             "send_error_logs", "delete_flow_project", "skip_rejected_accounts",
+             "delay_after_upload_sec", "delay_before_generate_sec")
 _JOB_KEYS = ("id", "status", "step", "error", "profile_name", "tried_profiles", "mode", "model", "model_used",
              "orientation", "quality", "resolution", "duration", "images", "project_title", "scene_id", "source",
              "demo", "created", "started", "finished", "video_file", "screenshot", "slot", "busy_tries")

@@ -319,7 +319,7 @@
     <div class="rej-card hidden" id="accRejects" aria-label="Rangkuman akun yang ditolak Flow">
       <div class="rej-head">
         <div><b>Akun yang sering ditolak Flow</b>
-          <p class="muted">Ditolak karena "aktivitas tidak biasa" atau server sibuk, diurutkan dari yang paling sering. Cara memulihkan: klik <b>Login ulang</b>, logout dari akun Google di Chrome yang terbuka, login lagi, lalu klik <b>Selesai login</b>. Hitungannya otomatis kembali ke 0.</p></div>
+          <p class="muted">Ditolak karena "aktivitas tidak biasa" atau server sibuk, diurutkan dari yang paling sering. Akun yang sudah ditolak <b>tidak dipakai generate</b> sampai hitungannya dinolkan, jadi antrean lanjut ke akun berikutnya. Cara memulihkan: klik <b>Login ulang</b>, logout dari akun Google di Chrome yang terbuka, login lagi, lalu klik <b>Selesai login</b> (hitungan otomatis kembali ke 0), atau klik ↻ / <b>Nolkan semua</b>.</p></div>
         <button class="ghost-btn" data-action="reset-rejects-all">Nolkan semua</button>
       </div>
       <div class="rej-list" id="accRejList"></div>
@@ -514,7 +514,7 @@
             <li><b>↻ Generate ulang</b>: membuat video dari awal. <b>Memakai kredit lagi.</b></li>
             <li><b>Ditolak Flow</b>: baca pesannya, ubah prompt lewat <b>Edit prompt</b>, lalu generate ulang.</li>
             <li>Setelah berhasil, scene kembali ke nomornya dan bisa langsung digabung.</li>
-            <li>Sering ditolak "aktivitas tidak biasa"? Lihat rangkuman <b>Akun yang sering ditolak Flow</b> di halaman <b>Akun</b>, lalu klik <b>Login ulang</b>: logout dari akun Google, login lagi, lalu klik <b>Selesai login</b>.</li>
+            <li>Sering ditolak "aktivitas tidak biasa"? Lihat rangkuman <b>Akun yang sering ditolak Flow</b> di halaman <b>Akun</b>, lalu klik <b>Login ulang</b>: logout dari akun Google, login lagi, lalu klik <b>Selesai login</b>. Akun yang sudah ditolak tidak dipakai lagi sampai hitungannya dinolkan, jadi antrean otomatis lanjut ke akun lain.</li>
             <li>Project di Flow menumpuk? Klik <b>Hapus project Flow</b> di halaman <b>Akun</b> untuk semua akun, atau ikon folder bertanda × di kartu satu akun. Semua project di Flow akun itu terhapus permanen. Video yang sudah ada di PC tetap aman.</li>
           </ul>
           <p class="tut-tip">Masih bingung? Klik <b>Kirim log</b> di menu samping supaya admin bisa membantu. Password tidak ikut terkirim.</p>
@@ -614,12 +614,15 @@
         <h3>Umum</h3>
         <label class="set-row"><div><b>Generate bersamaan</b><span>Maksimal Chrome/akun yang berjalan sekaligus (1–6).</span></div><input type="number" name="max_parallel" min="1" max="6"></label>
         <label class="set-row"><div><b>Tutup Chrome setelah selesai</b><span>Ditutup setelah video diunduh & kredit dicek.</span></div><span class="switch"><input type="checkbox" name="close_chrome_after"><i></i></span></label>
+        <label class="set-row"><div><b>Jangan pakai akun yang ditolak Flow</b><span>Akun yang sudah ditolak Flow ("aktivitas tidak biasa"/server sibuk) dilewati sampai hitungannya dinolkan di halaman Akun atau akunnya login ulang. Antrean lanjut ke akun berikutnya; kalau semua akun sudah ditolak, antrean menunggu.</span></div><span class="switch"><input type="checkbox" name="skip_rejected_accounts"><i></i></span></label>
         <label class="set-row"><div><b>Hapus project Flow setelah selesai</b><span>Project di Flow langsung dihapus setelah video/gambar terunduh supaya project di akun tidak menumpuk. Video di PC tetap aman.</span></div><span class="switch"><input type="checkbox" name="delete_flow_project"><i></i></span></label>
         <label class="set-row"><div><b>Chrome tersembunyi (headless)</b><span>Generate & cek kredit berjalan tanpa jendela Chrome. Matikan untuk melihat prosesnya.</span></div><span class="switch"><input type="checkbox" name="headless"><i></i></span></label>
         <label class="set-row"><div><b>Biarkan Chrome terbuka saat gagal</b><span>Hanya berlaku kalau mode tersembunyi dimatikan.</span></div><span class="switch"><input type="checkbox" name="keep_open_on_error"><i></i></span></label>
         <label class="set-row"><div><b>Deteksi login otomatis</b><span>Jendela Chrome ditutup setelah sesi Flow terverifikasi.</span></div><span class="switch"><input type="checkbox" name="auto_detect_login"><i></i></span></label>
         <label class="set-row"><div><b>Mode demo</b><span>Simulasi tanpa membuka Chrome.</span></div><span class="switch"><input type="checkbox" name="demo_mode"><i></i></span></label>
         <label class="set-row"><div><b>Tinjau gambar sebelum video</b><span>Untuk ZIP berisi prompt gambar: aplikasi berhenti setelah gambar jadi supaya bisa disetujui, dibuat ulang, atau diedit dulu. Kalau mati, gambar langsung dibuat jadi video.</span></div><span class="switch"><input type="checkbox" name="review_images"><i></i></span></label>
+        <label class="set-row"><div><b>Jeda setelah unggah gambar (detik)</b><span>Waktu tunggu setelah semua gambar selesai diunggah ke Flow, sebelum prompt diisi. 0 = tanpa jeda.</span></div><input type="number" name="delay_after_upload_sec" min="0" max="120"></label>
+        <label class="set-row"><div><b>Jeda sebelum klik generate (detik)</b><span>Waktu tunggu setelah prompt terisi, sebelum tombol generate di Flow diklik. 0 = tanpa jeda.</span></div><input type="number" name="delay_before_generate_sec" min="0" max="120"></label>
         <label class="set-row"><div><b>Gambar per akun</b><span>Jumlah scene berbeda yang dikerjakan satu akun Flow per proyek sebelum pindah ke akun berikutnya (batas Flow 40 gambar/akun/hari).</span></div><input type="number" name="images_per_account" min="1" max="40"></label>
         <label class="set-row"><div><b>Kirim log error ke admin</b><span>Saat ada yang gagal, log &amp; screenshot terakhir dikirim otomatis (maks. 10 menit sekali) supaya bisa diperbaiki. Tanpa password; email akun disamarkan. Untuk kirim manual, pakai tombol <b>Kirim log</b> di menu samping.</span></div><span class="switch"><input type="checkbox" name="send_error_logs"><i></i></span></label>
       </div>

@@ -27,6 +27,7 @@ IMAGES_PER_ACCOUNT = 4   # bawaan "Gambar per akun": tiap akun mengerjakan 4 sce
 # Ulang otomatis di akun yang sama kalau Flow menolak (project baru), baru pindah akun. 0 = langsung pindah:
 # setiap akun dicoba maks. 2x (generate + 1x klik ↻ di kartu gagal, lihat flow_retry_clicks), lalu akun berikutnya.
 MAX_REJECTS = 0
+WAIT_REJECTED = "Menunggu akun: akun lain ditolak Flow, nolkan hitungannya di halaman Akun"
 
 
 def _ref_label(name):
@@ -319,7 +320,8 @@ class Worker:
                     continue
                 cost = self.cost_for(job["model"], job.get("duration"), job.get("quality"))
                 tried = set(job.get("tried_profiles") or [])
-                free = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles) | logins)
+                free = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles) | logins,
+                                               skip_rejected=self.skip_rejected())
                 if free:
                     self.busy_profiles[free["id"]] = slot
                     self.running[slot] = jid
@@ -329,7 +331,11 @@ class Worker:
                     if job["step"] != "Menunggu login akun Flow":
                         self.store.update_job(jid, step="Menunggu login akun Flow")
                     continue
-                if not self.store.pick_profile(cost, exclude=tried):
+                if not self.store.pick_profile(cost, exclude=tried, skip_rejected=self.skip_rejected()):
+                    if self._only_rejected_left(cost, tried):
+                        if job["step"] != WAIT_REJECTED:
+                            self.store.update_job(jid, step=WAIT_REJECTED)
+                        continue
                     # Tidak ada akun sama sekali (bukan sekadar sedang sibuk)
                     self.store.update_job(jid, status="failed", step="Tidak ada akun", finished=time.time(),
                                           error="Tidak ada akun Flow aktif yang kreditnya cukup. Tambah akun atau isi ulang kredit.")
@@ -358,7 +364,15 @@ class Worker:
             self.store.update_profile(pid, images_day=day, images_used=used,
                                       image_limited=prof.get("image_limited") if prof.get("images_day") == day else False)
 
-    def _pick_image_profile(self, job, exclude):
+    def skip_rejected(self):
+        """Akun yang sudah ditolak Flow tidak dipakai lagi sampai hitungannya dinolkan (Pengaturan, bawaan aktif)."""
+        return bool(self.get_cfg().get("skip_rejected_accounts", True))
+
+    def _only_rejected_left(self, cost, tried):
+        """Masih ada akun yang bisa dipakai, tapi semuanya sedang 'diistirahatkan' karena pernah ditolak Flow."""
+        return self.skip_rejected() and bool(self.store.pick_profile(cost, exclude=tried))
+
+    def _pick_image_profile(self, job, exclude, skip_rejected=None):
         """Akun untuk gambar: login, aktif, masih punya jatah gambar hari ini. Satu akun mengerjakan maks.
         'Gambar per akun' scene di proyek yang sama (bawaan 4), baru pindah ke akun berikutnya."""
         per_account = max(1, int(self.get_cfg().get("images_per_account") or IMAGES_PER_ACCOUNT))
@@ -367,9 +381,13 @@ class Worker:
         for j in self.store.jobs:
             if project and j.get("project_id") == project and j.get("image_profile_id") and j["id"] != job["id"]:
                 usage[j["image_profile_id"]] = usage.get(j["image_profile_id"], 0) + 1
+        if skip_rejected is None:
+            skip_rejected = self.skip_rejected()
         best = None
         for order, p in enumerate(self.store.profiles):
             if not p["enabled"] or p.get("logged_in") is False or p["id"] in exclude:
+                continue
+            if skip_rejected and int(p.get("flow_rejects") or 0) > 0:
                 continue
             used, limit = self.image_quota(p)
             if used >= limit:
@@ -408,6 +426,11 @@ class Worker:
             self.running[slot] = jid
             self.store.update_job(jid, status="opening", step=f"Membuat gambar ({free['name']})")
             return ("image", free["id"], job)
+        if (not self._pick_image_profile(job, tried) and self.skip_rejected()
+                and self._pick_image_profile(job, tried, skip_rejected=False)):
+            if job.get("step") != WAIT_REJECTED:
+                self.store.update_job(jid, step=WAIT_REJECTED)
+            return None
         if not self._pick_image_profile(job, tried) and not self._waiting_for_login(logins, tried):
             if job.get("image_rejects"):
                 msg = ("Flow menolak pembuatan gambar di semua akun yang dicoba (aktivitas tidak biasa atau server "
@@ -560,7 +583,11 @@ class Worker:
             if ok:
                 S.update_profile(pid, flow_ok=int(p.get("flow_ok") or 0) + 1)
             else:
-                S.update_profile(pid, flow_rejects=int(p.get("flow_rejects") or 0) + 1, flow_reject_last=time.time())
+                n = int(p.get("flow_rejects") or 0) + 1
+                S.update_profile(pid, flow_rejects=n, flow_reject_last=time.time())
+                if n == 1 and self.skip_rejected():
+                    S.log(f"'{p['name']}' ditolak Flow → tidak dipakai lagi sampai hitungannya dinolkan "
+                          f"(halaman Akun → Nolkan, atau Login ulang).", "warn", profile=p["name"])
 
     def _image_rejected(self, job, master, tried, prof, e, sess=None):
         """Flow menolak membuat gambar (aktivitas tidak biasa / server sibuk). Dulu job diulang langsung di akun
@@ -914,14 +941,18 @@ class Worker:
             with self.claim_lock, self.store.lock:
                 self.busy_profiles.pop(current, None)
                 logins = self.login_profiles()
-                nxt = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles) | logins)
+                skip = self.skip_rejected()
+                nxt = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles) | logins, skip_rejected=skip)
                 if nxt:
                     self.busy_profiles[nxt["id"]] = slot
-                can_wait = bool(self.store.pick_profile(cost, exclude=tried)) or self._waiting_for_login(logins, tried)
+                can_wait = (bool(self.store.pick_profile(cost, exclude=tried, skip_rejected=skip))
+                            or self._waiting_for_login(logins, tried))
+                only_rejected = not can_wait and self._only_rejected_left(cost, tried)
             if not nxt:
-                if can_wait:
-                    # akun lain ada tapi sedang dipakai: kembali ke antrean
-                    self._finish_job(jid, status="queued", step="Menunggu akun lain yang bebas", tried_profiles=list(tried))
+                if can_wait or only_rejected:
+                    # akun lain ada tapi sedang dipakai / sedang diistirahatkan: kembali ke antrean
+                    self._finish_job(jid, status="queued", step=WAIT_REJECTED if only_rejected else "Menunggu akun lain yang bebas",
+                                     tried_profiles=list(tried))
                 else:
                     last = (self.store.get_job(jid) or {}).get("error")
                     msg = (f"{last} Tidak ada akun lain yang bisa dipakai." if last
