@@ -266,6 +266,17 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 31. Setelan tidak diatur ulang kalau sudah sesuai + unggah gambar sekaligus (1.17.13)
+
+- Diperiksa di Flow asli: chip setelan = "Video · 720p · 10 dtk crop_9_16 x1" (tanpa model & mode Bahan/Frame);
+  di panel setiap pilihan punya `aria-checked`, slider durasi `input[type=range]` nilai = dtk − 3.
+- `toggle()` dan `_set_model()` memang sudah melewati pilihan yang sudah benar; yang selalu diatur ulang adalah
+  slider durasi (Home + panah kanan). Sekarang `_set_duration` keluar kalau durasi di chip sudah sama.
+- Input file Flow `multiple: true`, tetapi pemilih aset hanya memilih 1 aset per klik (klik/Ctrl/Shift semua tunggal;
+  aset aktif = `button.asset-item.asset-item-active`, nama aset = nama file). `upload_together` (bawaan true):
+  `_upload_many_via_picker` unggah semua sekaligus, tunggu nama file muncul & tak ada spinner, lalu `_choose_asset(nama)`
+  per gambar sesuai urutan (Bahan: buka ulang 'Tambahkan bahan'; Frame: slot Awal lalu Akhir).
+
 ## 30. Screenshot penolakan cocok dengan pesannya + teks asli Flow di log (1.17.12)
 
 - Bug: penolakan video (`FlowRejected`, terutama 'policy') tidak mengambil screenshot dan project langsung dihapus,

@@ -1028,7 +1028,10 @@ class FlowRunner:
         return found
 
     def _set_duration(self, seconds):
-        """Geser slider durasi pakai keyboard (Home lalu panah kanan) — divalidasi di Flow: 7x kanan = 10 dtk."""
+        """Geser slider durasi pakai keyboard (Home lalu panah kanan) — divalidasi di Flow: 7x kanan = 10 dtk.
+        Kalau durasi di chip setelan sudah sama, slider tidak disentuh."""
+        if self._read_duration() == seconds:
+            return
         off = int(self.ui.get("duration_offset", 3))
         slider = self._visible_css(self.ui["duration"])
         for attempt in range(3):
@@ -1241,6 +1244,92 @@ class FlowRunner:
                 return
         raise FlowError("Upload gambar tidak selesai dalam 60 detik.")
 
+    _ASSET_STATE_JS = """(names) => {
+        const p = [...document.querySelectorAll('.cdk-overlay-pane')].pop();
+        if (!p) return {open: false};
+        const items = [...p.querySelectorAll('button.asset-item, [role=option].asset-item')].map(b => (b.innerText || '').replace(/\\s+/g, ' '));
+        const has = n => items.some(t => t.includes(n) || (t.includes('…') && n.startsWith(t.split('…')[0].trim().split(' ').pop())));
+        return {open: true, found: names.map(has),
+                busy: p.querySelectorAll('mat-progress-spinner, [role=progressbar], mat-progress-bar').length};
+    }"""
+
+    def _upload_many_via_picker(self, paths):
+        """Unggah beberapa gambar sekaligus lewat 1 jendela pilih file, lalu tunggu semuanya selesai diproses Flow
+        (nama filenya muncul di pemilih aset dan tidak ada indikator unggah). Pemilih tetap terbuka."""
+        names = [Path(x).name for x in paths]
+        end = time.time() + 25
+        btn = None
+        while time.time() < end and btn is None:
+            self.accept_upload_consent()
+            btn = self._picker_upload_button()
+            if btn is None:
+                time.sleep(0.25)
+        if btn is None:
+            raise FlowError("Tombol 'Upload media' di jendela pemilih aset tidak ditemukan.")
+        for attempt in range(2):
+            try:
+                with self.p.expect_file_chooser(timeout=15000) as fc:
+                    btn.click()
+                    time.sleep(0.3)
+                    self.accept_upload_consent()
+                fc.value.set_files([str(x) for x in paths])
+                break
+            except Exception as e:
+                if attempt == 0 and self.accept_upload_consent():
+                    btn = self._picker_upload_button() or btn
+                    continue
+                raise FlowError(f"Gagal membuka jendela upload: {str(e).splitlines()[0]}")
+        self.log(f"{len(paths)} gambar diunggah sekaligus.")
+        end = time.time() + 90
+        ready_since = None
+        while time.time() < end:
+            self.check()
+            self.p.wait_for_timeout(400)
+            if self.accept_upload_consent():
+                continue
+            self.click_text(["Pangkas dan simpan", "Crop and save"], roles=("button",), timeout=0)
+            st = self.p.evaluate(self._ASSET_STATE_JS, names)
+            if not st.get("open"):
+                return  # pemilih tertutup sendiri
+            if all(st.get("found") or [False]) and not st.get("busy"):
+                ready_since = ready_since or time.time()
+                if time.time() - ready_since >= 0.8:  # stabil sebentar
+                    return
+            else:
+                ready_since = None
+        missing = [n for n, ok in zip(names, (st or {}).get("found") or []) if not ok]
+        raise FlowError("Upload gambar tidak selesai dalam 90 detik" + (f" ({', '.join(missing)})." if missing else "."))
+
+    def _choose_asset(self, name, timeout=20):
+        """Di pemilih aset yang terbuka: klik aset bernama `name` lalu 'Tambahkan ke perintah'."""
+        end = time.time() + timeout
+        while time.time() < end:
+            self.check()
+            self.accept_upload_consent()
+            items = self.p.locator(".cdk-overlay-pane").last.locator("button.asset-item")
+            idx = None
+            try:
+                texts = [" ".join(t.split()) for t in items.all_inner_texts()]
+                idx = next((i for i, t in enumerate(texts) if name in t), None)
+                if idx is None:  # nama panjang bisa terpotong "…"
+                    idx = next((i for i, t in enumerate(texts) if "…" in t and t.split("…")[0].split()
+                                and name.startswith(t.split("…")[0].split()[-1])), None)
+            except Exception:
+                pass
+            if idx is not None:
+                items.nth(idx).click()
+                self.p.wait_for_timeout(400)
+                confirm = self._picker_confirm()
+                if confirm is not None:
+                    confirm.click()
+                    for _ in range(32):
+                        if not self._picker_open():
+                            return
+                        self.p.wait_for_timeout(250)
+                    return
+            self.p.wait_for_timeout(400)
+        raise FlowError(f"Gambar '{name}' tidak ditemukan di pemilih aset Flow.")
+
     def _pause(self, key, default, why):
         """Jeda yang bisa diatur di Pengaturan (detik), tetap bisa dibatalkan."""
         try:
@@ -1267,6 +1356,28 @@ class FlowRunner:
             self.pause_after_upload()
 
     def _attach_images(self, mode, images):
+        images = list(images)
+        together = len(images) > 1 and self.cfg.get("upload_together", True)
+        if mode == "ingredients" and together:
+            # Semua gambar diunggah SEKALIGUS (input file Flow menerima banyak file) → proses unggah ±10 dtk per
+            # gambar berjalan bersamaan. Pemilih aset hanya bisa memilih 1 aset per klik, jadi tiap gambar
+            # dimasukkan ke prompt satu per satu berdasarkan nama filenya (urutan tetap).
+            imgs = images[:3]
+            self.click_css(self.ui["add_ingredient"], timeout=10000, what="tombol 'Tambahkan bahan'")
+            self._upload_many_via_picker(imgs)
+            for i, img in enumerate(imgs):
+                self.check()
+                if i:
+                    self.click_css(self.ui["add_ingredient"], timeout=10000, what="tombol 'Tambahkan bahan'")
+                self._choose_asset(Path(img).name)
+            return
+        if mode == "frames" and together:
+            self.click_css(self.ui["frame_start"], timeout=10000, what="slot frame 'Awal'")
+            self._upload_many_via_picker(images[:2])
+            self._choose_asset(Path(images[0]).name)
+            self.click_css(self.ui["frame_end"], timeout=10000, what="slot frame 'Akhir'")
+            self._choose_asset(Path(images[1]).name)
+            return
         if mode == "ingredients":
             for img in images[:3]:
                 self.check()

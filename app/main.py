@@ -131,7 +131,7 @@ SETTINGS_KEYS = [
     "app_name", "chrome_path", "flow_url", "demo_mode", "close_chrome_after", "keep_open_on_error",
     "generation_timeout_sec", "max_parallel", "credit_reset_time", "auto_detect_login", "headless", "video_dir", "default_model", "models", "default_duration_sec", "default_quality", "credit_cost", "default_credit_cost", "send_error_logs",
     "review_images", "images_per_account", "delete_flow_project", "skip_rejected_accounts",
-    "delay_after_upload_sec", "delay_before_generate_sec",
+    "delay_after_upload_sec", "delay_before_generate_sec", "upload_together",
 ]
 
 
