@@ -1251,6 +1251,9 @@ def login_done(pid: str):
         previous = worker.watch_logins.pop(pid, None)
         worker.auto_last.pop(pid, None)
         worker.finishing_logins.add(pid)
+        # login ulang = cara memulihkan akun yang sering ditolak Flow → hitungan rangkuman mulai dari 0 lagi
+        if prof.get("flow_rejects") or prof.get("flow_ok"):
+            store.update_profile(pid, flow_rejects=0, flow_ok=0, flow_reject_last=None, flow_relogin=time.time())
 
     def job():
         try:
@@ -1268,6 +1271,25 @@ def login_done(pid: str):
 
     threading.Thread(target=job, daemon=True).start()
     store.log(f"Menutup jendela login '{prof['name']}' lalu mengecek akun & kredit…", profile=prof["name"])
+    return {"ok": True}
+
+
+@app.post("/api/profiles/{pid}/reset-rejects")
+def reset_rejects(pid: str):
+    """Nolkan hitungan 'ditolak Flow' satu akun (rangkuman di halaman Akun)."""
+    with store.lock:
+        if not store.get_profile(pid):
+            raise HTTPException(404)
+        store.update_profile(pid, flow_rejects=0, flow_ok=0, flow_reject_last=None)
+    return {"ok": True}
+
+
+@app.post("/api/profiles/reset-rejects-all")
+def reset_rejects_all():
+    with store.lock:
+        for p in store.profiles:
+            if p.get("flow_rejects") or p.get("flow_ok"):
+                store.update_profile(p["id"], flow_rejects=0, flow_ok=0, flow_reject_last=None)
     return {"ok": True}
 
 

@@ -314,6 +314,14 @@
       </div>
     </div>
 
+    <div class="rej-card hidden" id="accRejects" aria-label="Rangkuman akun yang ditolak Flow">
+      <div class="rej-head">
+        <div><b>Akun yang sering ditolak Flow</b>
+          <p class="muted">Ditolak karena "aktivitas tidak biasa" atau server sibuk, diurutkan dari yang paling sering. Cara memulihkan: klik <b>Login ulang</b>, logout dari akun Google di Chrome yang terbuka, login lagi, lalu klik <b>Selesai login</b>. Hitungannya otomatis kembali ke 0.</p></div>
+        <button class="ghost-btn" data-action="reset-rejects-all">Nolkan semua</button>
+      </div>
+      <div class="rej-list" id="accRejList"></div>
+    </div>
     <div class="acc-list" id="accList"></div>
     <div class="empty small hidden" id="accEmpty"><b>Belum ada akun</b><span>Tambahkan minimal satu akun Flow untuk mulai.</span></div>
   </section>
@@ -504,6 +512,7 @@
             <li><b>↻ Generate ulang</b>: membuat video dari awal. <b>Memakai kredit lagi.</b></li>
             <li><b>Ditolak Flow</b>: baca pesannya, ubah prompt lewat <b>Edit prompt</b>, lalu generate ulang.</li>
             <li>Setelah berhasil, scene kembali ke nomornya dan bisa langsung digabung.</li>
+            <li>Sering ditolak "aktivitas tidak biasa"? Lihat rangkuman <b>Akun yang sering ditolak Flow</b> di halaman <b>Akun</b>, lalu klik <b>Login ulang</b>: logout dari akun Google, login lagi, lalu klik <b>Selesai login</b>.</li>
           </ul>
           <p class="tut-tip">Masih bingung? Klik <b>Kirim log</b> di menu samping supaya admin bisa membantu. Password tidak ikut terkirim.</p>
           </div>

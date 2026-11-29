@@ -473,6 +473,7 @@ class Worker:
                              step="Menunggu persetujuan gambar" if review else "Gambar jadi · menunggu video",
                              image_tried=[], image_rejects={}, error=None)
             S.log(f"Gambar scene jadi ({prof['name']}).", "success", jid, prof["name"])
+            self._note_flow(pid, ok=True)
         except ImageLimit as e:
             S.update_profile(pid, images_day=self.last_reset_boundary().timestamp(), image_limited=True)
             S.log(f"'{prof['name']}': {e} → pindah akun.", "warn", jid, prof["name"])
@@ -517,11 +518,25 @@ class Worker:
             master["status"] = "pending"
             self.store.save_meta()
 
+    def _note_flow(self, pid, ok):
+        """Hitungan per akun untuk rangkuman di halaman Akun: berapa kali Flow menolak (aktivitas tidak biasa /
+        server sibuk) dan berapa kali berhasil sejak hitungan terakhir direset (direset otomatis saat login ulang)."""
+        S = self.store
+        with S.lock:
+            p = S.get_profile(pid)
+            if not p:
+                return
+            if ok:
+                S.update_profile(pid, flow_ok=int(p.get("flow_ok") or 0) + 1)
+            else:
+                S.update_profile(pid, flow_rejects=int(p.get("flow_rejects") or 0) + 1, flow_reject_last=time.time())
+
     def _image_rejected(self, job, master, tried, prof, e, sess=None):
         """Flow menolak membuat gambar (aktivitas tidak biasa / server sibuk). Dulu job diulang langsung di akun
         yang sama tanpa batas dan tanpa log, sehingga scene yang sama berputar terus. Sekarang dicatat di log dan
         langsung pindah ke akun berikutnya; kalau semua akun sudah menolak, scene gagal dengan pesan jelas."""
         jid, pid, S = job["id"], prof["id"], self.store
+        self._note_flow(pid, ok=False)
         rejects = dict((S.get_job(jid) or job).get("image_rejects") or {})
         rejects[pid] = rejects.get(pid, 0) + 1
         reason = e.reason.split(" Video diulang")[0]  # pesan Flow untuk video → kalimat pertamanya saja
@@ -916,6 +931,7 @@ class Worker:
                 return "cancelled"
             lic.report(cfg, S, jid, status="selesai", account=prof["name"])
             S.log(f"Video selesai ({got}). Sisa kredit '{prof['name']}': {pf.get('credits')}", "success", jid, prof["name"])
+            self._note_flow(prof["id"], ok=True)
             if pf.get("depleted"):
                 S.log(f"Kredit '{prof['name']}' habis → akun ini dilewati sampai reset.", "warn", jid, prof["name"])
             return "ok"
@@ -933,6 +949,7 @@ class Worker:
                 # bukan salah prompt: dicoba ulang otomatis di akun ini; kalau sudah MAX_REJECTS kali, pindah akun
                 S.update_job(jid, error=e.reason)
                 S.log(e.reason, "warn", jid, prof["name"])
+                self._note_flow(prof["id"], ok=False)
                 return "retry"
             if self._finish_job(jid, status="failed", step="Ditolak Flow" if e.kind == "policy" else "Gagal",
                                 error=e.reason, finished=time.time()):

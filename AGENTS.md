@@ -266,6 +266,15 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 22. Rangkuman akun yang ditolak Flow (1.17.7)
+
+- Per akun di `profiles.json`: `flow_rejects` (+1 tiap `FlowRejected` unusual/busy di gambar maupun video),
+  `flow_reject_last`, `flow_ok` (+1 tiap gambar scene/video berhasil). Lewat `Worker._note_flow(pid, ok)`.
+- Halaman Akun: kotak `#accRejects` (urut paling sering ditolak) dengan tombol Login ulang/Selesai login dan
+  nolkan per akun (`POST /api/profiles/{pid}/reset-rejects`) atau semua (`/api/profiles/reset-rejects-all`);
+  kartu akun memberi label "Ditolak Flow Nx". **Selesai login** otomatis menolkan hitungan akun itu, karena
+  logout lalu login lagi adalah cara pemilik memulihkan akun yang ditolak.
+
 ## 21. Cache Chrome dibersihkan setiap selesai (1.17.6)
 
 - `ChromeSession.close()` → `chrome.clear_profile_cache()` setelah proses Chrome benar-benar berhenti: menghapus
