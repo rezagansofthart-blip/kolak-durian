@@ -274,6 +274,11 @@ menambal file secara otomatis.
 - `FlowRunner.snap()` menyimpan PNG di `last_shot` tepat sebelum `FlowRejected` (video & gambar, sebelum
   `cleanup_project`). `worker._save_shot(jid, runner, sess)` selalu menimpa `error_<jid>.png`.
 - `FlowRejected.text` = teks kartu asli dari Flow; `worker._log_flow_text` mencatatnya ("Pesan asli dari Flow: …").
+- **Bug besar `new_project`**: Flow membuka project lewat pushState (tanpa muat ulang), dan `page.url` Playwright (sync)
+  hanya diperbarui saat ada panggilan ke browser. Loop tunggu `/project/` memakai `time.sleep`, jadi URL tidak pernah
+  berubah → langkah "Membuat project baru" selalu menunggu batas 30 dtk, dan `project_url` = None sehingga
+  **hapus project otomatis tidak pernah jalan** (log pemilik: 0 kali dari ±500 video/gambar). Sekarang
+  `page.wait_for_timeout(200)`. Pelajaran: loop yang hanya membaca `page.url` WAJIB memakai `wait_for_timeout`.
 
 ## 29. Unggah gambar lebih cepat + tidak salah pilih gambar lama (1.17.11)
 

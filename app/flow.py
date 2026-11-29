@@ -765,7 +765,10 @@ class FlowRunner:
         end = time.time() + 30
         while "/project/" not in self.p.url and time.time() < end:
             self.check()
-            time.sleep(0.25)
+            # BUKAN time.sleep: Flow membuka project tanpa memuat ulang halaman (pushState), dan page.url di
+            # Playwright (sync) baru diperbarui saat ada panggilan ke browser. Dengan time.sleep alamatnya tidak
+            # pernah berubah, jadi dulu langkah ini selalu menunggu sampai batas 30 dtk.
+            self.p.wait_for_timeout(200)
         self.project_url = self.p.url if "/project/" in self.p.url else None
         self.dismiss_popups()
         if not self.visible(self.ui["prompt"], timeout=30000):
