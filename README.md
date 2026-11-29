@@ -7,7 +7,9 @@ Aplikasi lokal (Windows) untuk generate video di Google Flow secara otomatis den
 - Dashboard lokal: Text / Frames / Ingredients to Video, 16:9 / 9:16, durasi 1–15 detik (1–2 detik dibuat 3 detik lalu dipotong otomatis), kualitas generate 360p (hemat kredit) atau 720p, unduhan 720p/1080p/4K, selalu x1
 - Chrome headless per akun, beberapa generate berjalan bersamaan
 - Impor project ZIP Story Creator (manifest 1.0): semua scene langsung masuk antrean, Master Reference + storyboard dipasang otomatis
-- Gabung video scene 1..N jadi satu file (ffmpeg): putar/unduh langsung dari dashboard
+- Penahan gambar sebelum video: tinjau/setujui/tolak board per scene, buat ulang master proyek dengan prompt baru
+- Gabung video scene 1..N jadi satu file (ffmpeg) otomatis setelah semua scene selesai; hasil disalin ke `Downloads/kolakdurian-drop/merges` + file `<proyek>.done.json`
+- Antre satu proyek dalam satu waktu untuk multi-ZIP, retry job dari kondisi apa pun, dan salinan board tetap di `data/images/<proyek>/scene_XX.png`
 - Cek kredit otomatis; akun yang kreditnya habis dilewati sampai jadwal reset
 - Login akun terdeteksi otomatis
 

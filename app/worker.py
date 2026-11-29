@@ -9,7 +9,8 @@ from urllib.parse import urlparse
 from datetime import datetime, timedelta
 
 from . import chrome
-from .merge import downscale_video, trim_video
+from .merge import current_project, downscale_video, maybe_auto_merge, trim_video
+from .project_images import stable_image
 from .store import RUNNING_STATES, safe_name
 from . import license as lic
 from .flow import (
@@ -152,7 +153,30 @@ class Worker:
             return jid in self.cancel_ids
 
     def _finish_cancelled(self, jid):
-        self.store.update_job(jid, status="cancelled", step="Dibatalkan", error=None, finished=time.time())
+        with self.store.lock:
+            job = self.store.get_job(jid)
+            if job and job.get("retry_requested"):
+                self.store.reset_for_retry(jid, job.get("retry_prompt"), job.get("retry_image_prompt"))
+                self.cancel_ids.discard(jid)
+                self.store.log("Job diantrekan ulang setelah dihentikan.", "warn", jid)
+                return
+            self.store.update_job(jid, status="cancelled", step="Dibatalkan", error=None, finished=time.time())
+            self.cancel_ids.discard(jid)
+
+    def request_retry(self, jid, prompt=None, image_prompt=None):
+        """Minta job yang sedang berjalan diulang; worker yang menyelesaikan saat aman."""
+        with self.store.lock:
+            job = self.store.get_job(jid)
+            if not job or not self.job_active(jid):
+                return False
+            fields = {"retry_requested": True, "step": "Mengulang…"}
+            if prompt is not None:
+                fields["retry_prompt"] = prompt
+            if image_prompt is not None:
+                fields["retry_image_prompt"] = image_prompt
+            self.store.update_job(jid, **fields)
+            self.cancel_ids.add(jid)
+            return True
 
     def _finish_job(self, jid, **fields):
         """Simpan hasil atau pembatalan sebagai satu perubahan status."""
@@ -202,6 +226,7 @@ class Worker:
             try:
                 self._watch_login_windows()
                 self._daily_reset()
+                maybe_auto_merge(self.store, self.get_cfg(), self.store.dir)
             except Exception:
                 pass
             time.sleep(1)
@@ -247,6 +272,10 @@ class Worker:
         if changed:
             self.store.log(f"Reset kredit: {', '.join(changed)} aktif lagi.", "success")
 
+    def _current_project(self):
+        """Project yang sedang dikerjakan (lihat merge.current_project)."""
+        return current_project(self.store, self.get_cfg())
+
     def _claim(self, slot):
         """Ambil 1 tugas/job + kunci akunnya secara atomik supaya 2 slot tidak memakai akun yang sama."""
         with self.claim_lock, self.store.lock:
@@ -275,9 +304,12 @@ class Worker:
                         return ("task", pid, item)
             # 2) job video
             queued = sorted((j for j in self.store.jobs if j["status"] == "queued"), key=lambda j: j["created"])
+            current_project = self._current_project()
             for job in queued:
                 jid = job["id"]
                 if self.job_active(jid):
+                    continue
+                if current_project and job.get("project_id") and job["project_id"] != current_project:
                     continue
                 if job.get("image_status") == "review":
                     continue  # menunggu pengguna menyetujui gambar
@@ -391,6 +423,13 @@ class Worker:
             self.store.log("Tidak ada akun dengan jatah gambar tersisa.", "error", jid)
         return None
 
+    def _publish_image(self, project_id, name, source, job_id=None, profile=None):
+        """Salinan nama tetap; kegagalan salin tidak boleh menggagalkan job."""
+        try:
+            stable_image(self.store, project_id, name, source)
+        except Exception as e:
+            self.store.log(f"Gagal menyalin gambar tetap {name}: {e}", "warn", job_id, profile)
+
     def _process_image(self, job, pid, slot):
         """Buat gambar scene (dan gambar master kalau belum ada) di akun yang sudah dikunci."""
         jid = job["id"]
@@ -437,6 +476,7 @@ class Worker:
             if master is not None:
                 if master.get("status") == "done" and self._master_file_ok(master):
                     master_file = master["file"]
+                    self._publish_image(project, "master", uploads / master_file, jid, prof["name"])
                 elif not master.get("prompt"):
                     raise RuntimeError("File gambar master dari ZIP tidak ditemukan. Impor ulang ZIP proyek ini.")
                 else:
@@ -446,6 +486,7 @@ class Worker:
                     make(master["prompt"], photos[:3], uploads / name, "Membuat gambar master")
                     master.update(status="done", file=name, error=None)
                     S.save_meta()
+                    self._publish_image(project, "master", uploads / name, jid, prof["name"])
                     S.log("Gambar master selesai dan dipakai untuk semua scene.", "success", jid, prof["name"])
                     master_file = name
             name = f"zipimg_{jid}_{uuid.uuid4().hex[:6]}.png"
@@ -473,6 +514,8 @@ class Worker:
                              step="Menunggu persetujuan gambar" if review else "Gambar jadi · menunggu video",
                              image_tried=[], image_rejects={}, error=None)
             S.log(f"Gambar scene jadi ({prof['name']}).", "success", jid, prof["name"])
+            self._publish_image(project, job.get("scene_id") or f"scene_{int(job.get('scene_order') or 0):02d}",
+                                uploads / name, jid, prof["name"])
         except ImageLimit as e:
             S.update_profile(pid, images_day=self.last_reset_boundary().timestamp(), image_limited=True)
             S.log(f"'{prof['name']}': {e} → pindah akun.", "warn", jid, prof["name"])

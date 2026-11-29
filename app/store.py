@@ -53,6 +53,7 @@ class Store:
         self.dir.mkdir(parents=True, exist_ok=True)
         (self.dir / "videos").mkdir(exist_ok=True)
         (self.dir / "uploads").mkdir(exist_ok=True)
+        (self.dir / "images").mkdir(exist_ok=True)
         (self.dir / "profiles").mkdir(exist_ok=True)
         (self.dir / "screenshots").mkdir(exist_ok=True)
         self.lock = threading.RLock()
@@ -212,6 +213,55 @@ class Store:
                 j.update(fields)
                 self.save(force_backup=important)
             return j
+
+    def reset_for_retry(self, jid, prompt=None, image_prompt=None):
+        """Kembalikan job ke antrean dari kondisi apa pun (termasuk yang nyangkut).
+
+        Tahap gambar diulang kalau job masih menunggu gambar; kalau gambar sudah
+        disetujui, hanya video yang diulang supaya tidak membuang gambar bagus.
+        """
+        with self.lock:
+            job = self.get_job(jid)
+            if not job:
+                return None
+            fields = dict(status="queued", step="Menunggu antrean", error=None, steps_done=[],
+                          tried_profiles=[], created=time.time(), started=None, finished=None,
+                          screenshot=None, retry_requested=False, retry_prompt=None,
+                          retry_image_prompt=None, demo=False, prompt_draft=None,
+                          profile_id=None, profile_name=None, image_profile_id=None,
+                          image_profile_name=None, credits_after=None, cost=None,
+                          resolution_got=None, slot=None)
+            if prompt is not None and prompt != job.get("prompt"):
+                history = list(job.get("prompt_history") or [])
+                if job.get("prompt"):
+                    history.append(job["prompt"])
+                fields.update(prompt=prompt, prompt_history=history[-10:])
+            if image_prompt is not None:
+                fields["image_prompt"] = image_prompt
+            if job.get("kind") == "image":
+                fields.update(image_file=None, image_size=None, image_seconds=None)
+            elif job.get("image_prompt") and job.get("image_status") in {"pending", "review"}:
+                # gambar belum disetujui → ulang gambarnya, video belum pernah dibuat
+                fields.update(image_status="pending", image_tried=[], image_rejects={},
+                              video_file=None, downloaded_path=None, downloaded_source=None,
+                              flow_video_ready=False, project_url=None)
+            elif job.get("image_status") == "review":
+                # board dari ZIP menunggu persetujuan; tetap ditahan sampai disetujui
+                fields["step"] = "Menunggu persetujuan gambar"
+            else:
+                # gambar sudah final; ulang video saja
+                fields.update(video_file=None, downloaded_path=None, downloaded_source=None,
+                              flow_video_ready=False, project_url=None)
+            self.update_job(jid, **fields)
+            return self.get_job(jid)
+
+    def next_project_seq(self):
+        """Nomor urut impor untuk mode satu proyek dalam satu waktu."""
+        with self.lock:
+            seq = int(self.meta.get("project_seq_counter") or 0) + 1
+            self.meta["project_seq_counter"] = seq
+            self.save_meta()
+            return seq
 
     def cancel_jobs(self, running_states):
         """Batalkan semua job antre sekaligus (satu kali simpan, bukan per job).
