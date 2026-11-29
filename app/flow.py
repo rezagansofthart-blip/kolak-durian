@@ -147,8 +147,8 @@ DEFAULT_UI = {
     "submit": ("button.generate-icon-button, button[aria-label='Mulai pembuatan'], "
                "button[aria-label='Start generation'], button[aria-label='Start creating']"),
     "insufficient": "button[aria-label='Peringatan poin tidak cukup'], button[aria-label*='not enough' i], button[aria-label*='insufficient' i]",
-    "frame_start": "button[aria-label='Awal'], button[aria-label='Start'], button[aria-label='First']",
-    "frame_end": "button[aria-label='Akhir'], button[aria-label='End'], button[aria-label='Last']",
+    "frame_start": "div.frame-trigger button.empty-chip:has-text('Awal'), div.frame-trigger button.empty-chip:has-text('Start'), button[aria-label='Awal'], button[aria-label='Start'], button[aria-label='First']",
+    "frame_end": "div.frame-trigger button.empty-chip:has-text('Akhir'), div.frame-trigger button.empty-chip:has-text('End'), button[aria-label='Akhir'], button[aria-label='End'], button[aria-label='Last']",
     "add_ingredient": "button[aria-label='Tambahkan bahan ke kotak perintah'], button[aria-label='Add ingredients to the prompt box'], button[aria-label*='Add ingredient' i], button[aria-label*='Tambahkan bahan' i]",
     "add_to_prompt": ["Add to prompt", "Tambahkan ke perintah", "Tambahkan ke kotak perintah", "Add to prompt box"],
     "upload_media": ["Upload media", "Upload"],
@@ -1317,9 +1317,17 @@ class FlowRunner:
             except Exception:
                 pass
             if idx is not None:
+                # Di Flow asli (diuji Nov 2026) klik aset LANGSUNG memasukkannya ke prompt dan menutup pemilih;
+                # tombol 'Tambahkan ke perintah' hanya diklik kalau pemilih masih terbuka.
                 items.nth(idx).click()
-                self.p.wait_for_timeout(400)
-                confirm = self._picker_confirm()
+                confirm = None
+                for _ in range(10):  # Bahan: langsung masuk & pemilih tertutup; Frame: perlu 'Tambahkan ke perintah'
+                    self.p.wait_for_timeout(200)
+                    if not self._picker_open():
+                        return
+                    confirm = self._picker_confirm()
+                    if confirm is not None:
+                        break
                 if confirm is not None:
                     confirm.click()
                     for _ in range(32):

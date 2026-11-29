@@ -276,6 +276,12 @@ menambal file secara otomatis.
   aset aktif = `button.asset-item.asset-item-active`, nama aset = nama file). `upload_together` (bawaan true):
   `_upload_many_via_picker` unggah semua sekaligus, tunggu nama file muncul & tak ada spinner, lalu `_choose_asset(nama)`
   per gambar sesuai urutan (Bahan: buka ulang 'Tambahkan bahan'; Frame: slot Awal lalu Akhir).
+- Diuji di Flow asli dengan 2 file dipilih sekaligus: nama file muncul 0,14 dtk (spinner 3), selesai bersamaan 11,75 dtk.
+  **Mode Bahan: klik aset LANGSUNG masuk prompt & pemilih tertutup** (tanpa tombol konfirmasi; aset yang sudah masuk
+  tidak tampil lagi saat dibuka ulang). **Mode Frame**: dialog "Pilih gambar bingkai", klik aset hanya menandai,
+  tombol "Tambahkan ke perintah" muncul ±0,1 dtk → `_choose_asset` menangani keduanya.
+- **Bug lama mode Frame**: slot Awal/Akhir di Flow asli = `div.frame-trigger > button.empty-chip` (teks, tanpa
+  aria-label) → selektor lama `button[aria-label='Awal']` tidak pernah cocok. Selektor `frame_start/frame_end` diperbaiki.
 
 ## 30. Screenshot penolakan cocok dengan pesannya + teks asli Flow di log (1.17.12)
 
