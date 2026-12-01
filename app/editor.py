@@ -87,6 +87,7 @@ def _uploaded_scenes(folder, state):
             **{name: asset[name] for name in ("order", "name", "duration", "width", "height", "has_audio", "fps")},
             "scene_id": None, "job_id": f"editor-{asset['id']}", "added": True,
             "path": source, "preview_path": preview,
+            "mono": bool(asset.get("mono")),   # suara mono → disalin ke kiri & kanan saat ekspor (tidak -3 dB)
         }
 
 

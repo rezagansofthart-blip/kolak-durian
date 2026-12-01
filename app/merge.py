@@ -269,12 +269,15 @@ def trim_video(path, seconds, cfg=None):
         raise MergeError("ffmpeg tidak ditemukan.")
     path = Path(path)
     tmp = path.with_name(path.stem + ".trim" + path.suffix)
-    _run_ffmpeg([ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", str(path), "-t", f"{float(seconds):.3f}",
-                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
-                 "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(tmp)], timeout=300)
-    if not tmp.is_file() or tmp.stat().st_size == 0:
-        raise MergeError("ffmpeg tidak menghasilkan file.")
-    tmp.replace(path)
+    try:   # ffmpeg gagal/timeout → file sementara tidak tertinggal di folder video
+        _run_ffmpeg([ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", str(path), "-t", f"{float(seconds):.3f}",
+                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+                     "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(tmp)], timeout=300)
+        if not tmp.is_file() or tmp.stat().st_size == 0:
+            raise MergeError("ffmpeg tidak menghasilkan file.")
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def downscale_video(path, height, cfg=None):
@@ -284,10 +287,13 @@ def downscale_video(path, height, cfg=None):
         raise MergeError("ffmpeg tidak ditemukan.")
     path = Path(path)
     tmp = path.with_name(path.stem + ".small" + path.suffix)
-    _run_ffmpeg([ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", str(path),
-                 "-vf", f"scale=-2:{int(height)}", "-c:v", "libx264", "-preset", "veryfast",
-                 "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
-                 "-movflags", "+faststart", str(tmp)], timeout=300)
-    if not tmp.is_file() or tmp.stat().st_size == 0:
-        raise MergeError("ffmpeg tidak menghasilkan file.")
-    tmp.replace(path)
+    try:
+        _run_ffmpeg([ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", str(path),
+                     "-vf", f"scale=-2:{int(height)}", "-c:v", "libx264", "-preset", "veryfast",
+                     "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
+                     "-movflags", "+faststart", str(tmp)], timeout=300)
+        if not tmp.is_file() or tmp.stat().st_size == 0:
+            raise MergeError("ffmpeg tidak menghasilkan file.")
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)

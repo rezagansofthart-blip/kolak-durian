@@ -266,6 +266,45 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 35. Perbaikan hasil audit (1.18.1)
+
+Audit menyeluruh (laporan Gemini, setiap temuan dicek ulang ke kode + diuji). Yang diperbaiki:
+
+- **Schema 2.0 / worker**: kunci referensi & master diambil ULANG di setiap percobaan `_process` (dulu dilepas
+  saat pindah akun → video dibuat tanpa referensi); `ImageLimit` di `_run_on_profile` = pindah akun;
+  `Store.__init__` mengembalikan `image_refs`/`image_masters` "running" ke "pending" (dulu scene lain menunggu
+  selamanya setelah aplikasi ditutup); `_image_failed(master_failed=)` hanya menggagalkan master kalau yang gagal
+  memang pembuatan master; master `attach_master` untuk scene tanpa gambar scene dibuat di tahap video
+  (`_v2_master`, kunci `owner` seperti referensi).
+- **Edit gambar kartu**: batas `max_video_inputs` (dulu tertulis 3 → 8 slot 1.18.0 ditolak 422); gambar scene
+  dicari dari posisinya (`_edited_scene_image`, bukan `names[-1]` yang bisa master/foto wajah); `custom_images`
+  = susunan pengguna tidak disusun ulang worker saat Generate ulang (direset saat gambar scene baru / riwayat).
+- **Tinjau gambar**: syarat `_reviewing()` = `image_status review` + `status queued` (API & UI); edit prompt saat
+  tinjau boleh; "Simpan & setujui" = `retry` saat tinjau (simpan prompt + setujui). `_reset_failed_inputs` dipakai
+  retry/buat ulang gambar; buat ulang gambar & pilih dari riwayat mengecek lisensi.
+- **Flow**: `_image_limit_hit(prompt)` membaca halaman TANPA kotak isian & tanpa teks prompt (dulu prompt
+  "try again tomorrow"/"kuota" = batas gambar palsu); project kosong dihapus sebelum `ImageLimit`.
+- **Chrome**: port CDP sesi lewat `_free_port` + `_SESSION_PORTS` (dulu Chrome yang dibiarkan terbuka setelah
+  error memegang port → sesi berikutnya tersambung ke akun lain); startup gagal → `close()`.
+- **Keamanan lokal**: middleware `local_only` — semua `/api/*` wajib Host 127.0.0.1/localhost; POST/PUT/PATCH/DELETE
+  menolak Origin asing atau `Sec-Fetch-Site` selain same-origin/none (dulu situs web mana pun bisa memanggil
+  `/api/jobs/delete-all`, `/api/quit`, `/api/uninstall`). Python/PowerShell (tanpa header) tetap lolos.
+- **Lisensi**: perangkat yang terakhir DITOLAK tetap ditolak saat server tak terjangkau > 1 hari; umur cache negatif
+  (jam dimundurkan) → cek server. Fail-open untuk perangkat baru tetap (rancangan pemilik).
+- **Satu instans**: mutex Windows `Local\KolakDurian_App` di `__main__` sebelum `app.main` diimpor (worker mulai
+  saat impor); server gagal mulai → keluar dengan pesan.
+- **Lainnya**: `safejson._drop` hanya menghapus `.tmp` > 60 dtk (dulu tulis paralel gagal FileNotFoundError);
+  caption: token tanpa spasi disambung (jalan-jalan, Rp50.000, 10:30), waktu monoton lintas segmen, kata pembuka
+  naskah tampil sebelum kata pertama; klip unggahan membawa `mono`; file `.trim/.small` merge dibersihkan;
+  validasi Pengaturan (`SETTING_RANGES`); uninstall mengizinkan placeholder OneDrive; `PASANG` butuh Python 3.10.
+- **Server `server/kt/`** (unggah manual lewat cPanel, protokol aplikasi tidak berubah): satu token CSRF per sesi
+  untuk semua POST admin (disisipkan otomatis ke `<form method="post">` lewat output buffer), cookie sesi
+  HttpOnly + SameSite=Lax (+Secure saat HTTPS), batas login 5x salah/IP → 10 menit, `session_regenerate_id`,
+  OTP paling cepat 2 menit sekali & maks. 5/jam, validasi email, `gzdecode` dibatasi 32 MB (gzip bomb).
+- **Tidak diubah (perlu uji Windows / keputusan pemilik)**: installer `.iss` (DataParam, CloseOldApp), validasi URL
+  & SHA-256 updater (butuh server mengirim sha256), urutan `migrate.import_old`, fallback `uninstall_ui`,
+  `taskkill /T` di `ChromeSession.close`, batas path `kill_profile_chromes` (nama profil panjang tetap).
+
 ## 34. Schema 2.0: referensi per scene sampai 8 gambar (1.18.0)
 
 - `manifest.schema_version` "1.0" (tetap diterima, tidak berubah) atau "2.0" (`import_zip.SCHEMAS`).
