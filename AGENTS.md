@@ -113,7 +113,7 @@ app/
                   Folder login akun (`data/profiles/profile_*`) TIDAK BOLEH dihapus otomatis kecuali
                   tercatat di `meta.pending_profile_delete` (akun yang sengaja dihapus user). Folder
                   lain yang tidak ada di daftar akun dikembalikan sebagai akun (`cleanup_orphan_profiles`).
-  import_zip.py   impor project ZIP Story Creator (manifest.json, schema_version "1.0")
+  import_zip.py   impor project ZIP Story Creator (manifest.json, schema_version "1.0" / "2.0")
   merge.py        gabung video per project (ffmpeg bawaan dari imageio-ffmpeg), trim, downscale 360p
   license.py      klien server lisensi: cek izin, aktivasi kode, laporan prompt diam-diam
   paths.py        lokasi folder data + gabungan config bawaan & milik pengguna
@@ -265,6 +265,36 @@ menambal file secara otomatis.
   `ui["claim_buttons"]` ("Klaim poin bonus", "Claim bonus points", ...) pada pop-up yang membicarakan poin, lalu
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
+
+## 34. Schema 2.0: referensi per scene sampai 8 gambar (1.18.0)
+
+- `manifest.schema_version` "1.0" (tetap diterima, tidak berubah) atau "2.0" (`import_zip.SCHEMAS`).
+- `references`: daftar `{id, kind, image | prompt}` (maks. 60; `kind` character/location/property/product/style/other;
+  id `[A-Za-z0-9_-]`, tidak boleh dobel). `image` = file di ZIP; `prompt` = .txt → gambar dibuat di Flow SEKALI per
+  proyek lalu langsung dipakai semua scene yang merujuknya (tanpa tahap persetujuan).
+- Per scene: `references` (id), `scene_image` storyboard/keyframe/none (bawaan none untuk text, selain itu storyboard),
+  `attach_master` (bawaan false), `input_mode` per scene (bawaan `generation.input_mode`). Aturan: text = tanpa gambar;
+  frames = wajib gambar scene, referensi hanya dipakai membuat gambar scene; ingredients = referensi + gambar scene +
+  master. Total lampiran per video/gambar ≤ `max_video_inputs` (bawaan 8, rentang 1–14; diuji di Flow: kotak prompt
+  Omni 1.2 Flash menerima 8 bahan). Pemeriksaan "ingredients wajib master" proyek hanya untuk 1.0.
+- Data: `meta.image_refs[project_id][ref_id] = {kind,prompt,file,status,error,orientation,source,library}`;
+  `meta.ref_library[kind|id|orientation|sha(prompt)] = file` → ZIP bagian berikutnya dengan id + prompt PERSIS sama
+  memakai ulang gambar (source "library"). Job 2.0: `schema`, `ref_ids`, `scene_image`, `attach_master`, `mode`.
+- 2.0 menolak `reference_photos` (pesan: pakai `references` kind character/product). Gambar referensi dari prompt
+  dibuat tanpa lampiran, rasio = aspect_ratio proyek; master hanya dibuat kalau ada scene dengan attach_master.
+- Worker: `_refs_blocked` (tunggu referensi / gagalkan job kalau referensinya gagal), `_claim_refs`/`_release_refs`
+  (satu referensi hanya dibuat satu slot), `_ensure_refs` (nama file `zr<acak10>_<id>.png`: bagian unik DI DEPAN
+  supaya nama terpotong tetap unik), `_v2_video_images` (urutan: referensi sesuai urutan scene → gambar scene → master).
+  "Ulangi" mengembalikan referensi yang gagal ke pending.
+- Flow: `add_ingredients()` unggah semua sekaligus (1 dialog file) lalu `_choose_asset` per nama sesuai urutan.
+  Cocokan awalan untuk nama terpotong "…" hanya dipakai kalau cocok TEPAT 1 aset (lebih baik gagal daripada salah gambar).
+- Bersihkan/edit kartu: `protected_uploads()` menjaga master + referensi + pustaka milik proyek yang masih ada;
+  Bersihkan membuang data referensi & pustaka milik proyek yang sudah dihapus.
+- Dialog "Edit prompt" kartu ingredients 2.0: 8 slot (4 per baris, ubin ringkas); server menerima sampai
+  `max_video_inputs`. Kartu manual (bukan ZIP) tetap 3 bahan di form Buat video.
+- Uji: `/tmp/v2test` (parse 20 kasus, alur demo + pustaka antar-ZIP, Bersihkan, UI 8 slot, 8 gambar di tiruan Flow
+  = 1x unggah ±10 dtk urutan benar). Di Flow asli: nama aset di DOM utuh (tanpa "…"); unggah dari sesi AI diblokir
+  kecuali chat dalam mode persetujuan otomatis.
 
 ## 33. Jendela aplikasi tanpa pop-up Google Translate (1.17.15)
 

@@ -301,7 +301,7 @@ function renderZip() {
   [$(".mode-picker"), $(".prompt-field"), $("#attachBox"), ...$$("#composer .opt").filter((o) => !$('.seg[data-name="quality"]', o))]
     .forEach((el) => { el.classList.toggle("zip-off", !!p); el.inert = !!p; });
   $("#zipText").innerHTML = p
-    ? `<b>${esc(p.title)}</b><span>${p.scenes} scene · ${p.videos} video${p.image_scenes ? ` · ${p.image_scenes} gambar dibuat di Flow${p.master_prompt ? " + master" : ""}` : ""}${p.reference_photos ? ` · ${p.reference_photos} foto wajah/produk dilampirkan` : ""} · ${esc(p.aspect_ratio)} · ${p.duration_min && p.duration_min !== p.duration_max ? `${p.duration_min}–${p.duration_max}` : p.duration} dtk. Siap masuk antrean.</span>`
+    ? `<b>${esc(p.title)}</b><span>${p.scenes} scene · ${p.videos} video${p.image_scenes ? ` · ${p.image_scenes} gambar dibuat di Flow${p.master_prompt ? " + master" : ""}` : ""}${p.reference_photos ? ` · ${p.reference_photos} foto wajah/produk dilampirkan` : ""}${p.references ? ` · ${p.references} gambar referensi${p.references_prompt ? ` (${p.references_prompt} dibuat di Flow)` : ""} · maks. ${p.max_inputs} gambar per video` : ""} · ${esc(p.aspect_ratio)} · ${p.duration_min && p.duration_min !== p.duration_max ? `${p.duration_min}–${p.duration_max}` : p.duration} dtk. Siap masuk antrean.</span>`
     : "<b>Proyek ZIP</b><span>Pilih atau seret ZIP dari skill Story Creator atau Affiliator TikTok.</span>";
   renderSummary();
 }
@@ -776,8 +776,14 @@ $("#approveAll").addEventListener("click", async () => {
 // Slot gambar dialog edit: { name } = gambar lama di uploads, { file, url } = gambar baru, null = kosong
 const sceneImg = { slots: [], pick: 0, changed: false };
 
+const MAX_INGREDIENTS = 8;  // = max_video_inputs bawaan (batas bahan Omni di Flow, diuji Nov 2026)
 function sceneImageLabels(job) {
-  return MODES[job.mode]?.slots || [];
+  const base = MODES[job.mode]?.slots || [];
+  if (job.mode !== "ingredients") return base;
+  // kartu schema 2.0 bisa berisi sampai 8 gambar → jangan sampai gambar ke-4 dst. hilang saat disimpan
+  const have = (Array.isArray(job.images) ? job.images : []).length;
+  const n = Math.min(MAX_INGREDIENTS, Math.max(base.length, have, job.schema === "2.0" ? MAX_INGREDIENTS : 0));
+  return Array.from({ length: n }, (_, i) => `Bahan ${i + 1}`);
 }
 
 function freeSceneImagePreviews() {
@@ -794,7 +800,8 @@ function renderSceneImages() {
     ? "Klik gambar untuk mengganti. Frame awal wajib, frame akhir opsional."
     : "Klik gambar untuk mengganti, ✕ untuk menghapus. Minimal 1 gambar.");
   setT("#sceneImageCount", `${sceneImg.slots.filter(Boolean).length}/${labels.length}`);
-  $("#sceneImageSlots").style.gridTemplateColumns = `repeat(${labels.length},1fr)`;
+  $("#sceneImageSlots").style.gridTemplateColumns = `repeat(${Math.min(labels.length, 4)},1fr)`;
+  $("#sceneImageSlots").classList.toggle("many", labels.length > 4);
   $("#sceneImageSlots").innerHTML = labels.map((label, i) => {
     const slot = sceneImg.slots[i];
     if (slot) {
