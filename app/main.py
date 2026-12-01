@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import chrome
 from .editor import VideoEditor
+from .flow import DEFAULT_UI
 from .import_zip import MAX_PROMPT_BYTES, ZipImportError, parse_zip, queue_project
 from .import_zip import max_inputs as import_max_inputs
 from .merge import MergeError, ffmpeg_bin, merge_projects, plan_project, run_merge
@@ -191,10 +192,11 @@ def state(view: str = ""):
     with store.lock:
         profile_ids = {p["id"] for p in store.profiles}
         jobs = sorted((dict(j, can_redownload=can_redownload(j) and j.get("profile_id") in profile_ids)
-                       for j in store.jobs), key=lambda j: j["created"], reverse=True)
+                       for j in store.jobs if j.get("kind") != "image"),
+                      key=lambda j: j["created"], reverse=True)
         merges = sorted((dict(m) for m in store.merges), key=lambda m: m["created"], reverse=True)
         running = set(worker.running_jobs())
-        running_profiles = {j.get("profile_id") for j in jobs if j["id"] in running}
+        running_profiles = {j.get("profile_id") for j in store.jobs if j["id"] in running}
         profiles = [dict(p, login_open=chrome.login_running(p["id"]), watching=p["id"] in worker.watch_logins,
                          in_use=p["id"] in worker.busy_profiles and p["id"] in running_profiles,
                          cleaning=worker.cleaning.get(p["id"]))
@@ -592,6 +594,17 @@ def retry_job(jid: str, payload: Optional[dict] = Body(default=None)):
             raise HTTPException(409, "Video sedang dipakai dalam penggabungan atau Editor Video.")
         if j.get("manual_scene"):
             raise HTTPException(409, "Lepas klip manual dari proyek sebelum generate ulang.")
+        if j.get("kind") == "image":
+            if j.get("image_file"):
+                try:
+                    (DATA / "uploads" / Path(j["image_file"]).name).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            store.update_job(jid, status="queued", step="Menunggu antrean", error=None, steps_done=[],
+                             tried_profiles=[], created=time.time(), started=None, finished=None,
+                             screenshot=None, image_file=None, image_size=None, image_seconds=None,
+                             demo=False)
+            return {"ok": True}
         replacement = payload.get("prompt", j.get("prompt_draft")) if payload is not None else j.get("prompt_draft")
         prompt = scene_prompt_text(replacement) if replacement is not None else j.get("prompt")
         history = list(j.get("prompt_history") or [])
@@ -859,6 +872,123 @@ def use_image_from_history(jid: str, payload: dict = Body(...)):
                          step="Menunggu persetujuan gambar" if review else "Gambar dipilih · menunggu video",
                          tried_profiles=[])
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ job gambar mandiri (API)
+# Dipakai pipeline ZIP Story Creator: buat master + storyboard lewat Flow sebelum
+# ZIP diimpor. Job ini tidak punya project_id dan tidak pernah masuk dashboard.
+IMAGE_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+IMAGE_BATCH_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+IMAGE_MEDIA = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
+IMAGE_MAX_ITEMS = 25
+
+
+def _image_job_view(job, with_prompt=False):
+    view = {
+        "id": job["id"],
+        "batch_id": job.get("batch_id"),
+        "image_name": job.get("image_name"),
+        "image_model": job.get("image_model"),
+        "orientation": job.get("orientation"),
+        "status": job.get("status"),
+        "step": job.get("step"),
+        "profile_id": job.get("profile_id"),
+        "profile_name": job.get("profile_name"),
+        "image_file": job.get("image_file"),
+        "image_size": job.get("image_size"),
+        "image_seconds": job.get("image_seconds"),
+        "error": job.get("error"),
+        "created": job.get("created"),
+        "finished": job.get("finished"),
+    }
+    if with_prompt:
+        view["prompt"] = job.get("prompt")
+    return view
+
+
+def _image_job_or_404(jid):
+    job = store.get_job(jid)
+    if not job or job.get("kind") != "image":
+        raise HTTPException(404, "Job gambar tidak ditemukan.")
+    return job
+
+
+@app.post("/api/image-jobs")
+def create_image_jobs(payload: dict = Body(...)):
+    """Antrekan 1–25 gambar sekaligus.
+
+    Body: {"items":[{"name","prompt","model"?}], "model"?, "orientation"?,
+           "batch_id"?, "profile_id"?}
+    """
+    _check_generation_access(get_cfg())
+    items = payload.get("items")
+    if not isinstance(items, list) or not 1 <= len(items) <= IMAGE_MAX_ITEMS:
+        raise HTTPException(400, f"items harus berupa list 1–{IMAGE_MAX_ITEMS} gambar.")
+    default_model = DEFAULT_UI["image_model"]
+    top_model = str(payload.get("model") or "").strip()
+    if top_model and len(top_model) > 80:
+        raise HTTPException(400, "Nama model gambar terlalu panjang.")
+    orientation = str(payload.get("orientation") or "portrait").lower()
+    if orientation not in ("portrait", "landscape"):
+        raise HTTPException(400, "orientation harus 'portrait' atau 'landscape'.")
+    batch_id = str(payload.get("batch_id") or "").strip() or uuid.uuid4().hex[:10]
+    if not IMAGE_BATCH_RE.match(batch_id):
+        raise HTTPException(400, "batch_id hanya boleh huruf/angka/_/- (maks 64).")
+    profile_id = payload.get("profile_id")
+    if profile_id is not None:
+        profile_id = str(profile_id)
+        if not store.get_profile(profile_id):
+            raise HTTPException(400, f"Profil tidak ditemukan: {profile_id}")
+    created = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise HTTPException(400, "Tiap item harus berupa object {name, prompt}.")
+        name = str(item.get("name") or "").strip()
+        if not IMAGE_NAME_RE.match(name):
+            raise HTTPException(400, f"Nama gambar tidak aman: {name!r} (huruf/angka/_/- saja).")
+        prompt = str(item.get("prompt") or "").strip()
+        if len(prompt) < 10:
+            raise HTTPException(400, f"Prompt gambar '{name}' terlalu pendek (min 10 karakter).")
+        if len(prompt) > 20000:
+            raise HTTPException(400, f"Prompt gambar '{name}' terlalu panjang (maks 20.000 karakter).")
+        model = str(item.get("model") or top_model or default_model).strip()
+        if not model or len(model) > 80:
+            raise HTTPException(400, f"Model gambar '{name}' tidak valid.")
+        job = store.add_job(kind="image", prompt=prompt, image_name=name, image_model=model,
+                            orientation=orientation, batch_id=batch_id, source="image-job",
+                            profile_id=profile_id)
+        created.append(job["id"])
+    store.log(f"{len(created)} gambar masuk antrean (batch {batch_id}).")
+    return {"batch_id": batch_id, "created": created, "count": len(created)}
+
+
+@app.get("/api/image-jobs")
+def list_image_jobs(batch_id: str = "", status: str = ""):
+    with store.lock:
+        jobs = [j for j in store.jobs if j.get("kind") == "image"]
+    if batch_id:
+        jobs = [j for j in jobs if j.get("batch_id") == batch_id]
+    if status:
+        jobs = [j for j in jobs if j.get("status") == status]
+    jobs.sort(key=lambda j: j.get("created") or 0, reverse=True)
+    return {"jobs": [_image_job_view(j) for j in jobs]}
+
+
+@app.get("/api/image-jobs/{jid}")
+def get_image_job(jid: str):
+    return _image_job_view(_image_job_or_404(jid), with_prompt=True)
+
+
+@app.get("/api/image-jobs/{jid}/download")
+def download_image_job(jid: str):
+    job = _image_job_or_404(jid)
+    if job.get("status") != "done" or not job.get("image_file"):
+        raise HTTPException(404, "Gambar belum siap.")
+    path = DATA / "uploads" / Path(job["image_file"]).name
+    if not path.is_file():
+        raise HTTPException(404, "File gambar tidak ditemukan.")
+    return FileResponse(path, media_type=IMAGE_MEDIA.get(path.suffix.lower(), "application/octet-stream"),
+                        filename=path.name)
 
 
 @app.put("/api/jobs/{jid}/scene")

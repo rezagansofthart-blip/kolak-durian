@@ -264,6 +264,15 @@ class Store:
                         f.unlink()
                     except Exception:
                         pass
+            if j.get("kind") == "image" and j.get("image_file"):
+                f = self.dir / "uploads" / Path(j["image_file"]).name
+                shared = any(other["id"] != jid and other.get("image_file")
+                             and Path(other["image_file"]).name == f.name for other in self.jobs)
+                if f.is_file() and not shared:
+                    try:
+                        f.unlink()
+                    except Exception:
+                        pass
             self.jobs = [x for x in self.jobs if x["id"] != jid]
             self.save()
             return True
@@ -341,6 +350,30 @@ class Store:
                     continue
                 if p["credits"] is None or p["credits"] >= cost:
                     return p
+            return None
+
+    def pick_image_profile(self, exclude=()):
+        """Profil gambar berikutnya secara round-robin (semua akun kebagian).
+
+        Job gambar tidak memakai kredit video, jadi akun `depleted` tetap boleh
+        dipakai. Cursor disimpan di meta supaya batch besar tidak menumpuk di
+        akun pertama saat max_parallel hanya 3.
+        """
+        with self.lock:
+            n = len(self.profiles)
+            if not n:
+                return None
+            try:
+                cursor = int(self.meta.get("image_rr_cursor") or 0) % n
+            except (TypeError, ValueError):
+                cursor = 0
+            for i in range(n):
+                prof = self.profiles[(cursor + i) % n]
+                if (prof.get("enabled") and prof.get("logged_in") is not False
+                        and prof["id"] not in exclude):
+                    self.meta["image_rr_cursor"] = (cursor + i + 1) % n
+                    self.save_meta()
+                    return prof
             return None
 
     def move_profile(self, pid, direction):

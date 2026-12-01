@@ -10,6 +10,7 @@ Aplikasi lokal (Windows) untuk generate video di Google Flow secara otomatis den
 - Gabung video scene 1..N jadi satu file (ffmpeg): putar/unduh langsung dari dashboard
 - Cek kredit otomatis; akun yang kreditnya habis dilewati sampai jadwal reset
 - Login akun terdeteksi otomatis
+- API job gambar (`/api/image-jobs`) untuk membuat master + storyboard lewat Flow sebelum ZIP Story Creator diimpor (0 kredit video)
 
 ## Pasang (paling mudah)
 1. Buka tab **Releases** di repo ini, unduh **KolakDurian-Setup-x.y.z.exe** terbaru.
