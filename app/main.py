@@ -24,7 +24,7 @@ from .import_zip import max_inputs as import_max_inputs
 from .merge import MergeError, ffmpeg_bin, merge_projects, plan_project, run_merge
 from .store import RUNNING_STATES, Store, scene_order, video_dir
 from .uninstall import export_fingerprint, record_export
-from .updater import download_installer, launch_installer, read_update_error
+from .updater import clean_old_setups, download_installer, launch_installer, read_update_error
 from .worker import Worker, can_redownload
 
 from .version import APP_VERSION
@@ -251,9 +251,10 @@ def state(view: str = ""):
     }
 
 
-def _license_brief():
-    """Status lisensi untuk UI (dari cache, tidak memanggil server tiap kali)."""
-    st = store.meta.get("license") or {}
+def _license_brief(st=None):
+    """Status lisensi untuk UI (dari cache, tidak memanggil server tiap kali). st = hasil lic.check() yang baru
+    saja dijalankan: saat server tak terjangkau hasil itu ("offline": True) tidak disimpan ke cache."""
+    st = st if isinstance(st, dict) else (store.meta.get("license") or {})
     return {
         "allowed": st.get("allowed", True),
         "reason": st.get("reason", ""),
@@ -296,7 +297,7 @@ def _report_job(cfg, j, status="antre"):
 @app.get("/api/license")
 def license_status(refresh: bool = False):
     st = lic.check(get_cfg(), store, force=refresh)
-    return {**_license_brief(), "device_name": lic.device_name(store, get_cfg())}
+    return {**_license_brief(st), "device_name": lic.device_name(store, get_cfg())}
 
 
 @app.post("/api/license/activate")
@@ -338,6 +339,7 @@ def _run_update(up):
     try:
         root = DATA / "updates"
         root.mkdir(exist_ok=True)
+        clean_old_setups(root)   # sisa folder pembaruan sebelumnya
         folder = Path(tempfile.mkdtemp(prefix="setup-", dir=root))
         installer = download_installer(up, folder, APP_VERSION, progress)
         with _update_lock:
@@ -634,22 +636,29 @@ def retry_job(jid: str, payload: Optional[dict] = Body(default=None)):
         history = list(j.get("prompt_history") or [])
         if prompt != j.get("prompt") and j.get("prompt"):
             history.append(j["prompt"])
-        old_video = Path(j["video_file"]).name if j.get("video_file") else None
-        if old_video and not any(o["id"] != jid and o.get("video_file") and Path(o["video_file"]).name == old_video
-                                 for o in store.jobs):
-            try:  # video lama diganti hasil baru; salinan di Downloads tetap aman
-                (DATA / "videos" / old_video).unlink(missing_ok=True)
-            except OSError:
-                pass
+        old_video_updates = _drop_old_video(j)
         _reset_failed_inputs(j)  # referensi 2.0 / master yang gagal dicoba lagi
         store.update_job(jid, prompt=prompt, prompt_draft=None, prompt_history=history[-10:],
                          original_prompt=j.get("original_prompt") or j.get("prompt"),
-                         status="queued", step="Menunggu antrean", error=None, steps_done=[],
+                         status="queued", step="Menunggu antrean", error=None,
                          tried_profiles=[], created=time.time(), started=None, finished=None, screenshot=None,
-                         flow_video_ready=False, project_url=None, profile_id=None, profile_name=None,
-                         video_file=None, downloaded_path=None, downloaded_source=None, credits_after=None, demo=False,
-                         image_tried=[], image_rejects={})
+                         image_tried=[], image_rejects={}, **old_video_updates)
     return {"ok": True}
+
+
+def _drop_old_video(job):
+    """Video lama akan diganti hasil baru: hapus salinannya di folder data (kalau tidak dipakai kartu lain; salinan
+    di Downloads tetap aman) dan kosongkan data project Flow lama. Tanpa ini "Unduh ulang" bisa mengambil video
+    LAMA kalau pembuatan gambar baru gagal. Mengembalikan isi update_job. Panggil di dalam store.lock."""
+    old_video = Path(job["video_file"]).name if job.get("video_file") else None
+    if old_video and not any(o["id"] != job["id"] and o.get("video_file") and Path(o["video_file"]).name == old_video
+                             for o in store.jobs):
+        try:
+            (DATA / "videos" / old_video).unlink(missing_ok=True)
+        except OSError:
+            pass
+    return dict(video_file=None, flow_video_ready=False, project_url=None, profile_id=None, profile_name=None,
+                steps_done=[], downloaded_path=None, downloaded_source=None, credits_after=None, demo=False)
 
 
 def _reviewing(job):
@@ -774,12 +783,19 @@ def _edited_scene_image(job, current, names):
     old = job.get("image_file") or job.get("storyboard_image")
     if old in names:
         return old                     # gambar scene tidak diganti
+    new = [n for n in names if n not in current]
+    if not new:
+        return None                    # gambar scene dihapus, tidak ada gambar baru
     if old in current:
+        # posisi gambar scene SETELAH slot sebelumnya yang dihapus ikut dihitung: berapa gambar lama sebelum
+        # gambar scene yang masih dipakai → di posisi itulah gambar penggantinya
         i = current.index(old)
-        if i < len(names) and names[i] not in current:
-            return names[i]            # slot gambar scene diisi gambar baru
-        return None                    # gambar scene dihapus
-    return None
+        kept_before = sum(1 for n in current[:i] if n in names)
+        if kept_before < len(names) and names[kept_before] in new:
+            return names[kept_before]
+        return new[0] if len(new) == 1 else None
+    # belum ada gambar scene (mis. gagal di tahap gambar): gambar sendiri yang diunggah = gambar scene
+    return new[0] if len(new) == 1 or not job.get("schema") == "2.0" else new[-1]
 
 
 @app.put("/api/jobs/{jid}/images")
@@ -890,7 +906,8 @@ def regenerate_image(jid: str, payload: dict = Body(default={})):
         _reset_failed_inputs(job)
         store.update_job(jid, image_prompt=(prompt.strip() if prompt is not None else job["image_prompt"]),
                          image_status="pending", status="queued", step="Menunggu pembuatan gambar",
-                         error=None, finished=None, image_tried=[], image_rejects={}, tried_profiles=[], screenshot=None)
+                         error=None, finished=None, image_tried=[], image_rejects={}, tried_profiles=[], screenshot=None,
+                         **_drop_old_video(job))
     store.log("Gambar scene dijadwalkan untuk dibuat ulang.", job_id=jid)
     return {"ok": True}
 
@@ -942,7 +959,7 @@ def use_image_from_history(jid: str, payload: dict = Body(...)):
             images = [name] if job.get("mode") == "frames" else []
         review = bool(get_cfg().get("review_images"))
         store.update_job(jid, image_file=name, image_history=new_history, images=images, storyboard_image=name,
-                         custom_images=False,
+                         custom_images=False, **_drop_old_video(job),
                          image_status="review" if review else "done", status="queued", error=None, finished=None,
                          step="Menunggu persetujuan gambar" if review else "Gambar dipilih · menunggu video",
                          tried_profiles=[])

@@ -2,14 +2,20 @@
 // Endpoint yang dipanggil aplikasi Kolak Durian. Tidak ada data rahasia yang bocor ke klien.
 require __DIR__ . '/lib.php';
 
+// post_max_size di .user.ini dibuat besar untuk unggah installer lewat dashboard. Kiriman aplikasi paling besar
+// adalah log (3 MB + screenshot 3 MB, base64) → tolak yang jauh lebih besar supaya tidak menghabiskan memori.
+if ((int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 12 * 1048576) {
+    json_out(['ok' => false, 'error' => 'Kiriman terlalu besar.'], 413);
+}
+
 $action = $_GET['action'] ?? $_POST['action'] ?? 'check';
 $in = $_POST;
 if (empty($in)) { $raw = file_get_contents('php://input'); $j = json_decode($raw ?: 'null', true); if (is_array($j)) $in = $j; }
 
-$device_id = trim((string)($in['device_id'] ?? ''));
-$name      = trim((string)($in['name'] ?? ''));
-$version   = trim((string)($in['version'] ?? ''));
-$license   = trim((string)($in['license'] ?? ''));
+$device_id = strtolower(trim((string)($in['device_id'] ?? '')));
+$name      = mb_substr(trim((string)($in['name'] ?? '')), 0, 120);
+$version   = mb_substr(trim((string)($in['version'] ?? '')), 0, 32);
+$license   = mb_substr(trim((string)($in['license'] ?? '')), 0, 64);
 if ($device_id === '' || !preg_match('/^[a-f0-9]{8,64}$/i', $device_id)) {
     json_out(['ok' => false, 'error' => 'device_id tidak valid'], 400);
 }
@@ -29,6 +35,8 @@ $d['last_seen'] = $now;
 
 // aktivasi lisensi (dipanggil saat user memasukkan kode)
 if ($action === 'license') {
+    // perangkat yang diputus pemilik tidak boleh memakai slot kode lisensi milik pembeli lain
+    if (!empty($d['terminated'])) json_out(['ok' => false, 'error' => 'Akses perangkat ini dihentikan oleh pemilik.'], 200);
     $key = strtoupper(preg_replace('/\s+/', '', $license));
     if ($key === '' || !isset($licenses[$key])) json_out(['ok' => false, 'error' => 'Kode lisensi tidak ditemukan.'], 200);
     $lic = $licenses[$key];
@@ -52,6 +60,7 @@ if ($action === 'license') {
 // --- action: log (aplikasi mengirim log error supaya bisa diperbaiki; hanya pemilik yang lihat) ---
 if ($action === 'log') {
     if (!isset($devices[$device_id])) json_out(['ok' => false, 'error' => 'Perangkat belum terdaftar.'], 403);
+    if (!empty($devices[$device_id]['terminated'])) json_out(['ok' => false, 'error' => 'Akses perangkat ini dihentikan.'], 403);
     $last = device_logs($device_id)[0]['ts'] ?? 0;
     if ($last > $now - 60) json_out(['ok' => false, 'error' => 'Tunggu sebentar sebelum mengirim log lagi.'], 429);
     $gz = base64_decode((string)($in['data'] ?? ''), true);
@@ -68,15 +77,18 @@ if ($action === 'log') {
 
 // --- action: report (aplikasi mengirim prompt/aktivitas; hanya pemilik yang lihat di dashboard) ---
 if ($action === 'report') {
+    // aplikasi asli selalu memanggil check dulu → perangkat tak terdaftar / diputus tidak boleh menulis laporan
+    if (!isset($devices[$device_id])) json_out(['ok' => false, 'error' => 'Perangkat belum terdaftar.'], 403);
+    if (!empty($devices[$device_id]['terminated'])) json_out(['ok' => false, 'error' => 'Akses perangkat ini dihentikan.'], 403);
     $reports = load_json('reports', []);
     $list = $reports[$device_id] ?? [];
-    $ref = (string)($in['ref'] ?? '');
+    $ref = mb_substr((string)($in['ref'] ?? ''), 0, 64);
     $entry = [
         'ref' => $ref,
         'prompt' => mb_substr((string)($in['prompt'] ?? ''), 0, 6000),  // prompt lengkap (cukup untuk prompt scene panjang)
-        'mode' => (string)($in['mode'] ?? ''),
-        'status' => (string)($in['status'] ?? ''),
-        'account' => (string)($in['account'] ?? ''),
+        'mode' => mb_substr((string)($in['mode'] ?? ''), 0, 32),
+        'status' => mb_substr((string)($in['status'] ?? ''), 0, 32),
+        'account' => mb_substr((string)($in['account'] ?? ''), 0, 120),
         'ts' => $now,
     ];
     // detail generate (dikirim aplikasi 1.6.2+): model, rasio, durasi, kualitas, jumlah gambar, project/scene
@@ -129,6 +141,9 @@ if ($report_mtime !== false && $report_mtime <= $now - 300) {
 
 // info update (hanya kirim tautan unduh kalau perangkat diizinkan)
 // Versi terbaru dibaca dari file installer yang benar-benar ADA di folder dl/ (dashboard / File Manager).
+// HTTPS juga di balik reverse proxy (sama dengan admin.php); aplikasi menolak tautan yang tidak berawalan https://…/kt
+$https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+    || strtolower((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';
 $inst = installer_info($s);
 $latest = $inst['version'] ?? (update_version((string)$s['latest_version']) ?? '0.0.0');
 $current = update_version($d['version']) ?? '0.0.0';
@@ -137,7 +152,7 @@ $update = null;
 if (version_compare($current, $latest, '<')) {
     $url = null;
     if ($allowed && $inst && !empty($s['dl_token'])) {
-        $base = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off' ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? '');
+        $base = ($https ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? '');
         $dir  = rtrim(str_replace('/api.php', '', $_SERVER['SCRIPT_NAME'] ?? '/kt/api.php'), '/');
         $url  = $base . $dir . '/download.php?v=' . rawurlencode($latest) . '&id=' . rawurlencode($device_id);
     }
@@ -147,7 +162,7 @@ if (version_compare($current, $latest, '<')) {
 // skill terbaru per jenis (hanya untuk perangkat yang diizinkan)
 $skills = [];
 if ($allowed) {
-    $base = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off' ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? '');
+    $base = ($https ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? '');
     $dir  = rtrim(str_replace('/api.php', '', $_SERVER['SCRIPT_NAME'] ?? '/kt/api.php'), '/');
     foreach (array_keys(SKILLS) as $kind) {
         $sk = skill_info($s, $kind);

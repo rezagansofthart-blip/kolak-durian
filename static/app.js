@@ -902,6 +902,7 @@ async function saveSceneImages(job) {
   freeSceneImagePreviews();
   sceneImg.slots = sceneImageLabels(job).map((_, i) => (r.images[i] ? { name: r.images[i] } : null));
   sceneImg.changed = false;
+  renderSceneImages();   // pratinjau blob: sudah dicabut → tampilkan gambar dari server (kalau simpan prompt gagal)
 }
 
 function openSceneAssignment(job) {
@@ -1268,7 +1269,8 @@ function render(st) {
     setT("#appVer", `v${st.version}`);
   }
   const compact = st.profile_count !== undefined;
-  ui.state = compact ? { ...ui.state, license: st.license, version: st.version } : st;
+  // di Editor Video server mengirim state ringkas; worker tetap disimpan untuk peringatan tombol Keluar
+  ui.state = compact ? { ...ui.state, license: st.license, version: st.version, worker: { ...(ui.state?.worker || {}), ...(st.worker || {}) } } : st;
   renderLicense(st.license || {});
   const c = st.config, w = st.worker, t = st.totals;
   setT("#brandName", c.app_name || "Kolak Durian");

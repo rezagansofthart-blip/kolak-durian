@@ -266,6 +266,36 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 36. Perbaikan audit kedua (1.18.2)
+
+Audit 1.18.1 (16 temuan) dicek ulang ke kode + diuji (uji gagal di 1.18.1, lulus di 1.18.2):
+
+- **Regresi 1.18.1 yang diperbaiki**: "+ Proyek dari video" tidak membuka proyek (`setBusy(false)` harus SEBELUM
+  `loadProjects`, karena `loadProject` menolak saat sibuk); `_PAGE_TEXT_NO_INPUT_JS` kini TreeWalker di DOM asli
+  (teks terlihat saja; salinan DOM terlepas ikut membaca `display:none`/`[hidden]`); state ringkas Editor menyimpan
+  `worker` (tombol Keluar); `_edited_scene_image` menghitung slot yang dihapus sebelum gambar scene
+  (`kept_before`) dan menganggap gambar baru = gambar scene kalau kartu belum punya gambar scene.
+- **Worker**: `_process` = `try: _process_loop … finally: _release_refs` (semua jalur keluar melepas kunci
+  referensi/master); `ImageLimit` di tahap video menulis `error` ke job; `_claim_image` mengembalikan master
+  "done" yang filenya hilang ke "pending" sebelum dikunci.
+- **Backend**: `_drop_old_video()` dipakai retry, buat ulang gambar, pilih gambar riwayat (video lama dihapus +
+  `video_file/flow_video_ready/project_url/profile_*` dikosongkan → "Unduh ulang" tidak mengambil video lama);
+  `_license_brief(st)` memakai hasil `lic.check()` terbaru (tanda offline); mutasi `store.meta` di `license.py`
+  di dalam `store.lock`.
+- **Updater**: tunggu installer mulai 45 dtk; gagal sebelum serah-terima → `_kill_tree(monitor)` (taskkill /T /F);
+  `clean_old_setups()` membuang folder `updates/setup-*` lama.
+- **Uninstall OneDrive**: `os.fstat()` di Windows tidak mengisi `st_reparse_tag` → atribut + tag dibaca dari handle
+  (`GetFileInformationByHandleEx`, FileAttributeTagInfo = 9). Belum diuji di Windows.
+- **Flow frames**: pemilih dibuka ulang kalau tertutup sendiri setelah unggah 2 gambar (jalur cadangan).
+- **Server `server/kt/api.php`** (unggah lewat cPanel): kiriman > 12 MB ditolak (413); `device_id` huruf kecil;
+  `name` 120 / `version` 32 / `license` 64 / `ref` 64 / `mode`,`status` 32 / `account` 120 karakter; `license`
+  menolak perangkat diputus; `report` hanya perangkat terdaftar & tidak diputus; `log` menolak perangkat diputus;
+  URL unduhan memakai deteksi HTTPS yang sama dengan admin.php (X-Forwarded-Proto). `admin.php?log=` melepas kunci
+  data sebelum mengirim file.
+- **Catatan**: hosting sekarang tidak di balik reverse proxy TLS ("Unduh skill" berjalan); perbaikan HTTPS itu
+  pengerasan. Di uji, skenario master dobel (#9) sudah dicegah 1.18.1 lewat `_refs_blocked`; penjagaan di
+  `_claim_image` tetap ditambahkan.
+
 ## 35. Perbaikan hasil audit (1.18.1)
 
 Audit menyeluruh (laporan Gemini, setiap temuan dicek ulang ke kode + diuji). Yang diperbaiki:

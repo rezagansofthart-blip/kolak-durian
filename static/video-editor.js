@@ -1596,6 +1596,7 @@
       const data = new FormData();
       for (const file of files) data.append("files", file, file.name);
       const response = await api("/api/video-editor/projects/new", { method: "POST", body: data });
+      setBusy(false);   // loadProject() menolak berjalan selama sibuk → lepas dulu supaya proyek baru terbuka
       await loadProjects(`local:${response.editor_key}`, true);
       toast(`Proyek “${response.title}” dibuat dari ${files.length} video.`, "ok");
     } catch (error) {
