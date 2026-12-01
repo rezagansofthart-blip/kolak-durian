@@ -69,6 +69,8 @@ def open_window():
             "--disable-backgrounding-occluded-windows",
             # bingkai/judul jendela ikut gelap supaya menyatu dengan tema Kolak Durian
             "--force-dark-mode",
+            # tanpa pop-up Google Translate (UI sudah berbahasa Indonesia)
+            "--disable-features=Translate", "--lang=id",
         ])
     except Exception:
         webbrowser.open(URL)

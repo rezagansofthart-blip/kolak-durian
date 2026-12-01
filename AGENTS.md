@@ -266,6 +266,13 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 33. Jendela aplikasi tanpa pop-up Google Translate (1.17.15)
+
+- Laporan pemilik: pop-up "Google Translate (Inggris | Indonesia)" muncul di jendela Kolak Durian walau `index.html`
+  sudah `lang="id" translate="no"` + `<meta name="google" content="notranslate">` (Chrome baru tetap menawarkannya).
+- `open_window()` di `app/__main__.py` kini menambah `--disable-features=Translate --lang=id`. Bukan akibat 1.17.14
+  (perubahan itu hanya untuk sesi generate, bukan jendela aplikasi).
+
 ## 32. Chrome tersembunyi: jendela biasa di luar layar (bawaan) atau headless + argumen ringan (1.17.14)
 
 - `headless` (sakelar "Chrome tersembunyi") + `hide_window` (bawaan true, "Sembunyikan dengan jendela Chrome biasa"):
