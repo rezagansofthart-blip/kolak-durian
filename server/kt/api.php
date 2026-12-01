@@ -56,7 +56,8 @@ if ($action === 'log') {
     if ($last > $now - 60) json_out(['ok' => false, 'error' => 'Tunggu sebentar sebelum mengirim log lagi.'], 429);
     $gz = base64_decode((string)($in['data'] ?? ''), true);
     $png = base64_decode((string)($in['shot'] ?? ''), true);
-    if ($gz === false || $gz === '' || strlen($gz) > LOG_MAX_UPLOAD || @gzdecode($gz) === false)
+    // batas hasil dekompresi 32 MB: log asli hanya beberapa MB, "gzip bomb" 3 MB bisa jadi gigabyte
+    if ($gz === false || $gz === '' || strlen($gz) > LOG_MAX_UPLOAD || @gzdecode($gz, 32 * 1048576) === false)
         json_out(['ok' => false, 'error' => 'Isi log tidak valid.'], 400);
     if ($png === false || ($png !== '' && (strlen($png) > LOG_MAX_UPLOAD || substr($png, 0, 8) !== "\x89PNG\r\n\x1a\n"))) $png = '';
     $meta = ['reason' => mb_substr((string)($in['reason'] ?? ''), 0, 300), 'version' => $d['version'], 'name' => $d['name']];

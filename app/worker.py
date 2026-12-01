@@ -242,9 +242,14 @@ class Worker:
 
     def last_reset_boundary(self, now=None):
         """Waktu reset kredit terakhir yang sudah lewat (default setiap hari jam 01:00 waktu komputer)."""
-        hh, mm = (self.get_cfg().get("credit_reset_time") or "01:00").split(":")
+        try:   # config.json bisa diedit manual → nilai rusak tidak boleh membuat /api/state error
+            hh, mm = (int(x) for x in str(self.get_cfg().get("credit_reset_time") or "01:00").split(":"))
+            if not (0 <= hh < 24 and 0 <= mm < 60):
+                raise ValueError
+        except (ValueError, TypeError):
+            hh, mm = 1, 0
         now = datetime.now() if now is None else now
-        b = now.replace(hour=int(hh), minute=int(mm), second=0, microsecond=0)
+        b = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
         if now < b:
             b -= timedelta(days=1)
         return b
@@ -392,11 +397,33 @@ class Worker:
         return bool(info and info.get("status") == "done" and info.get("file")
                     and (self.store.dir / "uploads" / info["file"]).is_file())
 
+    def _v2_master(self, job):
+        """Master dari master_prompt untuk scene schema 2.0 di TAHAP VIDEO (attach_master). Scene dengan tahap
+        gambar membuat master di _process_image; scene tanpa gambar scene membuatnya sendiri di sini."""
+        if job.get("schema") != "2.0" or not job.get("attach_master") or job.get("image_status") == "pending":
+            return None
+        master = (self.store.meta.get("image_masters") or {}).get(job.get("project_id"))
+        return master if isinstance(master, dict) and master.get("prompt") else None
+
     def _refs_blocked(self, job):
         """True kalau job 2.0 belum boleh jalan: referensinya sedang dibuat job lain (menunggu) atau gagal (job
         digagalkan dengan pesan jelas). Referensi yang belum dibuat akan dibuat oleh job ini sendiri."""
         if job.get("schema") != "2.0":
             return False
+        master = self._v2_master(job)
+        if master is not None:
+            if master.get("status") == "failed":
+                self.store.update_job(job["id"], status="failed", step="Gambar master gagal", finished=time.time(),
+                                      error=f"Gambar master gagal dibuat: {master.get('error') or 'coba lagi'}. "
+                                            "Klik 'Generate ulang' untuk mencoba lagi.")
+                return True
+            if master.get("status") == "running" and master.get("owner") != job["id"]:
+                if job.get("step") != "Menunggu gambar master":
+                    self.store.update_job(job["id"], step="Menunggu gambar master")
+                return True
+            if master.get("status") == "done" and not self._master_file_ok(master):
+                master.update(status="pending", file=None)   # file hilang → buat ulang dari prompt
+                self.store.save_meta()
         refs = self._project_refs(job)
         for rid in job.get("ref_ids") or []:
             info = refs.get(rid)
@@ -435,6 +462,10 @@ class Worker:
             if info and info.get("status") == "pending" and info.get("prompt"):
                 info.update(status="running", owner=job["id"])
                 changed = True
+        master = self._v2_master(job)
+        if master is not None and master.get("status") == "pending":
+            master.update(status="running", owner=job["id"])
+            changed = True
         if changed:
             self.store.save_meta()
 
@@ -448,6 +479,10 @@ class Worker:
                 if info.get("status") == "running" and info.get("owner") == job["id"]:
                     info.update(status="pending", owner=None)
                     changed = True
+            master = (self.store.meta.get("image_masters") or {}).get(job.get("project_id"))
+            if isinstance(master, dict) and master.get("status") == "running" and master.get("owner") == job["id"]:
+                master.update(status="pending", owner=None)
+                changed = True
             if changed:
                 self.store.save_meta()
 
@@ -478,6 +513,22 @@ class Worker:
                     library[info["library"]] = name
                 S.save_meta()
             S.log(f"Gambar referensi '{rid}' jadi dan dipakai untuk semua scene yang memakainya.", "success", job["id"])
+        master = self._v2_master(job)
+        if master is not None and master.get("status") == "running" and master.get("owner") == job["id"]:
+            name = f"zipmasterimg_{uuid.uuid4().hex[:12]}.png"
+            try:
+                make(master["prompt"], S.dir / "uploads" / name, "Membuat gambar master")
+            except FlowRejected as e:
+                if e.kind not in ("unusual", "busy"):
+                    with S.lock:
+                        master.update(status="failed", owner=None, error=e.reason)
+                        S.save_meta()
+                    raise FlowRejected(e.kind, f"Gambar master: {e.reason}", e.text) from None
+                raise
+            with S.lock:
+                master.update(status="done", file=name, owner=None, error=None)
+                S.save_meta()
+            S.log("Gambar master selesai dan dipakai untuk semua scene.", "success", job["id"])
 
     def _ref_files(self, job):
         refs = self._project_refs(job)
@@ -586,6 +637,7 @@ class Worker:
                      started=time.time(), error=None, slot=slot + 1, status="preparing")
         sess = None
         runner = None
+        making_master = False   # True hanya selama gambar master dibuat (lihat _image_failed)
         try:
             if self._is_cancelled(jid):
                 raise Cancelled()
@@ -626,7 +678,9 @@ class Worker:
                     name = f"zipmasterimg_{uuid.uuid4().hex[:12]}.png"
                     # foto wajah & produk asli dari ZIP (skill Affiliator TikTok) → wajah/produk sesuai foto
                     photos = [uploads / n for n in (master.get("refs") or []) if (uploads / n).is_file()]
+                    making_master = True
                     make(master["prompt"], photos[:3], uploads / name, "Membuat gambar master")
+                    making_master = False
                     master.update(status="done", file=name, error=None)
                     S.save_meta()
                     S.log("Gambar master selesai dan dipakai untuk semua scene.", "success", jid, prof["name"])
@@ -659,6 +713,7 @@ class Worker:
                     images = []
                 review = bool(cfg.get("review_images"))
                 S.update_job(jid, image_file=name, image_history=history, images=images, storyboard_image=name,
+                             custom_images=False,  # gambar scene baru → lampiran disusun otomatis lagi
                              image_status="review" if review else "done", status="queued", tried_profiles=[],
                              step="Menunggu persetujuan gambar" if review else "Gambar jadi · menunggu video",
                              image_tried=[], image_rejects={}, error=None, closed_tries=None)
@@ -681,7 +736,7 @@ class Worker:
             if e.kind in ("unusual", "busy"):
                 self._image_rejected(job, master, tried, prof, e)
             else:
-                self._image_failed(job, master, e.reason)
+                self._image_failed(job, master, e.reason, master_failed=making_master)
         except Exception as e:
             n = int((S.get_job(jid) or {}).get("closed_tries") or 0) + 1
             if _browser_closed(e) and not self._is_cancelled(jid) and n <= MAX_CLOSED_RETRIES:
@@ -700,7 +755,7 @@ class Worker:
             if _browser_closed(e):
                 e = RuntimeError("Jendela Chrome akun ini tertutup saat membuat gambar. Jangan tutup jendela Chrome "
                                  "yang dibuka aplikasi, atau nyalakan 'Chrome tersembunyi' di Pengaturan.")
-            self._image_failed(job, master, str(e))
+            self._image_failed(job, master, str(e), master_failed=making_master)
         finally:
             self._release_refs(job)
             if sess:
@@ -787,10 +842,15 @@ class Worker:
         self._reset_master(master)
         self._finish_job(job["id"], status="queued", step=step, image_status="pending", image_tried=list(tried))
 
-    def _image_failed(self, job, master, reason):
+    def _image_failed(self, job, master, reason, master_failed=True):
+        """master_failed=False: yang gagal bukan pembuatan master (mis. Chrome tidak terbuka, gambar referensi
+        ditolak) → master dikembalikan ke antrean, scene lain tidak ikut gagal."""
         if master is not None and master.get("status") == "running":
-            master.update(status="failed", error=reason)
-            self.store.save_meta()
+            if master_failed:
+                master.update(status="failed", error=reason)
+                self.store.save_meta()
+            else:
+                self._reset_master(master)
         if self._finish_job(job["id"], status="failed", step="Gambar gagal", error=reason, finished=time.time(),
                             image_status="pending"):
             self.store.log(f"Gambar gagal: {reason}", "error", job["id"])
@@ -1081,6 +1141,19 @@ class Worker:
             if self._is_cancelled(jid):
                 self._finish_cancelled(jid)
                 return
+            if job.get("schema") == "2.0":
+                # kunci referensi/master dilepas setiap selesai satu akun → ambil lagi sebelum akun berikutnya,
+                # kalau tidak video dibuat TANPA gambar referensi
+                with self.claim_lock, self.store.lock:
+                    cur = self.store.get_job(jid) or job
+                    blocked = self._refs_blocked(cur)
+                    if not blocked:
+                        self._claim_refs(cur)
+                if blocked:
+                    if (self.store.get_job(jid) or {}).get("status") != "failed":
+                        self._finish_job(jid, status="queued", step="Menunggu gambar referensi",
+                                         tried_profiles=list(tried))
+                    return
             prof = self.store.get_profile(current)
             if not prof:
                 self._finish_job(jid, status="failed", step="Tidak ada akun",
@@ -1180,7 +1253,9 @@ class Worker:
                     r.generate_image(prompt, [], job["orientation"], dest, int(cfg.get("image_timeout_sec", 300)))
                     self._count_image(prof["id"])
                 self._ensure_refs(job, make_ref)
-                S.update_job(jid, images=self._v2_video_images(S.get_job(jid) or job))
+                cur = S.get_job(jid) or job
+                if not cur.get("custom_images"):   # gambar yang diedit pengguna dipakai apa adanya
+                    S.update_job(jid, images=self._v2_video_images(cur))
             S.mark_step(jid, "project", "Membuat project baru")
             r.new_project()
             S.update_job(jid, project_url=r.p.url)  # untuk 'Unduh ulang' tanpa generate lagi
@@ -1262,6 +1337,11 @@ class Worker:
         except NotLoggedIn:
             S.update_profile(prof["id"], logged_in=False, last_checked=time.time())
             S.log(f"Akun '{prof['name']}' belum login → dilewati.", "warn", jid, prof["name"])
+            return "switch"
+        except ImageLimit as e:
+            # batas gambar harian habis saat membuat gambar referensi/master schema 2.0 → akun lain
+            S.update_profile(prof["id"], images_day=self.last_reset_boundary().timestamp(), image_limited=True)
+            S.log(f"'{prof['name']}': {e} → pindah akun untuk membuat gambar referensi.", "warn", jid, prof["name"])
             return "switch"
         except FlowRejected as e:
             self._save_shot(jid, r, sess)  # sebelum project dihapus, supaya screenshot cocok dengan pesannya
@@ -1430,7 +1510,9 @@ class Worker:
                 self._ensure_refs(job, demo_ref)
             finally:
                 self._release_refs(job)
-            S.update_job(jid, images=self._v2_video_images(S.get_job(jid) or job))
+            cur = S.get_job(jid) or job
+            if not cur.get("custom_images"):
+                S.update_job(jid, images=self._v2_video_images(cur))
             job = S.get_job(jid) or job
         for key, label, status, dur in steps:
             if key == "upload" and not job.get("images"):

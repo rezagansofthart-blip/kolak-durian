@@ -254,7 +254,7 @@ def parse_daily_reset(text):
     if not m:
         return None
     hh = _hour24(m.group(1), m.group(3))
-    return f"{hh:02d}.{m.group(2)}" if 0 <= hh < 24 else None
+    return f"{hh:02d}.{m.group(2)}" if 0 <= hh < 24 and 0 <= int(m.group(2)) < 60 else None
 
 
 def parse_reset(text, now=None):
@@ -282,7 +282,10 @@ def parse_reset(text, now=None):
     except ValueError:
         return None
     if dt < now - timedelta(days=2):
-        dt = dt.replace(year=now.year + 1)
+        try:
+            dt = dt.replace(year=now.year + 1)
+        except ValueError:   # 29 Februari di tahun berikutnya yang bukan kabisat
+            dt = dt.replace(year=now.year + 1, day=28)
     return dt.timestamp()
 
 
@@ -1254,7 +1257,12 @@ class FlowRunner:
         const p = [...document.querySelectorAll('.cdk-overlay-pane')].pop();
         if (!p) return {open: false};
         const items = [...p.querySelectorAll('button.asset-item, [role=option].asset-item')].map(b => (b.innerText || '').replace(/\\s+/g, ' '));
-        const has = n => items.some(t => t.includes(n) || (t.includes('…') && n.startsWith(t.split('…')[0].trim().split(' ').pop())));
+        const has = n => items.some(t => {
+            if (t.includes(n)) return true;
+            if (!t.includes('…')) return false;
+            const pref = t.split('…')[0].trim().split(' ').pop() || '';
+            return pref.length >= 6 && n.startsWith(pref);   // nama terpotong: awalan kosong/pendek tidak dihitung
+        });
         return {open: true, found: names.map(has),
                 busy: p.querySelectorAll('mat-progress-spinner, [role=progressbar], mat-progress-bar').length};
     }"""
@@ -1288,6 +1296,7 @@ class FlowRunner:
         self.log(f"{len(paths)} gambar diunggah sekaligus.")
         end = time.time() + 90
         ready_since = None
+        st = {}
         while time.time() < end:
             self.check()
             self.p.wait_for_timeout(400)
@@ -1389,7 +1398,7 @@ class FlowRunner:
             self._upload_many_via_picker(imgs)
             for i, img in enumerate(imgs):
                 self.check()
-                if i:
+                if i or not self._picker_open():   # pemilih bisa tertutup sendiri setelah unggah
                     self.click_css(self.ui["add_ingredient"], timeout=10000, what="tombol 'Tambahkan bahan'")
                 self._choose_asset(Path(img).name)
             return
@@ -1625,9 +1634,32 @@ class FlowRunner:
         done = conts.filter(has=self.p.locator(f"{self.ui['image_tile']} img[src]"))
         return done.first if done.count() else conts.first
 
-    def _image_limit_hit(self):
-        text = self.body_text().lower()
+    # Teks halaman TANPA kotak isian: prompt pengguna bisa memuat "try again tomorrow", "kuota", "daily limit".
+    _PAGE_TEXT_NO_INPUT_JS = """() => {
+        const c = document.body.cloneNode(true);
+        c.querySelectorAll('textarea, input, [contenteditable], [role=textbox], script, style').forEach(e => e.remove());
+        return c.innerText || c.textContent || '';
+    }"""
+
+    def _image_limit_hit(self, prompt=None):
+        try:
+            text = self.p.evaluate(self._PAGE_TEXT_NO_INPUT_JS) or ""
+        except Exception:
+            text = self.body_text()
+        text = " ".join(text.split()).lower()
+        if prompt:  # prompt juga bisa tampil di kartu hasil → buang dulu
+            text = text.replace(" ".join(str(prompt).split()).lower(), " ")
         return next((t for t in self.ui["image_limit_texts"] if t.lower() in text), None)
+
+    def _image_limit(self, message):
+        """Batas gambar harian: project yang baru dibuat kosong → hapus dulu supaya tidak menumpuk di Flow."""
+        try:
+            self.cleanup_project()
+        except Cancelled:
+            raise
+        except Exception:
+            pass
+        return ImageLimit(message)
 
     def apply_image_settings(self, orientation, model=None):
         """Panel setelan → Gambar · rasio · x1 · Nano Banana 2.1. Tidak memakai cadangan model video."""
@@ -1691,14 +1723,14 @@ class FlowRunner:
             self.add_ingredients(refs)
             self.pause_after_upload()
         self.enter_prompt(prompt)
-        if self._image_limit_hit():
-            raise ImageLimit("Batas gambar harian akun ini sudah tercapai.")
+        if self._image_limit_hit(prompt):
+            raise self._image_limit("Batas gambar harian akun ini sudah tercapai.")
         self.pause_before_generate()
         old_srcs = set(self._image_srcs())
         before = self._image_tiles_done()
         fails_before = Counter(self._fail_texts_css(self.ui["image_tile"]))
-        if self._image_limit_hit():
-            raise ImageLimit("Batas gambar harian akun ini sudah tercapai.")
+        if self._image_limit_hit(prompt):
+            raise self._image_limit("Batas gambar harian akun ini sudah tercapai.")
         self.click_css(self.ui["submit"], timeout=10000, what="tombol 'Mulai pembuatan'")
         end = time.time() + timeout_sec
         clicks, maxn = 0, self._retry_limit()
@@ -1709,14 +1741,14 @@ class FlowRunner:
             if self._image_tiles_done() > before:
                 time.sleep(1.5)
                 break
-            hit = self._image_limit_hit()
+            hit = self._image_limit_hit(prompt)
             if hit:
-                raise ImageLimit(f"Flow: batas gambar tercapai ({hit}).")
+                raise self._image_limit(f"Flow: batas gambar tercapai ({hit}).")
             new = Counter(img_fails()) - fails_before
             if new:
                 text = next(iter(new))
                 if any(t.lower() in text.lower() for t in self.ui["image_limit_texts"]):
-                    raise ImageLimit(f"Flow: {text}")
+                    raise self._image_limit(f"Flow: {text}")
                 kind = classify_fail(text)
                 if kind in ("unusual", "busy") and clicks < maxn and \
                         self._click_tile_retry(self.ui["image_tile"], text, kind, img_fails, clicks + 1, maxn):

@@ -11,6 +11,10 @@ if (!is_dir(DATA_DIR)) {
     if ($ajaxUpload) admin_upload_reply(503, 'Dashboard belum disiapkan.');
     header('Location: setup.php'); exit;
 }
+// Cookie sesi tidak bisa dibaca JavaScript dan tidak ikut terkirim dari situs lain (bagian dari perlindungan CSRF).
+$httpsReq = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+    || strtolower((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';
+session_set_cookie_params(['httponly' => true, 'samesite' => 'Lax', 'secure' => $httpsReq]);
 session_start();
 if ($ajaxUpload && empty($_SESSION['kt_admin'])) {
     admin_upload_reply(401, 'Sesi admin telah berakhir. Masuk kembali sebelum mengunggah.');
@@ -28,21 +32,44 @@ if (empty($cfg['admin_hash'])) {
 
 $msg = ''; $msgType = 'ok'; $mail_request = null;
 if (($_POST['do'] ?? '') === 'login') {
-    if (password_verify((string)($_POST['password'] ?? ''), $cfg['admin_hash'])) { $_SESSION['kt_admin'] = true; header('Location: admin.php'); exit; }
-    else { $msg = 'Password salah.'; $msgType = 'err'; }
+    // Batas tebak password: 5 kali salah per IP → tunggu 10 menit.
+    $ip = client_ip();
+    $fails = is_array($cfg['login_fails'] ?? null) ? $cfg['login_fails'] : [];
+    foreach ($fails as $k => $row) if (($row['t'] ?? 0) < time() - 86400) unset($fails[$k]);
+    $row = $fails[$ip] ?? ['n' => 0, 'until' => 0, 't' => 0];
+    if (($row['until'] ?? 0) > time()) {
+        $msg = 'Terlalu banyak percobaan login. Coba lagi dalam ' . (int)ceil(($row['until'] - time()) / 60) . ' menit.'; $msgType = 'err';
+    } elseif (password_verify((string)($_POST['password'] ?? ''), $cfg['admin_hash'])) {
+        unset($fails[$ip]); $cfg['login_fails'] = $fails; save_json('config', $cfg);
+        session_regenerate_id(true);   // ID sesi baru setelah login (cegah session fixation)
+        $_SESSION['kt_admin'] = true; header('Location: admin.php'); exit;
+    } else {
+        $row['n'] = ($row['n'] ?? 0) + 1; $row['t'] = time();
+        if ($row['n'] >= 5) { $row['until'] = time() + 600; $row['n'] = 0; }
+        $fails[$ip] = $row; $cfg['login_fails'] = $fails; save_json('config', $cfg);
+        $msg = 'Password salah.'; $msgType = 'err';
+    }
 }
 if (($_GET['logout'] ?? '') === '1') { session_destroy(); header('Location: admin.php'); exit; }
 
 // ---- Lupa password: kirim OTP ke email ----
 if (($_POST['do'] ?? '') === 'forgot') {
     $email = trim((string)($cfg['admin_email'] ?? ''));
+    // OTP baru paling cepat 2 menit sekali & maks. 5 per jam. Dulu tiap permintaan menyetel ulang hitungan salah
+    // ke 0 → OTP 6 digit bisa ditebak tanpa batas dengan terus meminta OTP baru.
+    $sent = array_values(array_filter((array)($cfg['otp_sent'] ?? []), fn($t) => is_int($t) && $t > time() - 3600));
+    $lastSent = $sent ? max($sent) : 0;
     if ($email === '') { $msg = 'Email pemulihan belum diatur di dashboard.'; $msgType='err'; }
+    elseif ($lastSent > time() - 120) { $msg = 'OTP baru saja dikirim. Cek inbox/spam, atau tunggu 2 menit untuk meminta lagi.'; $msgType='err'; $forgotStage = 'otp'; }
+    elseif (count($sent) >= 5) { $msg = 'Terlalu banyak permintaan OTP. Coba lagi dalam 1 jam.'; $msgType='err'; }
     else {
         $otp = str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
         $cfg['otp'] = ['hash' => password_hash($otp, PASSWORD_DEFAULT), 'expires' => time() + 600, 'tries' => 0];
+        $sent[] = time(); $cfg['otp_sent'] = $sent;
         save_json('config', $cfg);
         $body = "Kode OTP untuk reset password dashboard Kolak Durian:\n\n$otp\n\nBerlaku 10 menit. Abaikan email ini jika bukan Anda yang meminta.";
-        $headers = "From: Kolak Durian <noreply@" . ($_SERVER['HTTP_HOST'] ?? 'localhost') . ">\r\nContent-Type: text/plain; charset=utf-8";
+        $mailHost = preg_replace('/[^a-z0-9.\-]/i', '', (string)($_SERVER['HTTP_HOST'] ?? '')) ?: 'localhost';
+        $headers = "From: Kolak Durian <noreply@" . $mailHost . ">\r\nContent-Type: text/plain; charset=utf-8";
         $mail_request = [$email, 'Kode OTP dashboard Kolak Durian', $body, $headers];
         $masked = preg_replace('/(^.).*(@.*$)/', '$1***$2', $email);
         $msg = "OTP dikirim ke $masked. Cek inbox/spam."; $forgotStage = 'otp';
@@ -63,12 +90,23 @@ if (($_POST['do'] ?? '') === 'reset_password') {
     }
 }
 $auth = !empty($_SESSION['kt_admin']);
+// Satu token CSRF per sesi untuk SEMUA aksi POST admin. Token disisipkan otomatis ke setiap <form method="post">.
+$csrf = $auth ? ($_SESSION['kt_csrf'] ??= bin2hex(random_bytes(32))) : '';
+if ($csrf !== '') {
+    ob_start(function ($buf) use ($csrf) {
+        foreach (headers_list() as $hd) {
+            if (stripos($hd, 'Content-Type:') === 0 && stripos($hd, 'text/html') === false) return $buf;
+        }
+        $field = '<input type="hidden" name="csrf" value="' . $csrf . '">';
+        return preg_replace('/<form\b(?=[^>]*\bmethod="post")[^>]*>/i', '$0' . $field, $buf);
+    });
+}
 
 // ---- Log error perangkat: lihat / unduh / hapus (hanya admin) ----
 if ($auth && isset($_GET['log'])) {
     $dev = preg_replace('/[^a-f0-9]/i', '', (string)$_GET['log']);
     $file = (string)($_GET['f'] ?? '');
-    $logCsrf = $_SESSION['kt_log_csrf'] ??= bin2hex(random_bytes(16));
+    $logCsrf = $csrf;
     $logs = device_logs($dev);
     $names = array_column($logs, 'file');
     if ($isPost && hash_equals($logCsrf, (string)($_POST['csrf'] ?? ''))) {
@@ -83,7 +121,7 @@ if ($auth && isset($_GET['log'])) {
             if (!is_file($png)) { http_response_code(404); exit; }
             header('Content-Type: image/png'); readfile($png); exit;
         }
-        $data = json_decode((string)gzdecode((string)file_get_contents($path)), true) ?: [];
+        $data = json_decode((string)@gzdecode((string)file_get_contents($path), 32 * 1048576), true) ?: [];
         header('Content-Type: text/plain; charset=utf-8');
         if (isset($_GET['dl'])) header('Content-Disposition: attachment; filename="log_' . $dev . '_' . substr($file, 0, 10) . '.txt"');
         foreach ($data as $section => $value) {
@@ -118,7 +156,7 @@ table{border-collapse:collapse;width:100%;max-width:1000px}td,th{padding:8px 10p
 }
 $uploadCsrf = '';
 if ($auth) {
-    $uploadCsrf = $_SESSION['kt_admin_upload_csrf'] ??= bin2hex(random_bytes(32));
+    $uploadCsrf = $csrf;
     if (!$isPost && isset($_SESSION['kt_admin_upload_notice'])) {
         $msg = (string)$_SESSION['kt_admin_upload_notice'];
         unset($_SESSION['kt_admin_upload_notice']);
@@ -134,8 +172,16 @@ if ($auth && $isPost) {
         $msg = 'File terlalu besar diunggah lewat dashboard (batas server '.ini_get('post_max_size').'). Untuk installer besar, pakai cara File Manager di bawah.';
         $msgType = 'err';
         $uploadStatus = 413;
+    } elseif (!hash_equals($csrf, (string)($_POST['csrf'] ?? ''))) {
+        // kiriman tanpa token yang benar (mis. dari situs lain) → tidak ada aksi yang dijalankan
+        $msg = 'Sesi formulir tidak valid. Muat ulang halaman lalu coba lagi.'; $msgType = 'err';
+        $uploadStatus = 403; $do = '';
     }
-    if ($do === 'set_email') { $cfg['admin_email'] = trim((string)($_POST['admin_email'] ?? '')); save_json('config', $cfg); $msg = 'Email pemulihan disimpan.'; }
+    if ($do === 'set_email') {
+        $newEmail = trim((string)($_POST['admin_email'] ?? ''));
+        if ($newEmail !== '' && !filter_var($newEmail, FILTER_VALIDATE_EMAIL)) { $msg = 'Format email tidak valid.'; $msgType = 'err'; }
+        else { $cfg['admin_email'] = $newEmail; save_json('config', $cfg); $msg = 'Email pemulihan disimpan.'; }
+    }
     if ($do === 'change_password') {
         if (!password_verify((string)($_POST['current'] ?? ''), $cfg['admin_hash'])) { $msg='Password lama salah.'; $msgType='err'; }
         elseif (strlen((string)($_POST['new_password'] ?? '')) < 6) { $msg='Password baru minimal 6 karakter.'; $msgType='err'; }

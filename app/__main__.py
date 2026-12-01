@@ -108,6 +108,40 @@ def stop_old_server():
     return not port_open()
 
 
+_MUTEX = {}
+
+
+def _hold_single_instance(timeout=20):
+    """Windows: hanya SATU proses Kolak Durian yang boleh menjalankan worker. Tanpa ini, klik ikon dua kali dengan
+    cepat menjalankan dua proses yang sama-sama lolos cek port (worker mulai saat app.main diimpor, sebelum port
+    dipakai) → dua worker memproses data yang sama (job dikerjakan dua kali, jobs.json saling timpa).
+    True = kunci didapat. False = proses lain sudah berjalan (jendelanya sudah dibuka)."""
+    if not sys.platform.startswith("win"):
+        return True
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    handle = kernel32.CreateMutexW(None, False, "Local\\KolakDurian_App")
+    if not handle:
+        return True   # tidak bisa membuat kunci: jangan halangi aplikasi
+    from app.version import APP_VERSION
+
+    end = time.time() + timeout
+    while True:
+        if kernel32.WaitForSingleObject(handle, 500) in (0, 0x80):   # WAIT_OBJECT_0 / WAIT_ABANDONED
+            _MUTEX["handle"] = handle   # dilepas otomatis saat proses selesai
+            return True
+        if port_open() and running_version() == APP_VERSION:
+            if "--no-window" not in sys.argv:
+                open_window()
+            return False
+        if time.time() > end:
+            print("[Kolak Durian] Kolak Durian lain masih berjalan.")
+            return False
+
+
 def main():
     if "--wait-free" in sys.argv:  # dipanggil dari /api/restart: tunggu server lama berhenti dulu
         for _ in range(100):
@@ -130,6 +164,8 @@ def main():
             if "--no-window" not in sys.argv:
                 open_window()
             return
+    if not _hold_single_instance():
+        return
     # Chrome akun yang tertinggal dari sesi sebelumnya (aplikasi ditutup paksa / tombol power) memegang
     # profilnya → generate gagal & jendela login tak terlihat. Server baru mulai = semuanya pasti sisa.
     from app.chrome import kill_profile_chromes
@@ -141,10 +177,14 @@ def main():
     from app.main import app, worker
 
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning"))
-    threading.Thread(target=server.run, daemon=True).start()
+    srv_thread = threading.Thread(target=server.run, daemon=True)
+    srv_thread.start()
     for _ in range(100):
         if port_open():
             break
+        if not srv_thread.is_alive():   # port dipakai program lain / server gagal mulai
+            print(f"[Kolak Durian] Server gagal berjalan di port {PORT}. Tutup program yang memakai port itu.")
+            return
         time.sleep(0.1)
     if "--no-window" not in sys.argv:
         WINDOW["proc"] = open_window()

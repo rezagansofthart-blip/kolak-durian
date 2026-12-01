@@ -87,9 +87,17 @@ def write_json(path, data, indent=2, allow_nan=True, backup=True, force_backup=F
                 pass
 
 
+STALE_TEMP = 60        # detik; file sementara yang lebih muda mungkin sedang ditulis thread lain
+
+
 def _drop(files):
+    """Hapus sisa file sementara dari simpan yang terputus. File yang baru dibuat TIDAK dihapus: bisa jadi thread
+    lain sedang menulisnya (tulis → ganti file asli); kalau dihapus, simpan itu gagal (FileNotFoundError)."""
+    now = time.time()
     for f in files:
         try:
+            if now - f.stat().st_mtime < STALE_TEMP:
+                continue
             f.unlink(missing_ok=True)
         except OSError:
             pass

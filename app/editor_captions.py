@@ -253,8 +253,11 @@ def _segment_words(segment, vad):
         stop = t1 / 10 if isinstance(t1, int) and t1 >= 0 else None
         start = None if start is None else _map_time(start, vad) / 100
         stop = None if stop is None else _map_time(stop, vad, end=True) / 100
-        glued = not text.startswith(" ") and words and (not text[:1].isalnum() or not words[-1]["text"][-1:].isspace())
-        if glued and (words[-1]["text"][-1:].isalnum() or not text[:1].isalnum()):
+        # Token Whisper tanpa spasi di depan = lanjutan kata sebelumnya ("jalan" "-" "jalan", "Rp" "50" "." "000",
+        # "10" ":" "30", "(" "lihat" ")"). Kecuali kalimat baru yang menempel: "Halo." + "Dunia".
+        prev = words[-1]["text"] if words else ""
+        new_sentence = prev[-1:] in (".", "!", "?") and text[:1].isupper()
+        if words and not text[:1].isspace() and not new_sentence:
             words[-1]["text"] += text.strip()
             if stop is not None:
                 words[-1]["stop"] = stop
@@ -308,6 +311,12 @@ def _read_words(result, order, vad=()):
             words.extend(seg_words)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise CaptionError(f"Hasil Auto Caption scene {order} tidak terbaca.") from exc
+    # Segmen Whisper bisa tumpang-tindih/padat: jaga waktu tetap maju lintas segmen, kalau tidak caption yang
+    # mulai sebelum caption sebelumnya dibuang diam-diam oleh _group_words (end <= start).
+    for index in range(1, len(words)):
+        if words[index]["start"] < words[index - 1]["start"] + 0.02:
+            words[index]["start"] = words[index - 1]["start"] + 0.02
+        words[index]["end"] = max(words[index]["end"], words[index]["start"] + 0.06)
     return words
 
 
@@ -340,6 +349,11 @@ def _apply_script(words, lines):
         elif tag in ("replace", "insert"):
             if tag == "replace":
                 begin, finish = words[i1]["start"], words[i2 - 1]["end"]
+            elif not output and i1 < len(words) and words[i1]["start"] >= 0.15:
+                # kata pembuka naskah yang tidak terdengar: tampil SEBELUM kata pertama yang terdengar,
+                # bukan bersamaan dengannya
+                finish = words[i1]["start"]
+                begin = max(0.0, finish - max(0.15, 0.25 * (j2 - j1)))
             else:
                 begin = output[-1]["end"] if output else (words[i1]["start"] if i1 < len(words) else 0.0)
                 finish = words[i1]["start"] if i1 < len(words) else begin + 0.3 * (j2 - j1)

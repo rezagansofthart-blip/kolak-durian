@@ -61,8 +61,10 @@ def check(cfg, store, force=False):
     cached = _cache(store)
     now = time.time()
     ca = cached.get("checked_at") or 0
-    # pakai cache tanpa menyentuh server HANYA kalau baru saja dicek online (< 2 menit)
-    if not force and ca and (now - ca) < ONLINE_RECHECK and not cached.get("offline"):
+    age = now - ca
+    # pakai cache tanpa menyentuh server HANYA kalau baru saja dicek online (< 2 menit). Umur negatif = jam
+    # komputer dimundurkan → jangan dipercaya, cek ke server.
+    if not force and ca and 0 <= age < ONLINE_RECHECK and not cached.get("offline"):
         return cached
     try:
         resp = _post(cfg, "check", {
@@ -85,7 +87,12 @@ def check(cfg, store, force=False):
             return state
     except Exception as e:
         # server tak terjangkau → pakai hasil terakhir, berlaku s/d 1 hari sejak sukses terakhir
-        if cached and ca and (now - ca) < LEASE:
+        if cached and ca and 0 <= age < LEASE:
+            c = dict(cached); c["offline"] = True
+            return c
+        # Perangkat yang terakhir DITOLAK server (diputus / wajib lisensi) tetap ditolak walau server tak
+        # terjangkau lebih dari 1 hari. Dulu otomatis diizinkan lagi → pemutusan bisa dilewati dengan memblokir server.
+        if cached and cached.get("allowed") is False and cached.get("reason") in ("terminated", "license_required"):
             c = dict(cached); c["offline"] = True
             return c
         # belum pernah sukses cek ATAU sudah > 1 hari tanpa server → jangan kunci pengguna baru

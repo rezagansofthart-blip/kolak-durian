@@ -15,6 +15,7 @@ from pathlib import Path
 LOGIN_PROCS = {}
 LOGIN_PORTS = {}
 _LOGIN_STATE = threading.Condition()
+_SESSION_PORTS = set()   # port CDP yang sedang dipakai ChromeSession (dijaga _LOGIN_STATE)
 _LOGIN_OPENING = set()
 _LOGIN_CLOSING = set()
 _ANY_LOGIN = object()
@@ -353,14 +354,29 @@ def close_login(prof_id, *, expected=_ANY_LOGIN):
 
 class ChromeSession:
     def __init__(self, cfg, profile_dir, log, port=None):
-        from playwright.sync_api import sync_playwright  # impor di sini agar mode demo tidak butuh Playwright
-
         self.log = log
         self.profile_dir = profile_dir
+        self.proc = self.pw = self.browser = None
         # setelah Chrome ditutup, cache profil dibersihkan (login tetap) — bisa dimatikan: clear_cache_after=false
         self.clear_cache = bool(cfg.get("clear_cache_after", True))
         chrome = find_chrome(cfg)
-        port = int(port or cfg.get("cdp_port", 9333))
+        # Port bebas mulai dari cdp_port + slot. Port yang masih dipegang Chrome lain (mis. Chrome akun lain yang
+        # dibiarkan terbuka setelah error) DILEWATI: kalau tidak, Chrome baru gagal memakai port itu dan aplikasi
+        # tersambung ke Chrome lama = akun yang salah.
+        with _LOGIN_STATE:
+            port = _free_port(int(port or cfg.get("cdp_port", 9333)), set(LOGIN_PORTS.values()) | _SESSION_PORTS)
+            _SESSION_PORTS.add(port)
+        self.port = port
+        try:
+            self._start(cfg, chrome, port, log)
+        except BaseException:
+            self.close()   # jangan tinggalkan proses Chrome / driver Playwright yang setengah jalan
+            raise
+
+    def _start(self, cfg, chrome, port, log):
+        from playwright.sync_api import sync_playwright  # impor di sini agar mode demo tidak butuh Playwright
+
+        profile_dir = self.profile_dir
         Path(profile_dir).mkdir(parents=True, exist_ok=True)
         hidden = bool(cfg.get("headless", True))
         # "Chrome tersembunyi" punya 2 cara: jendela Chrome BIASA di luar layar (bawaan, hide_window=true) atau
@@ -404,7 +420,6 @@ class ChromeSession:
                 last_err = e
                 time.sleep(0.5)
         if not self.browser:
-            self.close()
             raise RuntimeError(
                 "Gagal tersambung ke Chrome. Pastikan jendela Chrome untuk profil ini (misalnya jendela login) "
                 f"sudah ditutup, lalu coba lagi. ({last_err})"
@@ -470,13 +485,19 @@ class ChromeSession:
             except Exception:
                 try:
                     self.proc.kill()
+                    self.proc.wait(5)
                 except Exception:
                     pass
             try:
                 self.pw.stop()
             except Exception:
                 pass
+            self._release_port()
             self._clear_cache_after_close()
+
+    def _release_port(self):
+        with _LOGIN_STATE:
+            _SESSION_PORTS.discard(getattr(self, "port", None))
 
     def _clear_cache_after_close(self):
         if not self.clear_cache or getattr(self, "proc", None) is None or self.proc.poll() is None:
@@ -494,3 +515,4 @@ class ChromeSession:
             self.pw.stop()
         except Exception:
             pass
+        self._release_port()   # port tetap dipegang Chrome itu → _free_port melewatinya sendiri

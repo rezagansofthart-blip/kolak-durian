@@ -630,11 +630,11 @@
       </div>
       <div class="set-card">
         <h3>Flow</h3>
-        <label class="set-row"><div><b>Model default</b><span>Nama persis seperti di Flow, mis. Omni 1.2 Flash.</span></div><input type="text" name="default_model"></label>
+        <label class="set-row"><div><b>Model default</b><span>Nama persis seperti di Flow, mis. Omni 1.2 Flash.</span></div><input type="text" name="default_model" required></label>
         <label class="set-row"><div><b>Perkiraan biaya / video</b><span>Cadangan saja; biaya asli dibaca dari Flow.</span></div><input type="number" name="default_credit_cost" min="1" required></label>
         <label class="set-row"><div><b>Durasi default (detik)</b><span>1–15 detik.</span></div><input type="number" name="default_duration_sec" min="1" max="15"></label>
-        <label class="set-row"><div><b>Jam reset cadangan</b><span>Dipakai kalau jadwal reset tidak terbaca dari Flow.</span></div><input type="time" name="credit_reset_time"></label>
-        <label class="set-row"><div><b>Batas waktu generate (detik)</b><span>Lebih lama dari ini dianggap gagal.</span></div><input type="number" name="generation_timeout_sec" min="60"></label>
+        <label class="set-row"><div><b>Jam reset cadangan</b><span>Dipakai kalau jadwal reset tidak terbaca dari Flow.</span></div><input type="time" name="credit_reset_time" required></label>
+        <label class="set-row"><div><b>Batas waktu generate (detik)</b><span>Lebih lama dari ini dianggap gagal.</span></div><input type="number" name="generation_timeout_sec" min="60" max="7200" required></label>
         <label class="set-row"><div><b>Alamat Flow</b><span></span></div><input type="text" name="flow_url"></label>
         <label class="set-row"><div><b>Folder unduhan video</b><span>Tujuan tombol Unduh. Default: folder Downloads (~/Downloads).</span></div><input type="text" name="video_dir" placeholder="~/Downloads"></label>
         <label class="set-row"><div><b>Lokasi chrome.exe</b><span>Kosongkan untuk deteksi otomatis.</span></div><input type="text" name="chrome_path" placeholder="Otomatis"></label>
@@ -706,7 +706,7 @@
       <input type="file" id="sceneImageInput" accept="image/png,image/jpeg,image/webp" hidden>
     </section>
     <p class="form-error" id="sceneEditError" role="alert"></p>
-    <div class="modal-actions"><button type="button" class="ghost-btn" id="sceneEditClose">Tutup</button><button type="button" class="ghost-btn" id="sceneSaveDraft">Simpan draf</button><button type="submit" class="primary-btn">Simpan &amp; coba ulang</button></div>
+    <div class="modal-actions"><button type="button" class="ghost-btn" id="sceneEditClose">Tutup</button><button type="button" class="ghost-btn" id="sceneSaveDraft">Simpan draf</button><button type="submit" class="primary-btn" id="sceneSaveRetry">Simpan &amp; coba ulang</button></div>
   </form>
 </dialog>
 

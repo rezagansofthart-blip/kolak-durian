@@ -16,10 +16,17 @@ _VIDEO_NAME = re.compile(
 )
 
 
+def _cloud_placeholder(info):
+    """File/folder OneDrive "sesuai permintaan" juga bertanda reparse point (IO_REPARSE_TAG_CLOUD*), padahal bukan
+    tautan. Tanpa pengecualian ini video ekspor di folder OneDrive tidak pernah bisa dihapus saat uninstall."""
+    tag = getattr(info, "st_reparse_tag", 0) or 0
+    return tag & 0xFFFF0FFF == 0x9000001A
+
+
 def _reparse(info):
-    return stat.S_ISLNK(info.st_mode) or bool(
-        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-    )
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    return bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT) and not _cloud_placeholder(info)
 
 
 def _normal_path(path):

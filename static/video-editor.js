@@ -1590,8 +1590,7 @@
     if (files.length > 50) { toast("Maksimal 50 video sekali pilih.", "err"); return; }
     pause();
     if (state.project && await saveDraft() === false) return;
-    const button = byId("veNewProject");
-    button.disabled = true;
+    setBusy(true);   // sibuk → tarik-lepas file kedua tidak memulai proyek baru lagi
     saveStatus(`Menyiapkan ${files.length} video…`);
     try {
       const data = new FormData();
@@ -1600,10 +1599,10 @@
       await loadProjects(`local:${response.editor_key}`, true);
       toast(`Proyek “${response.title}” dibuat dari ${files.length} video.`, "ok");
     } catch (error) {
-      saveStatus("Proyek gagal dibuat", true);
+      saveStatus("Proyek gagal dibuat");   // tanpa tombol "Simpan ulang": tidak ada draf yang gagal disimpan
       toast(error.message, "err");
     } finally {
-      button.disabled = false;
+      setBusy(false);
       byId("veNewFiles").value = "";
     }
   }

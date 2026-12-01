@@ -477,7 +477,7 @@ function cardHTML(j) {
   }
   if (j.can_redownload === true) actions += `<button class="dl-btn" title="Video sudah jadi di Flow: unduh lagi tanpa generate (tanpa kredit)" data-job-act="redownload" data-id="${j.id}">${ICONS.dl}Unduh ulang</button>`;
   if (j.status === "done" && j.video_file && !j.project_id && ui.state?.merge_projects?.some((p) => p.missing_scenes?.length)) actions += `<button class="dl-btn" data-job-act="assign" data-id="${j.id}">Gunakan sebagai scene</button>`;
-  if (j.image_status === "review" && !running) {
+  if (j.image_status === "review" && j.status === "queued" && !running) {
     actions += `<button class="dl-btn primary" data-job-act="img-approve" data-id="${j.id}">Setujui</button>`;
     actions += `<button class="dl-btn" title="Ganti gambar dengan gambar sendiri" data-job-act="edit" data-id="${j.id}">Ganti gambar</button>`;
   }
@@ -535,7 +535,7 @@ function matchFilter(j) {
   if (ui.filter === "active") return j.status === "queued" || RUN.includes(j.status);
   if (ui.filter === "done") return j.status === "done";
   if (ui.filter === "failed") return j.status === "failed" || j.status === "cancelled";
-  if (ui.filter === "review") return j.image_status === "review";
+  if (ui.filter === "review") return j.image_status === "review" && j.status === "queued";
   return true;
 }
 
@@ -776,13 +776,15 @@ $("#approveAll").addEventListener("click", async () => {
 // Slot gambar dialog edit: { name } = gambar lama di uploads, { file, url } = gambar baru, null = kosong
 const sceneImg = { slots: [], pick: 0, changed: false };
 
-const MAX_INGREDIENTS = 8;  // = max_video_inputs bawaan (batas bahan Omni di Flow, diuji Nov 2026)
+// = max_video_inputs di pengaturan (bawaan 8: batas bahan Omni di Flow, diuji Nov 2026)
+const maxIngredients = () => Math.max(3, Number(ui.state?.config?.max_video_inputs) || 8);
 function sceneImageLabels(job) {
   const base = MODES[job.mode]?.slots || [];
   if (job.mode !== "ingredients") return base;
   // kartu schema 2.0 bisa berisi sampai 8 gambar → jangan sampai gambar ke-4 dst. hilang saat disimpan
   const have = (Array.isArray(job.images) ? job.images : []).length;
-  const n = Math.min(MAX_INGREDIENTS, Math.max(base.length, have, job.schema === "2.0" ? MAX_INGREDIENTS : 0));
+  const max = maxIngredients();
+  const n = Math.min(Math.max(max, have), Math.max(base.length, have, job.schema === "2.0" ? max : 0));
   return Array.from({ length: n }, (_, i) => `Bahan ${i + 1}`);
 }
 
@@ -869,6 +871,7 @@ function openSceneEditor(job) {
   setT("#sceneEditInfo", [job.project_title, job.scene_id, job.model, MODES[job.mode]?.name].filter(Boolean).join(" · "));
   setT("#sceneFlowError", job.error || "");
   setT("#sceneEditError", "");
+  setT("#sceneSaveRetry", job.image_status === "review" && job.status === "queued" ? "Simpan & setujui" : "Simpan & coba ulang");
   renderSceneImages();
   $("#sceneEditDialog").showModal();
 }
@@ -942,11 +945,11 @@ async function saveScene(retry) {
   setT("#sceneEditError", "");
   try {
     await saveSceneImages(job);
-    if (retry) await post(`/api/jobs/${job.id}/retry`, { prompt });
-    else await put(`/api/jobs/${job.id}/prompt`, { prompt });
+    const r = retry ? await post(`/api/jobs/${job.id}/retry`, { prompt }) : await put(`/api/jobs/${job.id}/prompt`, { prompt });
     if (ui.editScene === job) $("#sceneEditDialog").close();
     const what = imagesChanged ? "prompt & gambar" : "prompt";
-    toast(retry ? `Scene masuk antrean dengan ${what} baru.` : `Draf ${what} disimpan.`, "ok");
+    toast(r?.approved ? `Gambar disetujui · ${what} disimpan, lanjut ke video.`
+      : retry ? `Scene masuk antrean dengan ${what} baru.` : `Draf ${what} disimpan.`, "ok");
     await refresh();
   } catch (error) { if (ui.editScene === job) setT("#sceneEditError", error.message); }
   finally { ui.savingScene = false; }
@@ -955,6 +958,8 @@ $("#sceneSaveDraft").onclick = () => saveScene(false);
 $("#sceneEditForm").onsubmit = (event) => { event.preventDefault(); saveScene(true); };
 
 /* ---------------- accounts ---------------- */
+// akun yang pernah ditolak Flow dilewati sampai hitungannya dinolkan (Pengaturan: skip_rejected_accounts)
+const resting = (p) => ui.state?.config?.skip_rejected_accounts !== false && (p.flow_rejects || 0) > 0;
 function accStatus(p, cost) {
   const out = [];
   if (p.in_use) out.push(["p-gold", "Sedang dipakai"]);
@@ -964,6 +969,7 @@ function accStatus(p, cost) {
   if (!p.enabled) out.push(["p-mute", "Nonaktif"]);
   else if (p.logged_in === false) out.push(["p-bad", "Belum login"]);
   else if (p.depleted) out.push(["p-bad", "Kredit habis"]);
+  else if (resting(p)) out.push(["p-warn", "Diistirahatkan (ditolak Flow)"]);
   else if (p.credits == null) out.push(["p-warn", "Kredit belum dicek"]);
   else out.push(["p-ok", "Siap"]);
   return out.map(([c, t]) => `<span class="pill ${c}">${t}</span>`).join("");
@@ -1198,7 +1204,7 @@ document.addEventListener("click", async (e) => {
       toast(`Bersih. ${size} dilepas` + (r && r.skipped_profiles ? ` (${r.skipped_profiles} akun sedang dipakai dilewati)` : "") + ".", "ok");
     }
     if (a === "quit") {
-      const busy = ui.state && (ui.state.worker.busy || ui.state.worker.queued);
+      const busy = Boolean(ui.state?.worker?.busy || ui.state?.worker?.queued);
       if (!(await confirmBox("Keluar aplikasi?", busy ? "Masih ada video yang diproses/antre. Keluar sekarang akan menghentikannya." : "Aplikasi akan ditutup.", "Keluar"))) return;
       if (await window.flushVideoEditorDraft?.() === false) {
         toast("Draf Editor Video belum tersimpan. Simpan ulang draf, lalu coba keluar lagi.", "err");
@@ -1238,6 +1244,7 @@ $("#settingsForm").addEventListener("submit", async (e) => {
   const f = e.target, body = {};
   [...f.elements].forEach((el) => {
     if (!el.name) return;
+    if (el.type === "number" && el.value.trim() === "") return;   // kosong → nilai lama tetap dipakai (bukan 0)
     body[el.name] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
   });
   body.default_duration_sec = Math.min(15, Math.max(1, body.default_duration_sec || 10));
@@ -1284,7 +1291,8 @@ function render(st) {
   const done = jobs.filter((j) => j.status === "done").length;
   const failed = jobs.filter((j) => j.status === "failed" || j.status === "cancelled").length;
   const active = jobs.filter((j) => j.status === "queued" || RUN.includes(j.status)).length;
-  const ready = st.profiles.filter((p) => p.enabled && !p.depleted && p.logged_in !== false && (p.credits == null || p.credits >= t.cost)).length;
+  const ready = st.profiles.filter((p) => p.enabled && !p.depleted && p.logged_in !== false && !resting(p)
+    && (p.credits == null || p.credits >= t.cost)).length;
 
   $("#chipRunning").textContent = `${running}/${w.max_parallel}`;
   $("#chipQueue").textContent = w.queued;
@@ -1297,7 +1305,7 @@ function render(st) {
   $("#cntActive").textContent = active;
   $("#cntDone").textContent = done;
   $("#cntFailed").textContent = failed;
-  const reviewing = jobs.filter((j) => j.image_status === "review").length;
+  const reviewing = jobs.filter((j) => j.image_status === "review" && j.status === "queued").length;
   $("#cntReview").textContent = reviewing;
   $("#tabReview").classList.toggle("hidden", !reviewing && ui.filter !== "review");
   $("#approveAll").classList.toggle("hidden", !reviewing);
@@ -1390,9 +1398,13 @@ function renderLicense(L) {
   const updateWasHidden = $("#updateModal").classList.contains("hidden");
   const showUpdate = renderUpdate(L, blocked || needLic);
   const gated = blocked || needLic || showUpdate;
-  if (gated && $("#mergeDialog").open) $("#mergeDialog").close();
-  if (gated && $("#veExportDialog").open) $("#veExportDialog").close();
-  if (gated && $("#veProjectDialog")?.open) $("#veProjectDialog").close();
+  if (gated) {   // <dialog> modal tampil di "top layer" → tetap di atas layar blokir/lisensi kalau tidak ditutup
+    for (const id of ["#mergeDialog", "#veExportDialog", "#veProjectDialog", "#sceneEditDialog", "#imagePromptDialog",
+                      "#sceneImageZoom", "#assignSceneDialog", "#uninstallDialog"]) {
+      const d = $(id);
+      if (d?.open) d.close();
+    }
+  }
   if (gated && !$("#workspace").inert) window.dispatchEvent(new Event("kd-editor-suspend"));
   $("#workspace").inert = gated;
   $("#navigation").inert = gated;

@@ -70,6 +70,18 @@ class Store:
             if j.get("status") in RUNNING_STATES:
                 j["status"] = "failed"
                 j["error"] = "Terputus karena aplikasi ditutup saat proses berjalan."
+        # Gambar referensi (schema 2.0) & master yang sedang dibuat saat aplikasi ditutup: kembalikan ke antrean.
+        # Kalau tetap "running", semua scene lain menunggu selamanya ("Menunggu gambar referensi/master").
+        meta_changed = False
+        refs = self.meta.get("image_refs") if isinstance(self.meta.get("image_refs"), dict) else {}
+        masters = self.meta.get("image_masters") if isinstance(self.meta.get("image_masters"), dict) else {}
+        items = [info for proj in refs.values() if isinstance(proj, dict) for info in proj.values()]
+        for info in [*items, *masters.values()]:
+            if isinstance(info, dict) and info.get("status") == "running":
+                info.update(status="pending", owner=None)
+                meta_changed = True
+        if meta_changed:
+            self.save_meta()
         self._backfill_scene_counts()
         interrupted = False
         for merge in self.merges:
