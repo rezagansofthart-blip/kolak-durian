@@ -407,6 +407,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .scene-dialog .modal-card { width: min(900px, 96vw); max-height: 94vh; overflow-y: auto; }
 /* Gambar di Edit prompt & gambar: besar dan utuh (contain), tidak terpotong */
 .scene-dialog .slot { height: clamp(170px, 30vh, 280px); min-height: 0; }
+.scene-dialog .slots.many .slot { height: clamp(110px, 17vh, 170px); }  /* schema 2.0: sampai 8 gambar */
 .scene-dialog .slot:has(img) { background: #10251d; border-style: solid; }
 .scene-dialog .slot img { object-fit: contain; }
 .scene-dialog .slot .zoom { position: absolute; top: 4px; left: 4px; width: 28px; height: 28px; border: 0; border-radius: 5px; color: #fff; background: #172c23e6; font-size: 14px; }

@@ -758,6 +758,12 @@ class FlowRunner:
         return ok
 
     def new_project(self):
+        if "/project/" in (self.p.url or ""):
+            # tombol 'Project baru' hanya ada di beranda (mis. setelah membuat gambar referensi di sesi yang sama)
+            self.check()
+            self.p.goto(self.cfg["flow_url"], wait_until="domcontentloaded")
+            self.visible(self.ui["new_project"], timeout=20000)
+            self.dismiss_popups()
         self._close_account_panel() if self.p.locator(self.ui["account_panel"]).count() else None
         if not self.click_css(self.ui["new_project"], timeout=15000):
             if not self.click_text(["Project baru", "New project"], roles=("button",), timeout=6000):
@@ -1311,9 +1317,10 @@ class FlowRunner:
             try:
                 texts = [" ".join(t.split()) for t in items.all_inner_texts()]
                 idx = next((i for i, t in enumerate(texts) if name in t), None)
-                if idx is None:  # nama panjang bisa terpotong "…"
-                    idx = next((i for i, t in enumerate(texts) if "…" in t and t.split("…")[0].split()
-                                and name.startswith(t.split("…")[0].split()[-1])), None)
+                if idx is None:  # nama panjang bisa terpotong "…" → hanya dipakai kalau cocok dengan TEPAT 1 aset
+                    cand = [i for i, t in enumerate(texts) if "…" in t and t.split("…")[0].split()
+                            and name.startswith(t.split("…")[0].split()[-1])]
+                    idx = cand[0] if len(cand) == 1 else None
             except Exception:
                 pass
             if idx is not None:
@@ -1363,14 +1370,21 @@ class FlowRunner:
             self._attach_images(mode, images)
             self.pause_after_upload()
 
-    def _attach_images(self, mode, images):
-        images = list(images)
-        together = len(images) > 1 and self.cfg.get("upload_together", True)
-        if mode == "ingredients" and together:
+    def max_inputs(self):
+        """Batas gambar yang dilampirkan per video/gambar. Diuji di Flow asli (Omni 1.2 Flash, Des 2026): kotak
+        prompt menerima 8 bahan, tombol generate tetap aktif, biaya sama. Bisa diubah di config (max_video_inputs)."""
+        try:
+            return max(1, min(int(self.cfg.get("max_video_inputs", 8)), 14))
+        except (TypeError, ValueError):
+            return 8
+
+    def add_ingredients(self, images):
+        """Lampirkan gambar ke kotak prompt sebagai bahan, sesuai urutan (maks. max_inputs())."""
+        imgs = list(images)[:self.max_inputs()]
+        if len(imgs) > 1 and self.cfg.get("upload_together", True):
             # Semua gambar diunggah SEKALIGUS (input file Flow menerima banyak file) → proses unggah ±10 dtk per
             # gambar berjalan bersamaan. Pemilih aset hanya bisa memilih 1 aset per klik, jadi tiap gambar
             # dimasukkan ke prompt satu per satu berdasarkan nama filenya (urutan tetap).
-            imgs = images[:3]
             self.click_css(self.ui["add_ingredient"], timeout=10000, what="tombol 'Tambahkan bahan'")
             self._upload_many_via_picker(imgs)
             for i, img in enumerate(imgs):
@@ -1379,6 +1393,17 @@ class FlowRunner:
                     self.click_css(self.ui["add_ingredient"], timeout=10000, what="tombol 'Tambahkan bahan'")
                 self._choose_asset(Path(img).name)
             return
+        for img in imgs:
+            self.check()
+            self.click_css(self.ui["add_ingredient"], timeout=10000, what="tombol 'Tambahkan bahan'")
+            self._upload_via_picker(img)
+
+    def _attach_images(self, mode, images):
+        images = list(images)
+        together = len(images) > 1 and self.cfg.get("upload_together", True)
+        if mode == "ingredients":
+            self.add_ingredients(images)
+            return
         if mode == "frames" and together:
             self.click_css(self.ui["frame_start"], timeout=10000, what="slot frame 'Awal'")
             self._upload_many_via_picker(images[:2])
@@ -1386,12 +1411,7 @@ class FlowRunner:
             self.click_css(self.ui["frame_end"], timeout=10000, what="slot frame 'Akhir'")
             self._choose_asset(Path(images[1]).name)
             return
-        if mode == "ingredients":
-            for img in images[:3]:
-                self.check()
-                self.click_css(self.ui["add_ingredient"], timeout=10000, what="tombol 'Tambahkan bahan'")
-                self._upload_via_picker(img)
-        elif mode == "frames":
+        if mode == "frames":
             if images:
                 self.click_css(self.ui["frame_start"], timeout=10000, what="slot frame 'Awal'")
                 self._upload_via_picker(images[0])
@@ -1668,10 +1688,7 @@ class FlowRunner:
         self.new_project()
         self.apply_image_settings(orientation)
         if refs:
-            for ref in refs[:3]:
-                self.check()
-                self.click_css(self.ui["add_ingredient"], timeout=10000, what="tombol 'Tambahkan bahan'")
-                self._upload_via_picker(ref)
+            self.add_ingredients(refs)
             self.pause_after_upload()
         self.enter_prompt(prompt)
         if self._image_limit_hit():

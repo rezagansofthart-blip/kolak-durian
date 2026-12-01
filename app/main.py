@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from . import chrome
 from .editor import VideoEditor
 from .import_zip import MAX_PROMPT_BYTES, ZipImportError, parse_zip, queue_project
+from .import_zip import max_inputs as import_max_inputs
 from .merge import MergeError, ffmpeg_bin, merge_projects, plan_project, run_merge
 from .store import RUNNING_STATES, Store, scene_order, video_dir
 from .uninstall import export_fingerprint, record_export
@@ -404,6 +405,12 @@ async def import_project(file: UploadFile = File(...), dry_run: bool = False, qu
         "image_scenes": project.get("image_scenes", 0),
         "master_prompt": bool(project.get("master_prompt")),
         "reference_photos": len(project.get("reference_photos") or []),
+        "schema": project.get("schema", "1.0"),
+        "references": len(project.get("references") or []),
+        "references_prompt": sum(1 for r in project.get("references") or [] if r.get("prompt")),
+        "max_inputs": max((len(s_.get("references") or []) + (s_.get("scene_image") != "none")
+                           + bool(s_.get("attach_master") and project.get("schema") == "2.0")
+                           for s_ in project["scenes"]), default=0),
         "duration_min": min(project["durations"]),
         "duration_max": max(project["durations"]),
         "quality": project["quality"],
@@ -597,6 +604,12 @@ def retry_job(jid: str, payload: Optional[dict] = Body(default=None)):
                 (DATA / "videos" / old_video).unlink(missing_ok=True)
             except OSError:
                 pass
+        if j.get("schema") == "2.0":  # referensi yang gagal dicoba lagi
+            refs = (store.meta.get("image_refs") or {}).get(j.get("project_id")) or {}
+            for rid in j.get("ref_ids") or []:
+                if (refs.get(rid) or {}).get("status") == "failed":
+                    refs[rid].update(status="pending", error=None, owner=None)
+            store.save_meta()
         store.update_job(jid, prompt=prompt, prompt_draft=None, prompt_history=history[-10:],
                          original_prompt=j.get("original_prompt") or j.get("prompt"),
                          status="queued", step="Menunggu antrean", error=None, steps_done=[],
@@ -658,9 +671,36 @@ def job_image_names(job):
     return list(dict.fromkeys(Path(n).name for n in names))
 
 
+def protected_uploads(prune=False):
+    """Gambar milik PROYEK yang masih ada (master + gambar referensi schema 2.0 + pustaka referensi yang dipakai
+    proyek itu). Belum tentu sudah terpasang di kartu, jadi tidak boleh ikut terhapus. prune=True (Bersihkan):
+    data proyek yang sudah dihapus ikut dibuang. Panggil di dalam store.lock."""
+    live = {j.get("project_id") for j in store.jobs if j.get("project_id")}
+    meta = store.meta
+    masters = meta.get("image_masters") or {}
+    refs = meta.get("image_refs") or {}
+    library = meta.get("ref_library") or {}
+    if prune:
+        for table in (masters, refs):
+            for key in [k for k in table if k not in live]:
+                table.pop(key, None)
+        used_lib = {r.get("library") for proj in refs.values() if isinstance(proj, dict)
+                    for r in proj.values() if isinstance(r, dict) and r.get("library")}
+        for key in [k for k in library if k not in used_lib]:
+            library.pop(key, None)
+        store.save_meta()
+    keep = {m["file"] for k, m in masters.items() if k in live and isinstance(m, dict) and m.get("file")}
+    keep |= {n for k, m in masters.items() if k in live and isinstance(m, dict) for n in (m.get("refs") or [])}
+    keep |= {r["file"] for k, proj in refs.items() if k in live and isinstance(proj, dict)
+             for r in proj.values() if isinstance(r, dict) and r.get("file")}
+    if not prune:
+        keep |= {f for f in library.values() if isinstance(f, str) and f}   # pustaka: kunci → nama file
+    return {Path(n).name for n in keep}
+
+
 def _drop_unused_uploads(names):
-    """Hapus gambar yang sudah tidak dipakai kartu mana pun. Panggil di dalam store.lock."""
-    used = {n for j in store.jobs for n in job_image_names(j)}
+    """Hapus gambar yang sudah tidak dipakai kartu/proyek mana pun. Panggil di dalam store.lock."""
+    used = {n for j in store.jobs for n in job_image_names(j)} | protected_uploads()
     for name in names:
         if name and name not in used:
             try:
@@ -698,6 +738,8 @@ async def save_scene_images(jid: str, order: str = Form(...), files: List[Upload
                 or worker.job_active(jid) or job.get("manual_scene")):
             raise HTTPException(409, "Gambar tidak dapat diedit saat scene diproses atau memakai klip manual.")
         limit = IMAGE_LIMIT.get(job.get("mode"), 0)
+        if job.get("mode") == "ingredients":   # schema 2.0: sampai max_video_inputs (bawaan 8) gambar
+            limit = max(limit, import_max_inputs(get_cfg()))
         current = [Path(n).name for n in (job.get("images") or []) if isinstance(n, str) and n]
         # periksa semua dulu supaya tidak ada file setengah jadi kalau ada yang salah
         for item in plan:
@@ -914,13 +956,8 @@ def clean_storage():
     active = [j for j in store.jobs if j["status"] == "queued" or j["status"] in RUNNING_STATES]
     keep_imgs = {n for j in store.jobs for n in job_image_names(j)}
     with store.lock:
-        live_projects = {j.get("project_id") for j in store.jobs if j.get("project_id")}
-        masters = store.meta.get("image_masters") or {}
-        for pid_ in [k for k in masters if k not in live_projects]:
-            masters.pop(pid_, None)   # proyek sudah dihapus → gambar master ikut dibuang
-        store.save_meta()
-        keep_imgs |= {m["file"] for m in masters.values() if isinstance(m, dict) and m.get("file")}
-        keep_imgs |= {n for m in masters.values() if isinstance(m, dict) for n in (m.get("refs") or [])}
+        # proyek sudah dihapus → gambar master, gambar referensi & pustakanya ikut dibuang
+        keep_imgs |= protected_uploads(prune=True)
     keep_shots = {j.get("screenshot") for j in store.jobs if j.get("screenshot")}
     for folder, keep in ((DATA / "uploads", keep_imgs), (DATA / "screenshots", keep_shots)):
         if folder.is_dir():

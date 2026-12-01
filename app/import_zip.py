@@ -49,6 +49,21 @@ MODEL_ALIASES = {
 
 MODES = {"text", "frames", "ingredients"}
 
+# Schema 2.0 (1.18.0): daftar referensi per proyek (tokoh, lokasi, properti, produk) yang dilampirkan per scene,
+# gambar scene opsional (storyboard / keyframe / none), sampai MAX_INPUTS gambar per video.
+SCHEMAS = ("1.0", "2.0")
+REF_KINDS = {"character", "location", "property", "product", "style", "other"}
+SCENE_IMAGE = {"storyboard", "keyframe", "none"}
+MAX_REFERENCES = 60
+REF_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+
+def max_inputs(cfg):
+    try:
+        return max(1, min(int((cfg or {}).get("max_video_inputs", 8)), 14))
+    except (TypeError, ValueError):
+        return 8
+
 
 class ZipImportError(ValueError):
     """ZIP tidak memenuhi format project Story Creator."""
@@ -125,8 +140,8 @@ def _read_manifest(zf):
         raise ZipImportError(f"manifest.json tidak valid: {e}") from None
     if not isinstance(manifest, dict):
         raise ZipImportError("manifest.json harus berupa objek JSON.")
-    if str(manifest.get("schema_version")) != "1.0":
-        raise ZipImportError("schema_version harus '1.0'.")
+    if str(manifest.get("schema_version")) not in SCHEMAS:
+        raise ZipImportError("schema_version harus '1.0' atau '2.0'.")
     return manifest
 
 
@@ -220,6 +235,9 @@ def parse_zip(raw_zip, cfg):
         # membuat gambar master, gambar scene, dan video supaya wajah & produk sama dengan fotonya.
         reference_photos = []
         refs_raw = manifest.get("reference_photos")
+        if str(manifest.get("schema_version")) == "2.0" and refs_raw:
+            raise ZipImportError("Schema 2.0 tidak memakai reference_photos. Masukkan foto wajah/produk ke references "
+                                 "(kind character/product, isi 'image') lalu rujuk id-nya di scene.")
         if refs_raw is not None:
             if not isinstance(refs_raw, dict):
                 raise ZipImportError("reference_photos harus berupa objek {model: [...], product: [...]}.")
@@ -234,8 +252,42 @@ def parse_zip(raw_zip, cfg):
                                              "suffix": _image_suffix(path, data)})
             if len(reference_photos) > MAX_REFERENCE_PHOTOS:
                 raise ZipImportError(f"Foto referensi maksimal {MAX_REFERENCE_PHOTOS} file.")
-        if mode == "ingredients" and not master and not master_prompt:
-            raise ZipImportError("Mode ingredients wajib menyertakan master_reference atau master_prompt.")
+        schema = str(manifest.get("schema_version"))
+        v2 = schema == "2.0"
+        limit = max_inputs(cfg)
+        references, ref_ids = [], {}
+        if v2:
+            refs_raw = manifest.get("references") or []
+            if not isinstance(refs_raw, list):
+                raise ZipImportError("references harus berupa daftar.")
+            if len(refs_raw) > MAX_REFERENCES:
+                raise ZipImportError(f"references maksimal {MAX_REFERENCES}.")
+            for idx, ref in enumerate(refs_raw):
+                if not isinstance(ref, dict):
+                    raise ZipImportError(f"references[{idx}] harus berupa objek.")
+                rid = str(ref.get("id") or "").strip()
+                if not REF_ID.match(rid):
+                    raise ZipImportError(f"references[{idx}].id tidak valid: '{rid}' (huruf, angka, _ . -; maks. 64).")
+                if rid in ref_ids:
+                    raise ZipImportError(f"ID referensi duplikat: {rid}")
+                kind = str(ref.get("kind") or "other").strip().lower()
+                if kind not in REF_KINDS:
+                    raise ZipImportError(f"{rid}: kind harus salah satu dari {', '.join(sorted(REF_KINDS))}.")
+                has_img, has_prompt = bool(ref.get("image")), bool(ref.get("prompt"))
+                if has_img == has_prompt:
+                    raise ZipImportError(f"{rid}: isi salah satu, 'image' (file gambar) ATAU 'prompt' (file .txt).")
+                item = {"id": rid, "kind": kind, "prompt": None, "name": None, "data": None, "suffix": None}
+                if has_img:
+                    path = _safe_path(ref["image"], f"{rid}.image")
+                    data = _read_entry(zf, path)
+                    item.update(name=path, data=data, suffix=_image_suffix(path, data))
+                else:
+                    item["prompt"] = read_text(ref["prompt"], f"{rid}.prompt")
+                ref_ids[rid] = item
+                references.append(item)
+        if not v2 and mode == "ingredients" and not master and not master_prompt:
+            raise ZipImportError("Mode ingredients wajib menyertakan master_reference, master_prompt, "
+                                 "atau pakai schema 2.0 dengan references.")
         if mode == "frames" and not manifest.get("scenes"):
             raise ZipImportError("Mode frames butuh storyboard.")
 
@@ -265,14 +317,55 @@ def parse_zip(raw_zip, cfg):
             seen_orders.add(order)
 
             image_prompt = None
-            if item.get("storyboard"):
+            scene_refs, scene_image, attach_master, scene_mode = [], "storyboard", True, mode
+            if v2:
+                scene_mode = str(item.get("input_mode") or mode).strip().lower()
+                if scene_mode not in MODES:
+                    raise ZipImportError(f"{sid}.input_mode harus text/frames/ingredients.")
+                scene_image = str(item.get("scene_image") or ("none" if scene_mode == "text" else "storyboard")).strip().lower()
+                if scene_image not in SCENE_IMAGE:
+                    raise ZipImportError(f"{sid}.scene_image harus storyboard, keyframe, atau none.")
+                raw_refs = item.get("references") or []
+                if not isinstance(raw_refs, list):
+                    raise ZipImportError(f"{sid}.references harus berupa daftar id referensi.")
+                for rid in raw_refs:
+                    rid = str(rid).strip()
+                    if rid not in ref_ids:
+                        raise ZipImportError(f"{sid}: referensi '{rid}' tidak ada di daftar references.")
+                    if rid in scene_refs:
+                        raise ZipImportError(f"{sid}: referensi '{rid}' disebut dua kali.")
+                    scene_refs.append(rid)
+                attach_master = bool(item.get("attach_master", False))
+                if attach_master and not (master or master_prompt):
+                    raise ZipImportError(f"{sid}: attach_master true tapi master_reference/master_prompt tidak ada.")
+                if scene_mode == "text" and (scene_refs or scene_image != "none" or attach_master):
+                    raise ZipImportError(f"{sid}: input_mode text tidak memakai gambar (kosongkan references, "
+                                         "scene_image none).")
+            if v2 and scene_image == "none":
+                if scene_mode == "frames":
+                    raise ZipImportError(f"{sid}: mode frames butuh gambar scene (scene_image storyboard/keyframe).")
+                storyboard_name, storyboard_data = None, None
+                if scene_mode == "ingredients" and not scene_refs and not attach_master:
+                    raise ZipImportError(f"{sid}: tidak ada gambar yang dilampirkan (references kosong, scene_image "
+                                         "none). Isi references atau pakai input_mode text.")
+            elif item.get("storyboard"):
                 storyboard_name = _safe_path(item.get("storyboard"), f"{sid}.storyboard")
                 storyboard_data = _read_entry(zf, storyboard_name)
             elif item.get("image_prompt"):
                 storyboard_name, storyboard_data = None, None
                 image_prompt = read_text(item["image_prompt"], f"{sid}.image_prompt")
             else:
-                raise ZipImportError(f"{sid}: isi storyboard (file gambar) atau image_prompt (prompt gambar).")
+                raise ZipImportError(f"{sid}: isi storyboard (file gambar) atau image_prompt (prompt gambar)"
+                                     + (", atau scene_image none." if v2 else "."))
+            if v2:
+                # video: ingredients = referensi + gambar scene + master; frames = 1 gambar (frame awal).
+                # gambar scene dibuat dari referensi (+ master) → juga dibatasi.
+                total = (len(scene_refs) + (scene_image != "none") + bool(attach_master)
+                         if scene_mode == "ingredients" else len(scene_refs) + bool(attach_master))
+                if total > limit:
+                    raise ZipImportError(f"{sid}: {total} gambar dilampirkan ke video (referensi {len(scene_refs)}"
+                                         f"{' + gambar scene' if scene_image != 'none' else ''}"
+                                         f"{' + master' if attach_master else ''}). Maksimal {limit}.")
             prompt_name = _safe_path(item.get("prompt"), f"{sid}.prompt")
             prompt_data = _read_entry(zf, prompt_name, MAX_PROMPT_BYTES)
             try:
@@ -313,6 +406,10 @@ def parse_zip(raw_zip, cfg):
                 "storyboard_suffix": _image_suffix(storyboard_name, storyboard_data) if storyboard_data else None,
                 "image_prompt": image_prompt,
                 "dialogue": dialogue,
+                "references": scene_refs,
+                "scene_image": scene_image,
+                "attach_master": attach_master,
+                "mode": scene_mode,
             })
 
         scenes.sort(key=lambda s: s["order"])
@@ -334,6 +431,8 @@ def parse_zip(raw_zip, cfg):
         "master": master,
         "master_prompt": master_prompt,
         "reference_photos": reference_photos,
+        "schema": schema,
+        "references": references,
         "image_scenes": sum(1 for scene in scenes if scene["image_prompt"]),
         "scenes": scenes,
     }
@@ -350,9 +449,87 @@ def save_upload(data_dir, data, suffix, tag):
     return name
 
 
+def ref_library_key(kind, rid, prompt, orientation):
+    """Kunci pustaka referensi antar-ZIP: id + jenis + isi prompt yang PERSIS sama + orientasi."""
+    digest = hashlib.sha256(str(prompt or "").encode("utf-8")).hexdigest()[:20]
+    return f"{kind}|{rid}|{orientation}|{digest}"
+
+
+def _queue_v2(store, project, data_dir, import_id):
+    """Schema 2.0: referensi proyek + gambar scene opsional. Referensi dari prompt dibuat sekali (oleh job pertama
+    yang membutuhkannya) lalu dipakai ulang; kalau id + prompt sama persis sudah pernah dibuat (ZIP bagian
+    sebelumnya), gambar dari pustaka langsung dipakai."""
+    pid = project["project_id"]
+    orientation = project["orientation"]
+    master_name = None
+    if project["master"]:
+        master_name = save_upload(data_dir, project["master"]["data"], project["master"]["suffix"], "zipmaster")
+    library = store.meta.setdefault("ref_library", {})
+    refs = {}
+    reused = 0
+    for ref in project["references"]:
+        info = {"kind": ref["kind"], "prompt": ref["prompt"], "file": None, "status": "pending", "error": None,
+                "orientation": orientation, "source": "prompt"}
+        if ref["data"]:
+            info.update(file=save_upload(data_dir, ref["data"], ref["suffix"], "zipref2"), status="done", source="zip")
+        else:
+            key = ref_library_key(ref["kind"], ref["id"], ref["prompt"], orientation)
+            info["library"] = key
+            known = library.get(key)
+            if known and (data_dir / "uploads" / known).is_file():
+                info.update(file=known, status="done", source="library")
+                reused += 1
+        refs[ref["id"]] = info
+    store.meta.setdefault("image_refs", {})[pid] = refs
+    needs_master = bool(project.get("master_prompt")) and not master_name
+    if needs_master or master_name:
+        masters = store.meta.setdefault("image_masters", {})
+        masters[pid] = ({"prompt": project["master_prompt"], "status": "pending", "orientation": orientation, "refs": []}
+                        if needs_master else
+                        {"prompt": None, "status": "done", "file": master_name, "source": "zip",
+                         "orientation": orientation, "refs": []})
+    store.save_meta()
+    created = []
+    for scene in project["scenes"]:
+        has_scene_image = scene["scene_image"] != "none"
+        image_stage, story_name = {}, None
+        if has_scene_image and scene.get("image_prompt"):
+            image_stage = {"image_prompt": scene["image_prompt"], "image_status": "pending", "image_history": [],
+                           "image_master": bool(scene["attach_master"] and (needs_master or master_name)) or None,
+                           "step": "Menunggu pembuatan gambar"}
+        elif has_scene_image:
+            story_name = save_upload(data_dir, scene["storyboard_data"], scene["storyboard_suffix"], "zipscene")
+        known = [refs[r]["file"] for r in scene["references"] if refs[r]["file"]]
+        smode = scene.get("mode") or project["mode"]
+        if smode == "frames":
+            images = [story_name] if story_name else []
+        elif smode == "ingredients":
+            images = known + ([story_name] if story_name else []) + ([master_name] if scene["attach_master"] and master_name else [])
+        else:
+            images = []
+        for part in range(project["outputs_per_scene"]):
+            job = store.add_job(
+                prompt=scene["prompt"], expected_dialogue=scene["dialogue"], mode=smode,
+                orientation=orientation, resolution="720p", quality=project["quality"],
+                duration=scene.get("duration") or project["duration"], model=project["model"],
+                images=images, storyboard_image=story_name, ref_photos=[],
+                schema="2.0", ref_ids=list(scene["references"]), scene_image=scene["scene_image"],
+                attach_master=bool(scene["attach_master"]),
+                project_id=pid, project_title=project["title"], import_id=import_id,
+                scene_id=scene["id"], scene_order=scene["order"], project_scene_count=len(project["scenes"]),
+                output_index=part + 1, source="zip", **image_stage)
+            created.append(job["id"])
+    if reused:
+        store.log(f"{reused} gambar referensi dipakai ulang dari pustaka (id & prompt sama dengan proyek sebelumnya).",
+                  "success")
+    return import_id, created
+
+
 def queue_project(store, project, data_dir, import_id=None):
     """Antrekan satu job per scene (dan per output). Mengembalikan (import_id, job_ids)."""
     import_id = import_id or uuid.uuid4().hex[:8]
+    if project.get("schema") == "2.0":
+        return _queue_v2(store, project, data_dir, import_id)
     master_name = None
     if project["master"]:
         master_name = save_upload(data_dir, project["master"]["data"], project["master"]["suffix"], "zipmaster")

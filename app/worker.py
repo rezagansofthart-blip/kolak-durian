@@ -1,6 +1,7 @@
 """Worker antrean: memproses job satu per satu dan memutar profil Chrome saat kredit habis."""
 import queue
 import random
+import re
 import threading
 import time
 import traceback
@@ -11,6 +12,7 @@ from datetime import datetime, timedelta
 from . import chrome
 from .merge import downscale_video, trim_video
 from .store import RUNNING_STATES, safe_name
+from .import_zip import max_inputs as import_max_inputs
 from . import license as lic
 from .flow import (
     Cancelled, FlowError, FlowRejected, FlowRunner, ImageLimit, NotLoggedIn, OutOfCredits,
@@ -41,7 +43,7 @@ def _ref_label(name):
     name = str(name)
     if name.startswith(("zipmaster", "zipmasterimg")):
         return "master"
-    if name.startswith("zipref"):
+    if name.startswith(("zipref", "zr")):   # zr… = gambar referensi schema 2.0 yang dibuat di Flow
         return "foto referensi"
     if name.startswith(("zipimg", "zipscene")):
         return "storyboard"
@@ -319,9 +321,12 @@ class Worker:
                     continue
                 if job.get("image_status") == "review":
                     continue  # menunggu pengguna menyetujui gambar
+                if self._refs_blocked(job):
+                    continue  # schema 2.0: gambar referensi sedang dibuat job lain / gagal
                 if job.get("image_status") == "pending":
                     claimed = self._claim_image(job, slot, logins)
                     if claimed:
+                        self._claim_refs(job)
                         return claimed
                     continue
                 cost = self.cost_for(job["model"], job.get("duration"), job.get("quality"))
@@ -332,6 +337,7 @@ class Worker:
                     self.busy_profiles[free["id"]] = slot
                     self.running[slot] = jid
                     self.store.update_job(jid, status="opening", step=f"Menyiapkan ({free['name']})")
+                    self._claim_refs(job)
                     return ("job", free["id"], job)
                 if self._waiting_for_login(logins, tried):
                     if job["step"] != "Menunggu login akun Flow":
@@ -377,6 +383,121 @@ class Worker:
     def _only_rejected_left(self, cost, tried):
         """Masih ada akun yang bisa dipakai, tapi semuanya sedang 'diistirahatkan' karena pernah ditolak Flow."""
         return self.skip_rejected() and bool(self.store.pick_profile(cost, exclude=tried))
+
+    # ------------------------------------------------------------------ referensi schema 2.0
+    def _project_refs(self, job):
+        return (self.store.meta.get("image_refs") or {}).get(job.get("project_id")) or {}
+
+    def _ref_ok(self, info):
+        return bool(info and info.get("status") == "done" and info.get("file")
+                    and (self.store.dir / "uploads" / info["file"]).is_file())
+
+    def _refs_blocked(self, job):
+        """True kalau job 2.0 belum boleh jalan: referensinya sedang dibuat job lain (menunggu) atau gagal (job
+        digagalkan dengan pesan jelas). Referensi yang belum dibuat akan dibuat oleh job ini sendiri."""
+        if job.get("schema") != "2.0":
+            return False
+        refs = self._project_refs(job)
+        for rid in job.get("ref_ids") or []:
+            info = refs.get(rid)
+            if info is None:
+                self.store.update_job(job["id"], status="failed", step="Referensi tidak ada", finished=time.time(),
+                                      error=f"Gambar referensi '{rid}' tidak ditemukan. Impor ulang ZIP proyek ini.")
+                return True
+            if info.get("status") == "done" and not self._ref_ok(info):
+                if info.get("prompt"):
+                    info.update(status="pending", file=None)  # file hilang → buat ulang dari prompt
+                    self.store.save_meta()
+                else:
+                    self.store.update_job(job["id"], status="failed", step="Referensi tidak ada",
+                                          finished=time.time(),
+                                          error=f"File gambar referensi '{rid}' dari ZIP tidak ditemukan. "
+                                                "Impor ulang ZIP proyek ini.")
+                    return True
+            if info.get("status") == "failed":
+                self.store.update_job(job["id"], status="failed", step="Gambar referensi gagal", finished=time.time(),
+                                      error=f"Gambar referensi '{rid}' gagal dibuat: {info.get('error') or 'coba lagi'}. "
+                                            "Klik 'Generate ulang' untuk mencoba lagi.")
+                return True
+            if info.get("status") == "running" and info.get("owner") != job["id"]:
+                if job.get("step") != "Menunggu gambar referensi":
+                    self.store.update_job(job["id"], step="Menunggu gambar referensi")
+                return True
+        return False
+
+    def _claim_refs(self, job):
+        """Referensi yang belum dibuat dikunci untuk job ini (dipanggil di dalam store.lock saat klaim)."""
+        if job.get("schema") != "2.0":
+            return
+        refs, changed = self._project_refs(job), False
+        for rid in job.get("ref_ids") or []:
+            info = refs.get(rid)
+            if info and info.get("status") == "pending" and info.get("prompt"):
+                info.update(status="running", owner=job["id"])
+                changed = True
+        if changed:
+            self.store.save_meta()
+
+    def _release_refs(self, job):
+        """Referensi yang dikunci job ini tapi belum jadi dikembalikan ke antrean (mis. akun ditolak/dibatalkan)."""
+        if job.get("schema") != "2.0":
+            return
+        with self.store.lock:
+            refs, changed = self._project_refs(job), False
+            for info in refs.values():
+                if info.get("status") == "running" and info.get("owner") == job["id"]:
+                    info.update(status="pending", owner=None)
+                    changed = True
+            if changed:
+                self.store.save_meta()
+
+    def _ensure_refs(self, job, make):
+        """Buat gambar referensi (dari prompt) yang dikunci job ini. make(prompt, dest, label) membuat 1 gambar."""
+        if job.get("schema") != "2.0":
+            return
+        S = self.store
+        refs = self._project_refs(job)
+        library = S.meta.setdefault("ref_library", {})
+        mine = [rid for rid in job.get("ref_ids") or []
+                if (refs.get(rid) or {}).get("status") == "running" and refs[rid].get("owner") == job["id"]]
+        for n, rid in enumerate(mine, 1):
+            info = refs[rid]
+            name = f"zr{uuid.uuid4().hex[:10]}_{re.sub(r'[^A-Za-z0-9_-]', '_', rid)[:30]}.png"  # bagian unik di depan
+            try:
+                make(info["prompt"], S.dir / "uploads" / name, f"Membuat gambar referensi '{rid}' ({n}/{len(mine)})")
+            except FlowRejected as e:
+                if e.kind not in ("unusual", "busy"):  # prompt referensi ditolak kebijakan → jangan dicoba terus
+                    with S.lock:
+                        info.update(status="failed", owner=None, error=e.reason)
+                        S.save_meta()
+                    raise FlowRejected(e.kind, f"Gambar referensi '{rid}': {e.reason}", e.text) from None
+                raise
+            with S.lock:
+                info.update(status="done", file=name, owner=None, error=None)
+                if info.get("library"):
+                    library[info["library"]] = name
+                S.save_meta()
+            S.log(f"Gambar referensi '{rid}' jadi dan dipakai untuk semua scene yang memakainya.", "success", job["id"])
+
+    def _ref_files(self, job):
+        refs = self._project_refs(job)
+        return [refs[rid]["file"] for rid in job.get("ref_ids") or [] if self._ref_ok(refs.get(rid))]
+
+    def _v2_video_images(self, job):
+        """Lampiran video schema 2.0: referensi scene (urutan manifest) + gambar scene (kalau ada) + master (opsional)."""
+        if job.get("mode") == "frames":
+            return [job["storyboard_image"]] if job.get("storyboard_image") else []
+        if job.get("mode") != "ingredients":
+            return []
+        images = self._ref_files(job)
+        if job.get("scene_image") != "none" and job.get("storyboard_image"):
+            images.append(job["storyboard_image"])
+        if job.get("attach_master"):
+            master = self._zip_master(job) or ((self.store.meta.get("image_masters") or {})
+                                               .get(job.get("project_id")) or {}).get("file")
+            if master and master not in images:
+                images.append(master)
+        return images
 
     def _pick_image_profile(self, job, exclude, skip_rejected=None):
         """Akun untuk gambar: login, aktif, masih punya jatah gambar hari ini. Satu akun mengerjakan maks.
@@ -494,6 +615,7 @@ class Worker:
                                           int(cfg.get("image_timeout_sec", 300)))
                 self._count_image(pid)
 
+            self._ensure_refs(job, lambda prompt, dest, label: make(prompt, [], dest, label))
             master_file = None
             if master is not None:
                 if master.get("status") == "done" and self._master_file_ok(master):
@@ -510,10 +632,15 @@ class Worker:
                     S.log("Gambar master selesai dan dipakai untuk semua scene.", "success", jid, prof["name"])
                     master_file = name
             name = f"zipimg_{jid}_{uuid.uuid4().hex[:6]}.png"
-            refs = [uploads / master_file] if master_file else []
-            # + foto asli (wajah dulu, lalu produk) kalau ada; Flow menerima maks. 3 gambar
-            refs += [uploads / n for n in (job.get("ref_photos") or []) if (uploads / n).is_file()]
-            make(job["image_prompt"], refs[:3], uploads / name, "Membuat gambar scene")
+            if job.get("schema") == "2.0":
+                # gambar scene dibuat dari referensi scene itu (urutan manifest), master hanya kalau attach_master
+                refs = [uploads / n for n in self._ref_files(job)] + ([uploads / master_file] if master_file else [])
+            else:
+                refs = [uploads / master_file] if master_file else []
+                # + foto asli (wajah dulu, lalu produk) kalau ada
+                refs += [uploads / n for n in (job.get("ref_photos") or []) if (uploads / n).is_file()]
+                refs = refs[:3]
+            make(job["image_prompt"], refs[:import_max_inputs(cfg)], uploads / name, "Membuat gambar scene")
             with S.lock:
                 cur = S.get_job(jid) or {}
                 if cur.get("status") == "cancelled" or self._is_cancelled(jid):
@@ -521,7 +648,9 @@ class Worker:
                 history = [h for h in (cur.get("image_history") or []) if h != name]
                 if cur.get("image_file"):
                     history = [cur["image_file"], *history][:5]
-                if job["mode"] == "ingredients":
+                if cur.get("schema") == "2.0":
+                    images = self._v2_video_images({**cur, "storyboard_image": name})
+                elif job["mode"] == "ingredients":
                     images = [n for n in (master_file or self._zip_master(cur), name) if n]
                     images = (images + list(cur.get("ref_photos") or [])[:1])[:3]   # + foto wajah model
                 elif job["mode"] == "frames":
@@ -573,6 +702,7 @@ class Worker:
                                  "yang dibuka aplikasi, atau nyalakan 'Chrome tersembunyi' di Pengaturan.")
             self._image_failed(job, master, str(e))
         finally:
+            self._release_refs(job)
             if sess:
                 sess.close() if cfg.get("close_chrome_after", True) else sess.detach()
 
@@ -1044,6 +1174,13 @@ class Worker:
                 S.update_profile(prof["id"], depleted=before < self.min_cost())
                 return "switch"
 
+            if job.get("schema") == "2.0":
+                def make_ref(prompt, dest, label):
+                    S.mark_step(jid, "project", label)
+                    r.generate_image(prompt, [], job["orientation"], dest, int(cfg.get("image_timeout_sec", 300)))
+                    self._count_image(prof["id"])
+                self._ensure_refs(job, make_ref)
+                S.update_job(jid, images=self._v2_video_images(S.get_job(jid) or job))
             S.mark_step(jid, "project", "Membuat project baru")
             r.new_project()
             S.update_job(jid, project_url=r.p.url)  # untuk 'Unduh ulang' tanpa generate lagi
@@ -1054,10 +1191,11 @@ class Worker:
                 self.learn_cost(r.model_used or job["model"], want, r.cost, job.get("quality"))
             if r.model_used and r.model_used != job["model"]:
                 S.update_job(jid, model_used=r.model_used)
-            if job.get("images"):
-                S.mark_step(jid, "upload", f"Mengunggah {len(job['images'])} gambar "
-                                           f"({', '.join(_ref_label(i) for i in job['images'])})")
-                r.attach_images(job["mode"], [S.dir / "uploads" / i for i in job["images"]])
+            job_images = (S.get_job(jid) or job).get("images") or []
+            if job_images:
+                S.mark_step(jid, "upload", f"Mengunggah {len(job_images)} gambar "
+                                           f"({', '.join(_ref_label(i) for i in job_images)})")
+                r.attach_images(job["mode"], [S.dir / "uploads" / i for i in job_images])
             S.mark_step(jid, "prompt", "Mengisi prompt")
             r.enter_prompt(job["prompt"])
 
@@ -1174,6 +1312,7 @@ class Worker:
             keep_open = bool(cfg.get("keep_open_on_error")) and not cfg.get("headless", True)
             return "failed"
         finally:
+            self._release_refs(job)
             if not published:
                 _remove_unpublished_video(output)
             if sess:
@@ -1280,6 +1419,19 @@ class Worker:
         if credits < cost:
             S.update_profile(prof["id"], depleted=credits < self.min_cost(), credits=credits)
             return "switch"
+        if job.get("schema") == "2.0":
+            def demo_ref(prompt, dest, label):
+                import shutil
+                from .paths import STATIC_DIR
+                S.mark_step(jid, "project", f"[Demo] {label}")
+                time.sleep(0.6)
+                shutil.copyfile(STATIC_DIR / "icon.png", dest)
+            try:
+                self._ensure_refs(job, demo_ref)
+            finally:
+                self._release_refs(job)
+            S.update_job(jid, images=self._v2_video_images(S.get_job(jid) or job))
+            job = S.get_job(jid) or job
         for key, label, status, dur in steps:
             if key == "upload" and not job.get("images"):
                 continue
