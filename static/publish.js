@@ -16,7 +16,10 @@
     done: ["Siap", "ok"], failed: ["Gagal", "err"],
   };
   const pub = { projects: [], limits: {}, current: null, tab: null, timer: null, saveTimer: null, pending: {},
-                saving: 0, edits: 0, promptDraft: {} };
+                saving: 0, edits: 0, promptDraft: {}, savePromise: null };
+  // pub.pending = { project_id: { platform: { kolom: teks } } } — draf PER PROYEK, jadi suntingan proyek A tidak
+  // pernah terkirim ke proyek B walau dropdown diganti / simpan gagal
+  const hasPending = (id) => (id ? !!pub.pending[id] : Object.keys(pub.pending).length > 0);
   const page = () => $("#page-publish");
   const project = () => pub.projects.find((p) => p.project_id === pub.current);
   const keyOf = (id) => encodeURIComponent(pub.projects.find((p) => p.project_id === id)?.key || "");
@@ -58,7 +61,7 @@
     const fresh = r.projects || [];
     // ada suntingan yang belum / sedang disimpan, atau baru tersimpan setelah permintaan ini dikirim: teks platform
     // proyek ini jangan ditimpa data lama dari server (thumbnail tetap diperbarui)
-    if (Object.keys(pub.pending).length || pub.saving || edits !== pub.edits) {
+    if (hasPending(pub.current) || pub.saving || edits !== pub.edits) {
       const local = project();
       const i = fresh.findIndex((p) => p.project_id === local?.project_id);
       if (local && i >= 0) for (const k of ["youtube", "facebook", "tiktok"]) if (local[k]) fresh[i][k] = local[k];
@@ -132,7 +135,7 @@
     if (!k) { panel.innerHTML = `<div class="empty small"><b>Tidak ada teks</b><span>publish.json hanya berisi thumbnail.</span></div>`; return; }
     // sedang mengetik / suntingan belum tersimpan → jangan diganti isi dari server
     if (panel.dataset.key === `${p.project_id}|${k}` && (panel.contains(document.activeElement)
-        || Object.keys(pub.pending).length || pub.saving)) return;
+        || hasPending(p.project_id) || pub.saving)) return;
     panel.dataset.key = `${p.project_id}|${k}`;
     const data = p[k] || {};
     panel.innerHTML = `
@@ -163,32 +166,49 @@
   }
 
   function queueSave(k, key, value) {
-    if (pub.saveId && pub.saveId !== pub.current) saveNow();
-    pub.saveId = pub.current;
-    pub.pending[k] = { ...(pub.pending[k] || {}), [key]: value };
+    const id = pub.current;
+    const draft = (pub.pending[id] ||= {});
+    draft[k] = { ...(draft[k] || {}), [key]: value };
     $("#pubSaved").textContent = "Menyimpan…";
     clearTimeout(pub.saveTimer);
     pub.saveTimer = setTimeout(saveNow, 700);
   }
-  async function saveNow() {
+  // Simpan berurutan: satu PUT pada satu waktu; pemanggil (ganti tab, Keluar, update) menunggu PUT yang sedang
+  // berjalan DAN draf baru yang masuk selama itu sampai semuanya tersimpan.
+  function saveNow() {
     clearTimeout(pub.saveTimer);
-    const body = pub.pending;
-    const id = pub.saveId || pub.current;
-    pub.pending = {};
-    pub.saveId = null;
-    if (!id || !Object.keys(body).length) return;
-    pub.saving += 1;
-    try {
-      const view = await api(`/api/publish/${keyOf(id)}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-      const i = pub.projects.findIndex((p) => p.project_id === id);
-      if (i >= 0) pub.projects[i] = { ...view, thumbnail: pub.projects[i].thumbnail ?? view.thumbnail };
-      pub.edits += 1;
-      const saved = $("#pubSaved");
-      if (saved && !Object.keys(pub.pending).length) saved.textContent = "Tersimpan";
-    } catch (err) {
-      pub.pending = { ...body, ...pub.pending };   // gagal: dicoba lagi pada simpan berikutnya
-      toast(err.message, "err");
-    } finally { pub.saving -= 1; }
+    const run = (pub.savePromise || Promise.resolve()).then(drain, drain);
+    pub.savePromise = run;
+    run.then(() => { if (pub.savePromise === run) pub.savePromise = null; });
+    return run;
+  }
+  async function drain() {
+    for (let round = 0; round < 5 && hasPending(); round++) {
+      for (const id of Object.keys(pub.pending)) {
+        const body = pub.pending[id];
+        delete pub.pending[id];
+        const known = pub.projects.find((p) => p.project_id === id);
+        if (!known || !Object.keys(body).length) continue;   // proyeknya sudah dihapus: draf dibuang
+        pub.saving += 1;
+        try {
+          const view = await api(`/api/publish/${keyOf(id)}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+          const i = pub.projects.findIndex((p) => p.project_id === id);
+          if (i >= 0) pub.projects[i] = { ...view, thumbnail: pub.projects[i].thumbnail ?? view.thumbnail };
+          pub.edits += 1;
+        } catch (err) {
+          if (err.status !== 404) {
+            // gagal sementara: kembalikan ke draf proyek YANG SAMA, digabung per platform (kolom yang diketik
+            // setelahnya menang, kolom lain tidak hilang); dicoba lagi pada simpan berikutnya
+            const cur = (pub.pending[id] ||= {});
+            for (const [plat, fields] of Object.entries(body)) cur[plat] = { ...fields, ...(cur[plat] || {}) };
+          }
+          toast(err.message, "err");
+          return;   // jangan berputar terus saat server bermasalah
+        } finally { pub.saving -= 1; }
+      }
+    }
+    const saved = $("#pubSaved");
+    if (saved && !hasPending(pub.current)) saved.textContent = "Tersimpan";
   }
   window.flushPublishDraft = saveNow;   // dipanggil tombol Keluar (app.js) supaya suntingan terakhir tidak hilang
 

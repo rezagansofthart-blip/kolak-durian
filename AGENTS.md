@@ -268,6 +268,15 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 43. Perbaikan audit 1.20.1 (1.20.2)
+
+- Thumbnail ditolak karena KEBIJAKAN prompt (`policy`) tidak menaikkan `flow_rejects` akun (hanya `unusual`/`busy`).
+- `_claim_thumbnail`: menunggu login hanya untuk akun aktif yang belum dicoba (`_waiting_for_login`); pesan gagal
+  sesuai penyebab (ditolak Flow di semua akun / belum ada akun login / jatah gambar habis).
+- `static/publish.js`: draf PER PROYEK (`pub.pending[project_id][platform][kolom]`); simpan berurutan lewat
+  `pub.savePromise` (`flushPublishDraft` menunggu PUT yang sedang berjalan + draf yang masuk selama itu); gagal
+  sementara → digabung kembali per platform ke draf proyek yang sama, 404 (proyek dihapus) → dibuang.
+
 ## 42. Tab Publikasi: thumbnail + teks YouTube/Facebook/TikTok dari ZIP (1.20.0)
 
 - Sumber: file OPSIONAL `publish.json` di akar ZIP (manifest.json schema 1.0/2.0 TIDAK berubah; ZIP tanpa file ini
