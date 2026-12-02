@@ -269,7 +269,7 @@ class Worker:
                 self.running[slot] = f"task:thumb:{project}"
                 return ("thumbnail", free["id"], (project, thumb["run"]))
             if not wait:
-                if self._pick_image_profile(dummy, tried) or logins:
+                if self._pick_image_profile(dummy, tried) or self._waiting_for_login(logins, tried):
                     wait = "Menunggu akun Flow yang bebas"
                 elif self.skip_rejected() and self._pick_image_profile(dummy, tried, skip_rejected=False):
                     wait = WAIT_REJECTED   # semua akun sedang diistirahatkan karena ditolak Flow
@@ -278,10 +278,18 @@ class Worker:
                     thumb["wait"] = wait
                     changed = True
                 continue
-            thumb.update(status="failed", wait=None, error="Tidak ada akun Flow dengan jatah gambar tersisa. Tunggu "
-                                                           "reset harian atau tambah akun, lalu klik 'Buat ulang'.")
+            # pesan sesuai penyebab sebenarnya (sama seperti _claim_image)
+            if int(thumb.get("rejects") or 0) > 0:
+                msg = ("Flow menolak pembuatan thumbnail di semua akun yang dicoba (aktivitas tidak biasa atau server "
+                       "sibuk). Kurangi 'Generate bersamaan' di Pengaturan, tunggu beberapa menit, lalu klik 'Buat ulang'.")
+            elif not any(p["enabled"] and p.get("logged_in") is not False for p in self.store.profiles):
+                msg = "Belum ada akun Flow aktif yang sudah login. Login akun di halaman Akun, lalu klik 'Buat ulang'."
+            else:
+                msg = ("Tidak ada akun Flow dengan jatah gambar tersisa. Tunggu reset harian atau tambah akun, lalu klik "
+                       "'Buat ulang'.")
+            thumb.update(status="failed", wait=None, error=msg)
             changed = True
-            self.store.log(f"Thumbnail '{rec.get('title')}' gagal: tidak ada akun dengan jatah gambar.", "error")
+            self.store.log(f"Thumbnail '{rec.get('title')}' gagal: {msg}", "error")
         if changed:
             self.store.save_meta()
         return None
@@ -364,7 +372,9 @@ class Worker:
         except Cancelled:
             dest.unlink(missing_ok=True)
         except FlowRejected as e:
-            self._note_flow(pid, ok=False)
+            if e.kind in ("unusual", "busy"):
+                # hanya penolakan akun/server dihitung "Ditolak Flow"; prompt yang melanggar kebijakan bukan salah akun
+                self._note_flow(pid, ok=False)
             _, cur = self._thumb(project)
             if e.kind in ("unusual", "busy") and mine(cur) and int(cur.get("rejects") or 0) < 2:
                 S.log(f"Thumbnail ditolak Flow ({e.reason}) → dicoba lagi di akun lain.", "warn", profile=prof["name"])
