@@ -92,6 +92,52 @@ def _uploaded_scenes(folder, state):
         }
 
 
+def _remap_orders(value, mapping):
+    """Ganti nomor scene lama → baru di seluruh isi draft (urutan, kecepatan, caption/teks per scene)."""
+    if isinstance(value, list):
+        return [_remap_orders(item, mapping) for item in value]
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key == "scene_order" and type(item) is int:          # caption/teks milik satu scene
+                out[key] = mapping.get(item, item)
+            elif key == "scene_order" and isinstance(item, list):   # urutan scene di linimasa
+                out[key] = [mapping.get(x, x) if type(x) is int else x for x in item]
+            elif key == "speeds" and isinstance(item, dict):
+                out[key] = {str(mapping.get(int(k), int(k))) if str(k).isdigit() and str(k).isascii() else k: v
+                            for k, v in item.items()}
+            else:
+                out[key] = _remap_orders(item, mapping)
+        return out
+    return value
+
+
+def _separate_uploads(plan, folder, state):
+    """Klip unggahan lama diberi nomor 101, 102, … (batas lama 100 scene). Kalau proyek itu kemudian mengimpor
+    scene 101+ (1.19.0+), nomornya bentrok dengan scene Studio. Klip unggahan yang bentrok dipindah ke nomor di atas
+    MAX_PROJECT_SCENES dan semua rujukannya di draft ikut diganti, lalu draft disimpan. Mengubah `state` di tempat."""
+    studio = {scene["order"] for scene in plan["scenes"]}
+    rows = _asset_rows(state)
+    clash = [row for row in rows if type(row.get("order")) is int and row["order"] in studio]
+    if not clash:
+        return False
+    used = [row["order"] for row in rows if type(row.get("order")) is int]
+    nxt = max([MAX_PROJECT_SCENES, *used]) + 1
+    mapping = {}
+    for row in clash:
+        mapping[row["order"]] = nxt
+        nxt += 1
+    for row in clash:
+        row["order"] = mapping[row["order"]]
+    if isinstance(state.get("draft"), dict):
+        state["draft"] = _remap_orders(state["draft"], mapping)
+    for key in ("captions", "caption_task"):
+        if key in state:
+            state[key] = _remap_orders(state[key], mapping)
+    _write_json(folder / "draft.json", state)
+    return True
+
+
 def _media_version(job_id, stat):
     token = f"{job_id}:{stat.st_mtime_ns}:{stat.st_size}".encode()
     return hashlib.blake2s(token, digest_size=8).hexdigest()
@@ -393,6 +439,8 @@ class VideoEditor:
         return plan, ffmpeg
 
     def _all_scenes(self, plan, folder, state):
+        with self.lock:
+            _separate_uploads(plan, folder, state)
         return [*plan["scenes"], *_uploaded_scenes(folder, state)]
 
     def _public_scene(self, project_key, scene):
@@ -528,7 +576,7 @@ class VideoEditor:
             if Path(_file_name(f)).suffix.lower() not in _SCENE_TYPES:
                 raise HTTPException(415, f"{_file_name(f) or 'File'}: pilih video MP4, MOV, atau WebM.")
         # urutan awal mengikuti nama file (scene2 sebelum scene10)
-        natural = lambda f: [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", _file_name(f))]
+        natural = lambda f: [int(t) if t.isdecimal() else t.lower() for t in re.split(r"(\d+)", _file_name(f))]
         return sorted(batch, key=natural)
 
     def add_scene(self, project_key: str, file: UploadFile | None = File(None),

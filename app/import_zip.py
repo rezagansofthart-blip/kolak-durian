@@ -18,6 +18,7 @@ import json
 import re
 import uuid
 import zipfile
+import zlib
 from pathlib import PurePosixPath
 
 from .store import MAX_PROJECT_SCENES
@@ -73,15 +74,28 @@ class ZipImportError(ValueError):
     """ZIP tidak memenuhi format project Story Creator."""
 
 
+def _read_limited(zf, name, limit):
+    """Baca isi file ZIP paling banyak `limit` byte. JANGAN pakai zf.read(): ia mendekompresi seluruh isi ke RAM
+    walau `file_size` di header dipalsukan (zip bomb), baru gagal CRC di akhir. File rusak → ZipImportError."""
+    try:
+        with zf.open(name) as f:
+            data = f.read(limit + 1)
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, OSError) as e:
+        raise ZipImportError(f"File di ZIP rusak / tidak bisa dibaca: {name} ({e})") from None
+    if len(data) > limit:
+        raise ZipImportError(f"File terlalu besar: {name}")
+    return data
+
+
 class ZipEntry:
     """Gambar di dalam ZIP yang baru dibaca saat disimpan (bukan disimpan di RAM selama validasi)."""
-    __slots__ = ("zf", "name")
+    __slots__ = ("zf", "name", "limit")
 
-    def __init__(self, zf, name):
-        self.zf, self.name = zf, name
+    def __init__(self, zf, name, limit=None):
+        self.zf, self.name, self.limit = zf, name, limit
 
     def read(self):
-        return self.zf.read(self.name)
+        return _read_limited(self.zf, self.name, self.limit or MAX_FILE_BYTES)
 
 
 def close_zip(project):
@@ -123,10 +137,7 @@ def _read_entry(zf, name, limit=MAX_FILE_BYTES, check_ratio=True):
         raise ZipImportError(f"File terlalu besar: {name} ({info.file_size} byte)")
     if check_ratio:
         _check_ratio(info)
-    data = zf.read(name)   # zipfile berhenti di file_size yang tercatat, jadi `limit` tetap batas keras
-    if len(data) > limit:
-        raise ZipImportError(f"File terlalu besar: {name}")
-    return data
+    return _read_limited(zf, name, limit)
 
 
 def _check_ratio(info):
@@ -152,7 +163,7 @@ def _image_entry(zf, name, limit=MAX_FILE_BYTES):
             head = f.read(16)
     except (zipfile.BadZipFile, OSError, RuntimeError) as e:
         raise ZipImportError(f"{name} tidak bisa dibaca: {e}") from None
-    return ZipEntry(zf, name), _image_suffix(name, head)
+    return ZipEntry(zf, name, limit), _image_suffix(name, head)
 
 
 def _image_suffix(name, data):
@@ -424,6 +435,9 @@ def _parse_open_zip(zf, cfg):
             elif item.get("image_prompt"):
                 storyboard_name, storyboard_data = None, None
                 image_prompt = read_text(item["image_prompt"], f"{sid}.image_prompt")
+            elif not v2 and mode == "text":
+                # schema 1.0 mode teks: video dibuat dari prompt saja, jadi gambar scene tidak wajib
+                storyboard_name, storyboard_data = None, None
             else:
                 raise ZipImportError(f"{sid}: isi storyboard (file gambar) atau image_prompt (prompt gambar)"
                                      + (", atau scene_image none." if v2 else "."))
@@ -521,9 +535,13 @@ def save_upload(data_dir, data, suffix, tag):
     return name
 
 
-def _keep_previous(prev, new):
+def _keep_previous(prev, new, data_dir=None):
     """Impor rentang scene berikutnya dari ZIP yang sama: gambar referensi/master yang sudah dibuat (atau sedang
-    dibuat) untuk proyek ini tetap dipakai kalau prompt-nya sama. Yang gagal diganti data baru."""
+    dibuat) untuk proyek ini tetap dipakai kalau prompt-nya sama. Yang gagal, atau yang "done" tapi filenya
+    sudah hilang dari disk, diganti data baru (dibuat ulang)."""
+    if (isinstance(prev, dict) and prev.get("status") == "done" and data_dir is not None
+            and not (prev.get("file") and (data_dir / "uploads" / prev["file"]).is_file())):
+        return new
     if (isinstance(prev, dict) and prev.get("status") in ("done", "pending", "running")
             and all(prev.get(k) == new.get(k) for k in ("kind", "prompt", "orientation") if k in new)
             and (new.get("prompt") or prev.get("file") == new.get("file"))):
@@ -541,19 +559,31 @@ def _queue_v2(store, project, data_dir, import_id):
     """Schema 2.0: referensi proyek + gambar scene opsional. Referensi dari prompt dibuat sekali (oleh job pertama
     yang membutuhkannya) lalu dipakai ulang; kalau id + prompt sama persis sudah pernah dibuat (ZIP bagian
     sebelumnya), gambar dari pustaka langsung dipakai."""
-    pid = project["project_id"]
-    orientation = project["orientation"]
+    # Tahap 1: baca & simpan SEMUA gambar dari ZIP dulu. Kalau ada yang rusak, impor berhenti di sini sebelum
+    # satu kartu pun masuk antrean (dulu scene 1..N-1 sudah telanjur diantrekan & dikerjakan worker).
     master_name = None
     if project["master"]:
         master_name = save_upload(data_dir, project["master"]["data"], project["master"]["suffix"], "zipmaster")
+    ref_files = {ref["id"]: save_upload(data_dir, ref["data"], ref["suffix"], "zipref2")
+                 for ref in project["references"] if ref["data"]}
+    story_names = {scene["id"]: save_upload(data_dir, scene["storyboard_data"], scene["storyboard_suffix"], "zipscene")
+                   for scene in project["scenes"] if scene["scene_image"] != "none" and not scene.get("image_prompt")}
+    # Tahap 2: tulis meta + kartu sekaligus di dalam kunci (worker tidak bisa mengambil kartu setengah jadi).
+    with store.lock:
+        return _commit_v2(store, project, data_dir, import_id, master_name, ref_files, story_names)
+
+
+def _commit_v2(store, project, data_dir, import_id, master_name, ref_files, story_names):
+    pid = project["project_id"]
+    orientation = project["orientation"]
     library = store.meta.setdefault("ref_library", {})
     refs = {}
     reused = 0
     for ref in project["references"]:
         info = {"kind": ref["kind"], "prompt": ref["prompt"], "file": None, "status": "pending", "error": None,
                 "orientation": orientation, "source": "prompt"}
-        if ref["data"]:
-            info.update(file=save_upload(data_dir, ref["data"], ref["suffix"], "zipref2"), status="done", source="zip")
+        if ref["id"] in ref_files:
+            info.update(file=ref_files[ref["id"]], status="done", source="zip")
         else:
             key = ref_library_key(ref["kind"], ref["id"], ref["prompt"], orientation)
             info["library"] = key
@@ -561,7 +591,8 @@ def _queue_v2(store, project, data_dir, import_id):
             if known and (data_dir / "uploads" / known).is_file():
                 info.update(file=known, status="done", source="library")
                 reused += 1
-        refs[ref["id"]] = _keep_previous(((store.meta.get("image_refs") or {}).get(pid) or {}).get(ref["id"]), info)
+        refs[ref["id"]] = _keep_previous(((store.meta.get("image_refs") or {}).get(pid) or {}).get(ref["id"]), info,
+                                         data_dir)
     store.meta.setdefault("image_refs", {})[pid] = {**((store.meta.get("image_refs") or {}).get(pid) or {}), **refs}
     needs_master = bool(project.get("master_prompt")) and not master_name
     if needs_master or master_name:
@@ -570,7 +601,7 @@ def _queue_v2(store, project, data_dir, import_id):
                                       {"prompt": project["master_prompt"], "status": "pending", "orientation": orientation, "refs": []}
                                       if needs_master else
                                       {"prompt": None, "status": "done", "file": master_name, "source": "zip",
-                                       "orientation": orientation, "refs": []})
+                                       "orientation": orientation, "refs": []}, data_dir)
     store.save_meta()
     created = []
     for scene in project["scenes"]:
@@ -581,7 +612,7 @@ def _queue_v2(store, project, data_dir, import_id):
                            "image_master": bool(scene["attach_master"] and (needs_master or master_name)) or None,
                            "step": "Menunggu pembuatan gambar"}
         elif has_scene_image:
-            story_name = save_upload(data_dir, scene["storyboard_data"], scene["storyboard_suffix"], "zipscene")
+            story_name = story_names[scene["id"]]
         known = [refs[r]["file"] for r in scene["references"] if refs[r]["file"]]
         smode = scene.get("mode") or project["mode"]
         if smode == "frames":
@@ -615,17 +646,31 @@ def queue_project(store, project, data_dir, import_id=None):
     import_id = import_id or uuid.uuid4().hex[:8]
     if project.get("schema") == "2.0":
         return _queue_v2(store, project, data_dir, import_id)
+    # Tahap 1: semua gambar dibaca & disimpan dulu (lihat _queue_v2).
     master_name = None
     if project["master"]:
         master_name = save_upload(data_dir, project["master"]["data"], project["master"]["suffix"], "zipmaster")
     # foto wajah dulu, lalu produk (urutan ini dipakai saat melampirkan maks. 3 gambar di Flow)
     photos = sorted(project.get("reference_photos") or [], key=lambda item: item["role"] != "model")
     ref_names = [save_upload(data_dir, item["data"], item["suffix"], "zipref") for item in photos]
+    story_names = {scene["id"]: save_upload(data_dir, scene["storyboard_data"], scene["storyboard_suffix"], "zipscene")
+                   for scene in project["scenes"] if not scene.get("image_prompt") and scene.get("storyboard_data")}
+    # Tahap 2: meta + kartu sekaligus di dalam kunci.
+    with store.lock:
+        return _commit_v1(store, project, data_dir, import_id, master_name, ref_names, story_names)
+
+
+def _commit_v1(store, project, data_dir, import_id, master_name, ref_names, story_names):
     needs_master = bool(project.get("master_prompt")) and not master_name
     # Gambar scene yang dibuat di Flow selalu melampirkan master, baik master dari prompt maupun dari
     # file master_reference di ZIP. Dulu master dari file ZIP tidak ikut terlampir ke gambar scene,
     # dan video dari gambar itu juga dibuat tanpa master, sehingga wajah/pakaian/lokasi berubah.
-    uses_master = needs_master or (bool(master_name) and any(s.get("image_prompt") for s in project["scenes"]))
+    # Master dari PROMPT hanya dibuat di tahap gambar scene (schema 1.0). Kalau semua scene memakai storyboard dari
+    # ZIP, tidak ada yang membuatnya → jangan dicatat (dulu tertinggal "pending" selamanya); storyboard-nya sudah
+    # membawa tampilan karakter. Master dari FILE tetap dilampirkan ke video mode ingredients (lihat bawah).
+    has_image_stage = any(s.get("image_prompt") for s in project["scenes"])
+    needs_master = needs_master and has_image_stage
+    uses_master = (needs_master or bool(master_name)) and has_image_stage
     if uses_master:
         masters = store.meta.setdefault("image_masters", {})
         if needs_master:
@@ -636,7 +681,7 @@ def queue_project(store, project, data_dir, import_id=None):
             # master dari file ZIP: langsung siap dipakai, tidak pernah dibuat ulang
             new = {"prompt": None, "status": "done", "file": master_name,
                    "source": "zip", "orientation": project["orientation"], "refs": ref_names}
-        masters[project["project_id"]] = _keep_previous(masters.get(project["project_id"]), new)
+        masters[project["project_id"]] = _keep_previous(masters.get(project["project_id"]), new, data_dir)
         store.save_meta()
     created = []
     for scene in project["scenes"]:
@@ -649,7 +694,7 @@ def queue_project(store, project, data_dir, import_id=None):
                            "image_history": [], "image_master": uses_master or None,
                            "step": "Menunggu pembuatan gambar"}
         else:
-            story_name = save_upload(data_dir, scene["storyboard_data"], scene["storyboard_suffix"], "zipscene")
+            story_name = story_names.get(scene["id"])   # None: schema 1.0 mode teks tanpa gambar
             if project["mode"] == "ingredients":
                 images = [name for name in (master_name, story_name) if name]
                 images = (images + ref_names[:1])[:3]   # + foto wajah model kalau masih muat

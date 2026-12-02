@@ -152,9 +152,16 @@ def read_json(path, default, kind=None):
     if candidates:
         candidates.sort(key=lambda row: row[0])
         when = time.strftime("%d-%m-%Y %H:%M", time.localtime(candidates[-1][0]))
+        best = candidates[-1][2]
+        try:
+            # Langsung ditulis balik: file rusak sudah dipindah ke .rusak-*, jadi tanpa ini start berikutnya melihat
+            # file "tidak ada" dan data (lisensi, device_id, gambar referensi) hilang kalau belum sempat disimpan.
+            write_json(path, best, backup=False)
+        except OSError:
+            pass
         recovered.append(f"File {path.name} rusak (kemungkinan laptop mati mendadak); "
                          f"data dipulihkan dari cadangan {when}.")
-        return candidates[-1][2]
+        return best
     recovered.append(f"File {path.name} rusak dan tidak ada cadangan; file lama disimpan sebagai "
                      f"{path.name}.rusak-* di folder data.")
     return default

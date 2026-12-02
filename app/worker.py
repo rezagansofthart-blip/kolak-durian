@@ -148,8 +148,9 @@ class Worker:
     def learn_cost(self, model, duration, cost, quality=None):
         if cost:
             key = f"{model}|{self.gen_duration(duration)}|{str(quality or '720p').lower()}"
-            self.store.meta.setdefault("costs", {})[key] = int(cost)
-            self.store.save_meta()
+            with self.store.lock:   # meta dibaca/ditulis thread lain (save_meta) → selalu di dalam kunci
+                self.store.meta.setdefault("costs", {})[key] = int(cost)
+                self.store.save_meta()
 
     def cancel(self, jid):
         with self.store.lock:
@@ -219,8 +220,11 @@ class Worker:
             return True
 
     def busy(self):
+        """Ada yang dikerjakan: video/gambar berjalan, jendela login, ATAU tugas yang masih antre (cek kredit,
+        unduh ulang, hapus project Flow). Dipakai juga untuk menutup aplikasi otomatis & memasang update."""
         with self.store.lock:
-            return bool(self.running or self.login_profiles())
+            return bool(self.running or self.login_profiles() or self.pending_checks or self.cleaning
+                        or self.pending_redownloads or not self.tasks.empty())
 
     def login_profiles(self):
         with self.store.lock:
@@ -261,11 +265,13 @@ class Worker:
         return self.last_reset_boundary() + timedelta(days=1)
 
     def _reset_due(self):
-        """Akun 'habis' yang jadwal reset dari Flow-nya (mis. 'Direset pada 25 Nov pukul 22.44') sudah lewat."""
+        """Akun yang jadwal reset dari Flow-nya (mis. 'Direset pada 25 Nov pukul 22.44') sudah lewat — termasuk akun
+        yang tidak 'habis' tapi sisa kreditnya kurang untuk video 720p (mis. sisa 20 dari 50): tanpa ini akun itu
+        tidak pernah dipilih lagi untuk video 30 kredit."""
         out = []
         now = time.time()
         for p in self.store.profiles:
-            if p.get("depleted") and p.get("reset_at") and now >= p["reset_at"]:
+            if p.get("reset_at") and now >= p["reset_at"]:
                 self.store.update_profile(p["id"], depleted=False, credits=None, reset_at=None)
                 out.append(p["name"])
         return out
@@ -278,26 +284,60 @@ class Worker:
             if due:
                 self.store.log(f"Reset kredit: {', '.join(due)} aktif lagi.", "success")
             return
+        with self.store.lock:
+            changed = self._daily_reset_locked(boundary)
+        if changed:
+            self.store.log(f"Reset kredit: {', '.join(changed)} aktif lagi.", "success")
+
+    def _daily_reset_locked(self, boundary):
+        meta = self.store.meta
         changed = self._reset_due()
         for p in self.store.profiles:
-            # Akun 'habis' tanpa jadwal reset dari Flow: pakai jam reset harian (default 01:00)
-            if p.get("depleted") and not p.get("reset_at") and (p.get("last_checked") or 0) < boundary:
+            # Akun 'habis' / sisa kredit sebagian tanpa jadwal reset dari Flow: pakai jam reset harian (default 01:00).
+            # Kredit dikosongkan (= belum diketahui) supaya dicek ulang saat akun dipakai.
+            if ((p.get("depleted") or p.get("credits") is not None) and not p.get("reset_at")
+                    and (p.get("last_checked") or 0) < boundary):
                 self.store.update_profile(p["id"], depleted=False, credits=None)
                 changed.append(p["name"])
         meta["last_credit_reset"] = time.time()
         self.store.save_meta()
-        if changed:
-            self.store.log(f"Reset kredit: {', '.join(changed)} aktif lagi.", "success")
+        return changed
 
     def rest_until(self):
-        """Waktu (epoch) jeda aman berakhir, atau None. Panggil kapan saja."""
-        until = (self.store.meta.get("batch") or {}).get("rest_until") or 0
-        return until if until > time.time() else None
+        """Waktu (epoch) jeda aman berakhir, atau None. Panggil kapan saja. Jeda yang sedang berjalan langsung
+        berhenti kalau Jeda aman dimatikan (batch_size 0) atau lama istirahatnya diperkecil."""
+        batch = self.store.meta.get("batch") or {}
+        until = batch.get("rest_until") or 0
+        if until <= time.time():
+            return None
+        cfg = self.get_cfg()
+        try:
+            size, rest = int(cfg.get("batch_size") or 0), int(cfg.get("batch_rest_min") or 15)
+        except (TypeError, ValueError):
+            return None
+        if size <= 0:
+            return None
+        start = batch.get("rest_start") or (until - rest * 60)
+        return min(until, start + max(1, rest) * 60)
+
+    def stop_rest(self):
+        """Akhiri jeda aman sekarang (tombol "Lanjut sekarang" / Jeda aman dimatikan)."""
+        with self.store.lock:
+            batch = self.store.meta.get("batch")
+            if batch:
+                batch.update(count=0, rest_until=0, rest_start=0)
+                self.store.save_meta()
 
     def _count_batch(self):
         """Jeda aman (Pengaturan "batch_size" & "batch_rest_min"): setelah N video/gambar dimulai, antrean
         istirahat M menit (video yang sedang berjalan tetap diselesaikan) supaya proyek panjang tidak membuat
-        ratusan generate beruntun dari satu IP. Panggil di dalam store.lock."""
+        ratusan generate beruntun dari satu IP. Dihitung saat generate BENAR-BENAR dimulai (klik Generate video /
+        gambar selesai dibuat), bukan saat job diambil: pindah akun, menunggu login, atau kredit kurang tidak
+        dihitung."""
+        with self.store.lock:
+            self._count_batch_locked()
+
+    def _count_batch_locked(self):
         cfg = self.get_cfg()
         try:
             size, rest = int(cfg.get("batch_size") or 0), int(cfg.get("batch_rest_min") or 15)
@@ -308,7 +348,8 @@ class Worker:
         batch = self.store.meta.setdefault("batch", {})
         batch["count"] = int(batch.get("count") or 0) + 1
         if batch["count"] >= size:
-            batch.update(count=0, rest_until=time.time() + max(1, rest) * 60)
+            t = time.time()
+            batch.update(count=0, rest_start=t, rest_until=t + max(1, rest) * 60)
             self.store.log(f"Jeda aman: {size} generate sudah dimulai → antrean istirahat {rest} menit, lalu lanjut "
                            "otomatis.", "warn")
         self.store.save_meta()
@@ -365,19 +406,27 @@ class Worker:
                     continue
                 cost = self.cost_for(job["model"], job.get("duration"), job.get("quality"))
                 tried = set(job.get("tried_profiles") or [])
-                free = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles) | logins
-                                               | self._image_limited_for(job),
+                img_lim = self._image_limited_for(job)
+                free = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles) | logins | img_lim,
                                                skip_rejected=self.skip_rejected())
                 if free:
                     self.busy_profiles[free["id"]] = slot
                     self.running[slot] = jid
                     self.store.update_job(jid, status="opening", step=f"Menyiapkan ({free['name']})")
                     self._claim_refs(job)
-                    self._count_batch()
                     return ("job", free["id"], job)
                 if self._waiting_for_login(logins, tried):
                     if job["step"] != "Menunggu login akun Flow":
                         self.store.update_job(jid, step="Menunggu login akun Flow")
+                    continue
+                if (img_lim and self.store.pick_profile(cost, exclude=tried, skip_rejected=self.skip_rejected())
+                        and not self.store.pick_profile(cost, exclude=tried | img_lim, skip_rejected=self.skip_rejected())):
+                    # Semua akun yang kreditnya cukup sudah habis jatah gambar hariannya, padahal scene ini masih
+                    # harus membuat gambar referensi/master. Tetap antre (lanjut sendiri setelah reset harian), tapi
+                    # dengan keterangan jelas, bukan diam di "Menunggu antrean".
+                    step = f"Menunggu jatah gambar harian (reset {self.next_reset():%H:%M}) atau tambah akun"
+                    if job["step"] != step:
+                        self.store.update_job(jid, step=step)
                     continue
                 if not self.store.pick_profile(cost, exclude=tried, skip_rejected=self.skip_rejected()):
                     if self._only_rejected_left(cost, tried):
@@ -411,6 +460,7 @@ class Worker:
             used = (int(prof.get("images_used") or 0) if prof.get("images_day") == day else 0) + n
             self.store.update_profile(pid, images_day=day, images_used=used,
                                       image_limited=prof.get("image_limited") if prof.get("images_day") == day else False)
+            self._count_batch_locked()
 
     def skip_rejected(self):
         """Akun yang sudah ditolak Flow tidak dipakai lagi sampai hitungannya dinolkan (Pengaturan, bawaan aktif)."""
@@ -517,11 +567,10 @@ class Worker:
             self.store.save_meta()
 
     def _release_refs(self, job):
-        """Referensi yang dikunci job ini tapi belum jadi dikembalikan ke antrean (mis. akun ditolak/dibatalkan)."""
-        if job.get("schema") != "2.0":
-            return
+        """Referensi/master yang dikunci job ini tapi belum jadi dikembalikan ke antrean (mis. akun ditolak/dibatalkan).
+        Master schema 1.0 (tahap gambar) juga dilepas di sini."""
         with self.store.lock:
-            refs, changed = self._project_refs(job), False
+            refs, changed = (self._project_refs(job) if job.get("schema") == "2.0" else {}), False
             for info in refs.values():
                 if info.get("status") == "running" and info.get("owner") == job["id"]:
                     info.update(status="pending", owner=None)
@@ -539,7 +588,8 @@ class Worker:
             return
         S = self.store
         refs = self._project_refs(job)
-        library = S.meta.setdefault("ref_library", {})
+        with S.lock:
+            library = S.meta.setdefault("ref_library", {})
         mine = [rid for rid in job.get("ref_ids") or []
                 if (refs.get(rid) or {}).get("status") == "running" and refs[rid].get("owner") == job["id"]]
         for n, rid in enumerate(mine, 1):
@@ -648,12 +698,11 @@ class Worker:
         free = self._pick_image_profile(job, tried | set(self.busy_profiles) | logins)
         if free:
             if master and master.get("status") == "pending":
-                master["status"] = "running"
+                master.update(status="running", owner=jid)   # owner: dilepas _release_refs kalau job berhenti
                 self.store.save_meta()
             self.busy_profiles[free["id"]] = slot
             self.running[slot] = jid
             self.store.update_job(jid, status="opening", step=f"Membuat gambar ({free['name']})")
-            self._count_batch()
             return ("image", free["id"], job)
         if (not self._pick_image_profile(job, tried) and self.skip_rejected()
                 and self._pick_image_profile(job, tried, skip_rejected=False)):
@@ -681,15 +730,19 @@ class Worker:
         cfg = self.get_cfg()
         prof = S.get_profile(pid)
         project = job.get("project_id")
-        masters = S.meta.setdefault("image_masters", {})
+        with S.lock:
+            masters = S.meta.setdefault("image_masters", {})
         master = masters.get(project) if job.get("image_master") else None
         tried = set(job.get("image_tried") or []) | {pid}
-        S.update_job(jid, image_profile_id=pid, image_profile_name=prof["name"], image_tried=list(tried),
-                     started=time.time(), error=None, slot=slot + 1, status="preparing")
         sess = None
         runner = None
         making_master = False   # True hanya selama gambar master dibuat (lihat _image_failed)
         try:
+            # di dalam try: kalau akun sudah dihapus / error lain, master yang dikunci "running" ikut dilepas
+            if not prof:
+                raise RuntimeError("Akun Flow untuk gambar ini sudah dihapus.")
+            S.update_job(jid, image_profile_id=pid, image_profile_name=prof["name"], image_tried=list(tried),
+                         started=time.time(), error=None, slot=slot + 1, status="preparing")
             if self._is_cancelled(jid):
                 raise Cancelled()
             uploads = S.dir / "uploads"
@@ -730,10 +783,12 @@ class Worker:
                     # foto wajah & produk asli dari ZIP (skill Affiliator TikTok) → wajah/produk sesuai foto
                     photos = [uploads / n for n in (master.get("refs") or []) if (uploads / n).is_file()]
                     making_master = True
-                    make(master["prompt"], photos[:3], uploads / name, "Membuat gambar master")
+                    # semua foto wajah & produk (dulu dipotong 3 → product_02 dst. tidak ikut), maks. max_video_inputs
+                    make(master["prompt"], photos[:import_max_inputs(cfg)], uploads / name, "Membuat gambar master")
                     making_master = False
-                    master.update(status="done", file=name, error=None)
-                    S.save_meta()
+                    with S.lock:
+                        master.update(status="done", file=name, error=None)
+                        S.save_meta()
                     S.log("Gambar master selesai dan dipakai untuk semua scene.", "success", jid, prof["name"])
                     master_file = name
             name = f"zipimg_{jid}_{uuid.uuid4().hex[:6]}.png"
@@ -744,7 +799,6 @@ class Worker:
                 refs = [uploads / master_file] if master_file else []
                 # + foto asli (wajah dulu, lalu produk) kalau ada
                 refs += [uploads / n for n in (job.get("ref_photos") or []) if (uploads / n).is_file()]
-                refs = refs[:3]
             make(job["image_prompt"], refs[:import_max_inputs(cfg)], uploads / name, "Membuat gambar scene")
             with S.lock:
                 cur = S.get_job(jid) or {}
@@ -823,9 +877,10 @@ class Worker:
         return bool(master.get("file")) and (self.store.dir / "uploads" / master["file"]).is_file()
 
     def _reset_master(self, master):
-        if master is not None and master.get("status") == "running":
-            master["status"] = "pending"
-            self.store.save_meta()
+        with self.store.lock:
+            if master is not None and master.get("status") == "running":
+                master.update(status="pending", owner=None)
+                self.store.save_meta()
 
     def _note_flow(self, pid, ok):
         """Hitungan per akun untuk rangkuman di halaman Akun: berapa kali Flow menolak (aktivitas tidak biasa /
@@ -896,12 +951,13 @@ class Worker:
     def _image_failed(self, job, master, reason, master_failed=True):
         """master_failed=False: yang gagal bukan pembuatan master (mis. Chrome tidak terbuka, gambar referensi
         ditolak) → master dikembalikan ke antrean, scene lain tidak ikut gagal."""
-        if master is not None and master.get("status") == "running":
-            if master_failed:
-                master.update(status="failed", error=reason)
-                self.store.save_meta()
-            else:
-                self._reset_master(master)
+        with self.store.lock:
+            if master is not None and master.get("status") == "running":
+                if master_failed:
+                    master.update(status="failed", error=reason, owner=None)
+                    self.store.save_meta()
+                else:
+                    self._reset_master(master)
         if self._finish_job(job["id"], status="failed", step="Gambar gagal", error=reason, finished=time.time(),
                             image_status="pending"):
             self.store.log(f"Gambar gagal: {reason}", "error", job["id"])
@@ -1352,6 +1408,7 @@ class Worker:
             r.enter_prompt(job["prompt"])
 
             S.mark_step(jid, "generate", "Flow sedang membuat video…", "generating")
+            self._count_batch()
             r.submit(known_credits=before)
             r.wait_for_video(cfg.get("generation_timeout_sec", 900))
             S.update_job(jid, flow_video_ready=True)
@@ -1410,6 +1467,12 @@ class Worker:
             # Flow bisa menolak job mahal walau saldo masih cukup untuk job lain.
             if before is not None:
                 S.update_profile(prof["id"], credits=before, depleted=before < self.min_cost())
+            if r is not None and not (S.get_job(jid) or {}).get("flow_video_ready"):
+                try:  # project kosong (kredit kurang) → hapus supaya tidak menumpuk di akun ini
+                    if r.cleanup_project():
+                        S.update_job(jid, project_url=None)
+                except Exception:
+                    pass
             return "switch"
         except NotLoggedIn:
             S.update_profile(prof["id"], logged_in=False, last_checked=time.time())
@@ -1447,8 +1510,17 @@ class Worker:
             S.log("Job dibatalkan.", "warn", jid)
             return "cancelled"
         except Exception as e:
-            n = int((S.get_job(jid) or {}).get("closed_tries") or 0) + 1
-            if _browser_closed(e) and not self._is_cancelled(jid) and n <= MAX_CLOSED_RETRIES:
+            cur = S.get_job(jid) or {}
+            n = int(cur.get("closed_tries") or 0) + 1
+            # Sudah klik Generate (kredit terpakai) → JANGAN diulang dari awal (kredit terpakai dua kali & project_url
+            # untuk "Unduh ulang" hilang). Ditandai gagal dengan petunjuk Unduh ulang, sama seperti saat aplikasi
+            # ditutup di tengah generate (Store.__init__).
+            spent = ("generate" in (cur.get("steps_done") or []) or cur.get("flow_video_ready")
+                     or cur.get("status") in ("generating", "downloading", "checking"))
+            if _browser_closed(e) and spent and not self._is_cancelled(jid):
+                e = RuntimeError("Jendela Chrome tertutup setelah Flow mulai membuat video. Klik 'Unduh ulang' kalau "
+                                 "videonya sudah jadi di Flow (tanpa kredit), atau 'Ulangi'.")
+            elif _browser_closed(e) and not self._is_cancelled(jid) and n <= MAX_CLOSED_RETRIES:
                 S.update_job(jid, closed_tries=n, error=None)
                 S.log(f"Jendela Chrome '{prof['name']}' tertutup saat bekerja → job diulang otomatis "
                       f"({n}/{MAX_CLOSED_RETRIES}).", "warn", jid, prof["name"])
@@ -1599,6 +1671,8 @@ class Worker:
                 self._finish_cancelled(jid)
                 return "cancelled"
             S.mark_step(jid, key, label, status)
+            if key == "generate":
+                self._count_batch()
             time.sleep(dur)
         credits -= cost
         with S.lock:

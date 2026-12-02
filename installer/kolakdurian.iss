@@ -126,6 +126,9 @@ begin
     '$items=Get-CimInstance Win32_Process; ' +
     '$running=@($items | Where-Object { $_.Name -in @(''KolakDurian.exe'',''Kontools.exe'') -and ' +
     '$_.ExecutablePath -and ([IO.Path]::GetDirectoryName($_.ExecutablePath).TrimEnd(''\'') -eq $dir) }); ' +
+    { FFmpeg bawaan (gabung/ekspor video) di folder program _internal yang masih berjalan mengunci file program }
+    '$running+=@($items | Where-Object { $_.Name -like ''ffmpeg*.exe'' -and $_.ExecutablePath -and ' +
+    '$_.ExecutablePath.StartsWith($dir+''\'',[StringComparison]::OrdinalIgnoreCase) }); ' +
     '$running+=@($items | Where-Object { ' +
     'if ($_.Name -ne ''chrome.exe'' -or -not $_.CommandLine) { return $false }; ' +
     '$prefix=''--user-data-dir=''; ' +
@@ -280,6 +283,12 @@ end;
   Saat update otomatis, aplikasi lama berhenti sendiri beberapa detik setelah menjalankan installer:
   tunggu dulu s/d 20 detik, baru paksa. Chrome akun & jendela aplikasi (profil di ...\KolakDurian\data\ atau ...\Kontools\data\ lama)
   ikut ditutup supaya tidak memegang profil; Chrome pribadi pengguna tidak tersentuh. }
+function AppDirForPS(): String;
+begin
+  Result := ExpandConstant('{app}');
+  StringChangeEx(Result, '''', '''''', True);
+end;
+
 procedure CloseOldApp();
 begin
   RunPS('$n=''KolakDurian'',''Kontools''; $end=(Get-Date).AddSeconds(20); ' +
@@ -289,6 +298,11 @@ begin
         'Where-Object { ($_.Name -eq ''chrome.exe'') -and $_.CommandLine -and ' +
         '($_.CommandLine.ToLower().Contains(''\kolakdurian\data\'') -or $_.CommandLine.ToLower().Contains(''\kontools\data\'')) ' +
         '-and -not $_.CommandLine.ToLower().Contains(''\data\ai_chrome\'') } | ' +
+        'ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; ' +
+        { FFmpeg bawaan versi lama yang masih berjalan (gabung/ekspor) mengunci file di folder program _internal }
+        '$app=[IO.Path]::GetFullPath(''' + AppDirForPS() + ''').TrimEnd(''\'')+''\''; ' +
+        'Get-CimInstance Win32_Process | Where-Object { ($_.Name -like ''ffmpeg*.exe'') -and $_.ExecutablePath -and ' +
+        '$_.ExecutablePath.StartsWith($app,[StringComparison]::OrdinalIgnoreCase) } | ' +
         'ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 800');
 end;
 

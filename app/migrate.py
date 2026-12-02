@@ -63,9 +63,19 @@ def find_old_data_dirs(exclude: Path):
     return found
 
 
+# Milik INSTALASI INI, bukan data lama: ID perangkat & kode lisensi yang sudah aktif di dashboard tidak boleh
+# tertimpa meta.json versi portabel (perangkat bisa dianggap baru / lisensi hilang).
+KEEP_META = ("device_id", "device_name", "license_key", "license")
+
+
 def import_old(src: Path, dest: Path, old_config: Path = None, dest_config: Path = None):
     """Salin data lama ke folder data baru. Mengembalikan jumlah akun yang dibawa."""
     dest.mkdir(parents=True, exist_ok=True)
+    try:
+        current = json.loads((dest / "meta.json").read_text(encoding="utf-8"))
+    except Exception:
+        current = {}
+    keep = {k: current[k] for k in KEEP_META if isinstance(current, dict) and current.get(k)}
     for name in ("profiles.json", "jobs.json", "meta.json", "merges.json"):
         f = src / name
         if f.exists():
@@ -93,6 +103,7 @@ def import_old(src: Path, dest: Path, old_config: Path = None, dest_config: Path
         meta = {}
     if not isinstance(meta, dict):
         meta = {}
+    meta.update(keep)
     meta["imported_from"] = str(src)
     meta["imported_at"] = time.time()
     meta_f.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")

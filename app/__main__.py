@@ -153,7 +153,8 @@ def main():
 
         old_version = running_version()
         if old_version == APP_VERSION:  # versi yang sama sudah berjalan → cukup buka jendelanya
-            open_window()
+            if "--no-window" not in sys.argv:   # mulai ulang: jendela lama tetap dipakai, jangan buka jendela kedua
+                open_window()
             return
         if old_version is None:
             if port_open():

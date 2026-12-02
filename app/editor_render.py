@@ -71,7 +71,10 @@ def probe_editor_media(ffmpeg, path):
     seconds = int(duration[1]) * 3600 + int(duration[2]) * 60 + float(duration[3])
     if seconds <= 0:
         raise MergeError(f"Durasi media tidak valid: {Path(path).name}")
-    mono = bool(re.search(r"Stream #[^\n]*Audio:[^\n]*\bmono\b", error))
+    # hanya stream audio PERTAMA (yang dipakai ekspor, 0:a:0); dulu stream mana pun yang mono membuat stream stereo
+    # pertama dianggap mono → kanal kanan dibuang
+    first_audio = re.search(r"Stream #[^\n]*Audio:([^\n]*)", error)
+    mono = bool(first_audio and re.search(r"\bmono\b", first_audio[1]))
     return {"duration": seconds, "width": width, "height": height, "has_audio": bool(audio), "fps": fps, "mono": mono,
             "preview_compatible": preview_compatible and max(width, height) <= 1920 and fps <= 60}
 

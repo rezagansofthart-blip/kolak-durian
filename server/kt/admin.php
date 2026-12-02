@@ -36,6 +36,10 @@ if (($_POST['do'] ?? '') === 'login') {
     $ip = client_ip();
     $fails = is_array($cfg['login_fails'] ?? null) ? $cfg['login_fails'] : [];
     foreach ($fails as $k => $row) if (($row['t'] ?? 0) < time() - 86400) unset($fails[$k]);
+    if (count($fails) > 500) {   // jangan biarkan config.json membengkak oleh ribuan IP
+        uasort($fails, fn($a, $b) => ($b['t'] ?? 0) <=> ($a['t'] ?? 0));
+        $fails = array_slice($fails, 0, 500, true);
+    }
     $row = $fails[$ip] ?? ['n' => 0, 'until' => 0, 't' => 0];
     if (($row['until'] ?? 0) > time()) {
         $msg = 'Terlalu banyak percobaan login. Coba lagi dalam ' . (int)ceil(($row['until'] - time()) / 60) . ' menit.'; $msgType = 'err';

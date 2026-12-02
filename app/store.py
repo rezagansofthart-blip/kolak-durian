@@ -12,6 +12,10 @@ RUNNING_STATES = {"opening", "preparing", "generating", "downloading", "checking
 # berjalan tetap tercatat "berjalan" (lalu ditandai terputus), tidak kembali "antre" dan diulang
 # otomatis sehingga kredit terpakai dua kali.
 BACKUP_FIELDS = ("status", "image_status", "video_file", "image_file", "profile_id", "image_profile_id")
+# Disimpan LANGSUNG (bukan ditunda ±1 dtk lewat save_soon): suntingan pengguna & penanda video sudah jadi di Flow
+# (dipakai "Unduh ulang" tanpa kredit) tidak boleh hilang kalau aplikasi mati tepat setelahnya.
+SAVE_NOW_FIELDS = BACKUP_FIELDS + ("prompt", "prompt_draft", "images", "custom_images", "project_url",
+                                   "flow_video_ready", "storyboard_image")
 # Scene per proyek (dulu 100; proyek panjang sejak 1.19.0). Klip yang diunggah sendiri di Editor Video diberi
 # nomor DI ATAS batas ini (10001, …); klip unggahan lama bernomor 101, … tetap dikenali dari draft Editor.
 MAX_PROJECT_SCENES = 10000
@@ -81,8 +85,10 @@ class Store:
                     # akun yang sedang dipakai saat terputus jangan dihitung "sudah dicoba": kalau hanya ada satu
                     # akun, job ini langsung gagal "Tidak ada akun" setelah dilanjutkan
                     tried = [p for p in (j.get("tried_profiles") or []) if p != j.get("profile_id")]
+                    img_tried = [p for p in (j.get("image_tried") or []) if p != j.get("image_profile_id")]
                     j.update(status="queued", step="Dilanjutkan otomatis (aplikasi ditutup saat berjalan)",
-                             steps_done=[], started=None, slot=None, error=None, tried_profiles=tried)
+                             steps_done=[], started=None, slot=None, error=None, tried_profiles=tried,
+                             image_tried=img_tried)
                     self.resumed += 1
                 else:
                     j["status"] = "failed"
@@ -143,7 +149,17 @@ class Store:
 
     def _write(self, name, data, force_backup=False):
         # Ditulis ke file sementara, dipaksa masuk disk, baru mengganti file asli.
+        if getattr(self, "frozen", False):
+            return   # data di disk sudah diganti (impor versi lama) → isi memori lama jangan ditulis lagi
         safejson.write_json(self.dir / name, data, force_backup=force_backup)
+
+    def freeze(self):
+        """Berhenti menulis file data sampai aplikasi dimulai ulang (dipanggil sebelum file data diganti dari luar).
+        Panggil di dalam lock."""
+        if self._save_timer is not None:
+            self._save_timer.cancel()
+            self._save_timer = None
+        self.frozen = True
 
     SAVE_DELAY = 1.0   # detik; perubahan kecil (teks langkah, progres) digabung paling lama selama ini
 
@@ -272,9 +288,10 @@ class Store:
             j = self.get_job(jid)
             if j:
                 important = any(k in BACKUP_FIELDS and j.get(k) != v for k, v in fields.items())
+                now_ = important or any(k in SAVE_NOW_FIELDS and j.get(k) != v for k, v in fields.items())
                 j.update(fields)
-                if important:
-                    self.save(force_backup=True)   # status/file/akun: langsung disimpan + cadangan
+                if now_:
+                    self.save(force_backup=important)   # status/file/akun (+cadangan) & suntingan: langsung disimpan
                 else:
                     self.save_soon()
             return j
@@ -356,8 +373,12 @@ class Store:
 
     def restore_profile(self, folder_name, email=None):
         """Kembalikan akun dari folder login yang masih ada tapi tidak tercatat (mis. daftar akun
-        hilang karena laptop mati). Login Google di folder itu tetap terpakai."""
+        hilang karena laptop mati). Login Google di folder itu tetap terpakai. Kalau folder itu ternyata sudah dimiliki
+        akun (mis. akun baru ditambahkan saat Bersihkan berjalan), akun itu yang dikembalikan — tidak dibuat dua."""
         with self.lock:
+            owner = next((p for p in self.profiles if p.get("dir") == folder_name), None)
+            if owner is not None:
+                return owner
             used = {p["id"] for p in self.profiles}
             pid = folder_name[len("profile_"):]
             if not re.fullmatch(r"[0-9a-f]{8}", pid) or pid in used:

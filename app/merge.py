@@ -180,7 +180,11 @@ def _normalize_args(ffmpeg, video, probe, width, height, fps, out):
         audio = "[1:a:0]"
     graph = (f"[0:v:0]fps={fps:.6g},scale={width}:{height}:force_original_aspect_ratio=decrease,"
              f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS[v];"
-             f"{audio}aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS[a]")
+             # apad sampai durasi klip: audio yang lebih pendek dari videonya diisi hening (tanpa ini -shortest
+             # memotong klip video 4 dtk dengan audio 1 dtk jadi 1 dtk). whole_dur WAJIB: apad tanpa batas membuat
+             # -shortest di filter_complex tidak pernah berhenti (file membesar sampai disk penuh).
+             f"{audio}aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS,"
+             f"apad=whole_dur={max(probe['duration'], 0.1):.3f}[a]")
     return args + [
         "-filter_complex", graph, "-map", "[v]", "-map", "[a]", "-shortest",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
