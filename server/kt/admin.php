@@ -313,6 +313,7 @@ if ($auth) {
 }
 unlock_store($lock);
 if ($mail_request !== null) @mail(...$mail_request);
+$geo = $auth ? geo_for_devices($devices) : [];   // perkiraan kota dari IP (setelah kunci dilepas)
 
 function h($v){ return htmlspecialchars((string)$v, ENT_QUOTES); }
 function dt($t){ global $zoneLabel; return is_numeric($t) && (int)$t > 0 ? date('d/m/Y H:i', (int)$t) . ' ' . $zoneLabel : '—'; }
@@ -817,7 +818,7 @@ td:first-child { overflow-wrap: anywhere; }
         <p class="table-hint">Geser tabel untuk melihat semua kolom.</p>
         <div class="table-wrap" tabindex="0" role="region" aria-label="Tabel perangkat">
           <table aria-label="Perangkat terdaftar">
-            <thead><tr><th scope="col">Perangkat</th><th scope="col">Versi</th><th scope="col">Hari aktif</th><th scope="col">IP</th><th scope="col">Lisensi</th><?php if ($mode === 'per_device'): ?><th scope="col">Wajib lisensi</th><?php endif; ?><th scope="col">Status</th><th scope="col">Tindakan</th></tr></thead>
+            <thead><tr><th scope="col">Perangkat</th><th scope="col">Versi</th><th scope="col">Hari aktif</th><th scope="col">IP &amp; lokasi</th><th scope="col">Lisensi</th><?php if ($mode === 'per_device'): ?><th scope="col">Wajib lisensi</th><?php endif; ?><th scope="col">Status</th><th scope="col">Tindakan</th></tr></thead>
             <tbody>
             <?php foreach ($devices as $id => $d):
                 $name = (string)($d['name'] ?? '');
@@ -832,8 +833,12 @@ td:first-child { overflow-wrap: anywhere; }
                 $lastContactAt = (int)($d['last_seen'] ?? 0);
                 $age = admin_count_days($d['first_seen'] ?? null, $today);
                 $requireLicense = !empty($d['require_license']);
+                $ipNow = (string)($d['ip'] ?? '');
+                $geoRow = $geo[$ipNow] ?? null;
+                $place = geo_label(is_array($geoRow) ? $geoRow : null);
+                $isp = is_array($geoRow) && empty($geoRow['fail']) ? (string)($geoRow['isp'] ?? '') : '';
             ?>
-              <tr data-device-row data-search="<?=h("$name $id $version")?>" data-status="<?=h($reason ?: 'allowed')?>" data-version="<?=h($versionCategory)?>">
+              <tr data-device-row data-search="<?=h("$name $id $version $place $isp")?>" data-status="<?=h($reason ?: 'allowed')?>" data-version="<?=h($versionCategory)?>">
                 <td><div class="device-identity"><b><?=h($name ?: '(tanpa nama)')?></b><small class="mono mut" title="<?=h($id)?>"><?=h($id)?></small></div></td>
                 <td><?php if ($versionCategory === 'unknown'): ?><span class="pill dim" title="<?=h($version)?>">Belum diketahui</span>
                     <?php else: ?><span class="kbd">v<?=h($version)?></span><?php endif; ?></td>
@@ -846,7 +851,10 @@ td:first-child { overflow-wrap: anywhere; }
                   <?php elseif ($lastContactAt > 0): ?><br><small class="mut">Kontak terakhir <?=h(dt($lastContactAt))?></small><?php endif; ?>
                   <?php if ($age !== null): ?><br><small class="mut" title="<?=h(dt($d['first_seen']))?>">Terdaftar <?=$age?> hari</small><?php endif; ?>
                 </td>
-                <td class="mono small"><?=h(($d['ip'] ?? '') ?: '—')?></td>
+                <td class="small"><span class="mono"><?=h($ipNow ?: '—')?></span>
+                  <?php if ($place !== ''): ?><br><span title="Perkiraan dari alamat IP (tingkat kota, bisa meleset)"><?=h($place)?></span><?php endif; ?>
+                  <?php if ($isp !== ''): ?><br><small class="mut"><?=h($isp)?></small><?php endif; ?>
+                </td>
                 <td class="mono small"><?=h(($d['license'] ?? '') ?: '—')?></td>
                 <?php if ($mode === 'per_device'): ?>
                   <td><form method="post">

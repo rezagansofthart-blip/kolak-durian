@@ -380,3 +380,112 @@ function prune_logs(int $now): void {
         if ($total > LOG_TOTAL_MAX) delete_log_file($device, $file);
     }
 }
+
+// ---------- Perkiraan lokasi dari alamat IP (hanya ditampilkan di dashboard pemilik) ----------
+// Tingkat kota/provinsi + provider internet. Tidak menyentuh aplikasi; dicari saat dashboard dibuka, disimpan di
+// data/geo.json per IP (berhasil 30 hari, gagal 6 jam) supaya layanan luar tidak dipanggil berulang kali.
+const GEO_OK_TTL = 30 * 86400;
+const GEO_FAIL_TTL = 6 * 3600;
+const GEO_MAX_ENTRIES = 2000;
+const GEO_PER_PAGE = 8;        // paling banyak IP baru yang dicari per buka dashboard
+const GEO_TIME_BUDGET = 6.0;   // detik
+
+function geo_http_json(string $url): ?array {
+    if (function_exists('curl_init')) {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_CONNECTTIMEOUT => 2, CURLOPT_TIMEOUT => 3,
+            CURLOPT_FOLLOWLOCATION => false, CURLOPT_USERAGENT => 'KolakDurian-Dashboard']);
+        $raw = curl_exec($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+        if (!is_string($raw) || $code !== 200) return null;
+    } else {
+        $ctx = stream_context_create(['http' => ['timeout' => 3, 'user_agent' => 'KolakDurian-Dashboard']]);
+        $raw = @file_get_contents($url, false, $ctx);
+        if (!is_string($raw)) return null;
+    }
+    $j = json_decode($raw, true);
+    return is_array($j) ? $j : null;
+}
+
+function geo_clean($v): string {
+    return mb_substr(trim(preg_replace('/\s+/', ' ', (string)$v)), 0, 80);
+}
+
+function geo_parse_ipwho(?array $j): ?array {
+    if (!$j || empty($j['success'])) return null;
+    $c = is_array($j['connection'] ?? null) ? $j['connection'] : [];
+    return ['city' => geo_clean($j['city'] ?? ''), 'region' => geo_clean($j['region'] ?? ''),
+            'country' => geo_clean($j['country'] ?? ''), 'cc' => strtoupper(geo_clean($j['country_code'] ?? '')),
+            'isp' => geo_clean(($c['isp'] ?? '') ?: ($c['org'] ?? ''))];
+}
+
+function geo_parse_freeipapi(?array $j): ?array {
+    if (!$j || (($j['countryName'] ?? '') === '' && ($j['cityName'] ?? '') === '')) return null;
+    return ['city' => geo_clean($j['cityName'] ?? ''), 'region' => geo_clean($j['regionName'] ?? ''),
+            'country' => geo_clean($j['countryName'] ?? ''), 'cc' => strtoupper(geo_clean($j['countryCode'] ?? '')),
+            'isp' => geo_clean($j['asnOrganization'] ?? '')];
+}
+
+function geo_lookup(string $ip): ?array {
+    $q = rawurlencode($ip);
+    return geo_parse_ipwho(geo_http_json("https://ipwho.is/$q?fields=success,city,region,country,country_code,connection.isp,connection.org"))
+        ?? geo_parse_freeipapi(geo_http_json("https://free.freeipapi.com/api/v1/json/$q"));   // cadangan
+}
+
+function geo_public_ip(string $ip): bool {
+    return (bool)filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE);
+}
+
+// Dipanggil SETELAH kunci data dilepas (pencarian ke luar tidak boleh menahan api.php).
+function geo_for_devices(array $devices): array {
+    try { $geo = load_json('geo', []); } catch (Throwable $e) { $geo = []; }
+    $now = time();
+    $need = [];
+    foreach ($devices as $d) {
+        $ip = (string)($d['ip'] ?? '');
+        if ($ip === '' || isset($need[$ip]) || !geo_public_ip($ip)) continue;
+        $g = $geo[$ip] ?? null;
+        $ttl = !empty($g['fail']) ? GEO_FAIL_TTL : GEO_OK_TTL;
+        if (!is_array($g) || $now - (int)($g['t'] ?? 0) > $ttl) $need[$ip] = true;
+    }
+    if (!$need) return $geo;
+    $found = [];
+    $start = microtime(true);
+    foreach (array_slice(array_keys($need), 0, GEO_PER_PAGE) as $ip) {
+        if (microtime(true) - $start > GEO_TIME_BUDGET) break;
+        $r = geo_lookup((string)$ip);
+        $found[$ip] = $r ? $r + ['t' => $now] : ['fail' => true, 't' => $now];
+    }
+    if (!$found) return $geo;
+    try {
+        $lock = lock_store();
+        try {
+            try { $geo = load_json('geo', []); } catch (Throwable $e) { $geo = []; }
+            $geo = $found + $geo;
+            if (count($geo) > GEO_MAX_ENTRIES) {
+                uasort($geo, fn($a, $b) => ($b['t'] ?? 0) <=> ($a['t'] ?? 0));
+                $geo = array_slice($geo, 0, GEO_MAX_ENTRIES, true);
+            }
+            save_json('geo', $geo);
+        } finally {
+            unlock_store($lock);
+        }
+    } catch (Throwable $e) {
+        error_log('Kolak Durian: data lokasi tidak bisa disimpan.');
+        $geo = $found + $geo;
+    }
+    return $geo;
+}
+
+// Teks singkat untuk tabel Perangkat: "Makassar, Sulawesi Selatan" (+ negara kalau bukan Indonesia).
+function geo_label(?array $g): string {
+    if (!$g || !empty($g['fail'])) return '';
+    $parts = [];
+    foreach (['city', 'region'] as $k) {
+        $v = (string)($g[$k] ?? '');
+        if ($v !== '' && !in_array($v, $parts, true)) $parts[] = $v;
+    }
+    if (($g['cc'] ?? '') !== 'ID' && ($g['country'] ?? '') !== '') $parts[] = (string)$g['country'];
+    return implode(', ', $parts);
+}
