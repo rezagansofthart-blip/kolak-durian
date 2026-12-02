@@ -289,6 +289,30 @@ class Worker:
         if changed:
             self.store.log(f"Reset kredit: {', '.join(changed)} aktif lagi.", "success")
 
+    def rest_until(self):
+        """Waktu (epoch) jeda aman berakhir, atau None. Panggil kapan saja."""
+        until = (self.store.meta.get("batch") or {}).get("rest_until") or 0
+        return until if until > time.time() else None
+
+    def _count_batch(self):
+        """Jeda aman (Pengaturan "batch_size" & "batch_rest_min"): setelah N video/gambar dimulai, antrean
+        istirahat M menit (video yang sedang berjalan tetap diselesaikan) supaya proyek panjang tidak membuat
+        ratusan generate beruntun dari satu IP. Panggil di dalam store.lock."""
+        cfg = self.get_cfg()
+        try:
+            size, rest = int(cfg.get("batch_size") or 0), int(cfg.get("batch_rest_min") or 15)
+        except (TypeError, ValueError):
+            return
+        if size <= 0:
+            return
+        batch = self.store.meta.setdefault("batch", {})
+        batch["count"] = int(batch.get("count") or 0) + 1
+        if batch["count"] >= size:
+            batch.update(count=0, rest_until=time.time() + max(1, rest) * 60)
+            self.store.log(f"Jeda aman: {size} generate sudah dimulai → antrean istirahat {rest} menit, lalu lanjut "
+                           "otomatis.", "warn")
+        self.store.save_meta()
+
     def _claim(self, slot):
         """Ambil 1 tugas/job + kunci akunnya secara atomik supaya 2 slot tidak memakai akun yang sama."""
         with self.claim_lock, self.store.lock:
@@ -321,7 +345,9 @@ class Worker:
                         self.busy_profiles[pid] = slot
                         self.running[slot] = jid
                         return ("task", pid, item)
-            # 2) job video
+            # 2) job video (dilewati selama jeda aman: istirahat setelah N video, lihat _count_batch)
+            if self.rest_until():
+                return None
             queued = sorted((j for j in self.store.jobs if j["status"] == "queued"), key=lambda j: j["created"])
             for job in queued:
                 jid = job["id"]
@@ -347,6 +373,7 @@ class Worker:
                     self.running[slot] = jid
                     self.store.update_job(jid, status="opening", step=f"Menyiapkan ({free['name']})")
                     self._claim_refs(job)
+                    self._count_batch()
                     return ("job", free["id"], job)
                 if self._waiting_for_login(logins, tried):
                     if job["step"] != "Menunggu login akun Flow":
@@ -626,6 +653,7 @@ class Worker:
             self.busy_profiles[free["id"]] = slot
             self.running[slot] = jid
             self.store.update_job(jid, status="opening", step=f"Membuat gambar ({free['name']})")
+            self._count_batch()
             return ("image", free["id"], job)
         if (not self._pick_image_profile(job, tried) and self.skip_rejected()
                 and self._pick_image_profile(job, tried, skip_rejected=False)):

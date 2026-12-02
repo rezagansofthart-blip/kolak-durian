@@ -208,6 +208,7 @@ def main():
         if (not window_open and no_ping and not logins_open and not worker.busy() and not pending
                 and not _merge_or_update_active()):
             break
+    store.flush()
     server.should_exit = True
     chrome_mod.kill_profile_chromes(DATA_DIR / "profiles")  # jangan tinggalkan Chrome akun di latar belakang
     time.sleep(1)

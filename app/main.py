@@ -1,4 +1,5 @@
 """Server lokal (FastAPI) untuk dashboard Video Generator."""
+import asyncio
 import filecmp
 import json
 import os
@@ -19,10 +20,10 @@ from fastapi.staticfiles import StaticFiles
 
 from . import chrome
 from .editor import VideoEditor
-from .import_zip import MAX_PROMPT_BYTES, ZipImportError, parse_zip, queue_project
+from .import_zip import MAX_PROMPT_BYTES, ZipImportError, close_zip, parse_zip, queue_project
 from .import_zip import max_inputs as import_max_inputs
 from .merge import MergeError, ffmpeg_bin, merge_projects, plan_project, run_merge
-from .store import RUNNING_STATES, Store, scene_order, video_dir
+from .store import RUNNING_STATES, Store, safe_name, scene_order, video_dir
 from .uninstall import export_fingerprint, record_export
 from .updater import clean_old_setups, download_installer, launch_installer, read_update_error
 from .worker import Worker, can_redownload
@@ -153,6 +154,7 @@ SETTINGS_KEYS = [
     "generation_timeout_sec", "max_parallel", "credit_reset_time", "auto_detect_login", "headless", "video_dir", "default_model", "models", "default_duration_sec", "default_quality", "credit_cost", "default_credit_cost", "send_error_logs",
     "review_images", "images_per_account", "delete_flow_project", "skip_rejected_accounts",
     "delay_after_upload_sec", "delay_before_generate_sec", "upload_together", "hide_window",
+    "batch_size", "batch_rest_min",
 ]
 
 
@@ -191,6 +193,33 @@ def index():
 LAST_SEEN = {"t": time.time()}
 
 
+CARD_PROMPT = 400   # karakter prompt yang dikirim untuk kartu (prompt lengkap: GET /api/jobs/{id})
+
+
+def _card_job(job):
+    """Kartu untuk polling /api/state (tiap 1,5 dtk). Prompt scene rata-rata ±3,6 KB; untuk 1.000+ scene semua
+    prompt lengkap = beberapa MB per polling. Riwayat prompt & dialog tidak dipakai kartu."""
+    card = {k: v for k, v in job.items() if k not in ("prompt_history", "original_prompt", "expected_dialogue")}
+    for key in ("prompt", "prompt_draft"):
+        text = card.get(key)
+        if isinstance(text, str) and len(text) > CARD_PROMPT:
+            card[key] = text[:CARD_PROMPT]
+            card[key + "_cut"] = True
+    card["prompt_len"] = len(job.get("prompt") or "")
+    return card
+
+
+@app.get("/api/jobs/{jid}")
+def get_job_full(jid: str):
+    """Data lengkap satu kartu (prompt, draf, riwayat) untuk dialog edit & salin prompt."""
+    with store.lock:
+        job = store.get_job(jid)
+        if not job:
+            raise HTTPException(404, "Kartu tidak ditemukan.")
+        profile_ids = {p["id"] for p in store.profiles}
+        return dict(job, can_redownload=can_redownload(job) and job.get("profile_id") in profile_ids)
+
+
 @app.get("/api/state")
 def state(view: str = ""):
     LAST_SEEN["t"] = time.time()
@@ -205,7 +234,7 @@ def state(view: str = ""):
             "version": APP_VERSION,
             "license": _license_brief(),
             "config": config,
-            "worker": {"running": running, "busy": worker.busy(), "queued": queued},
+            "worker": {"running": running, "busy": worker.busy(), "queued": queued, "rest_until": worker.rest_until()},
             "profile_count": profile_count,
         }
     cfg = get_cfg()
@@ -228,7 +257,7 @@ def state(view: str = ""):
         "costs": dict(worker.store.meta.get("costs") or {}),
         "merges": merges[:20],
         "merge_projects": merge_projects(jobs, merges),
-        "jobs": jobs,
+        "jobs": [_card_job(j) for j in jobs],
         "profiles": profiles,
         "logs": logs,
         "worker": {
@@ -236,6 +265,7 @@ def state(view: str = ""):
             "running": worker.running_jobs(),
             "max_parallel": worker.max_parallel(),
             "queued": sum(1 for j in jobs if j["status"] == "queued"),
+            "rest_until": worker.rest_until(),
         },
         "totals": {
             "credits": sum(known) if known else None,
@@ -360,6 +390,7 @@ def _run_update(up):
         _close_app_window()
         chrome.kill_profile_chromes(DATA / "profiles")
     finally:
+        store.flush()   # perubahan kecil yang masih tertunda (Store.save_soon)
         os._exit(0)
 
 
@@ -399,26 +430,65 @@ def update_progress():
 
 
 # ------------------------------------------------------------------ impor ZIP
-MAX_IMPORT_JOBS = 200
+MAX_IMPORT_JOBS = 5000   # video per ZIP (scene × outputs_per_scene); proyek panjang sejak 1.19.0
+REPORT_KEEP = 50         # server lisensi hanya menyimpan 50 laporan terakhir per perangkat
 
 
 @app.post("/api/imports")
-async def import_project(file: UploadFile = File(...), dry_run: bool = False, quality: Optional[str] = None):
+async def import_project(file: UploadFile = File(...), dry_run: bool = False, quality: Optional[str] = None,
+                         scene_from: Optional[int] = None, scene_to: Optional[int] = None):
     """Impor project ZIP Story Creator lalu antrekan satu job per scene.
     dry_run=true: hanya baca isi ZIP (dipakai saat ZIP dimuat ke panel, sebelum tombol Generate).
-    quality=360p/720p: kualitas generate pilihan di panel, menggantikan isi ZIP tanpa mengubah file-nya."""
-    raw = await file.read()
+    quality=360p/720p: kualitas generate pilihan di panel, menggantikan isi ZIP tanpa mengubah file-nya.
+    scene_from/scene_to: hanya antrekan scene dengan nomor (order) di rentang itu. ZIP yang sama boleh diimpor
+    lagi untuk rentang berikutnya (proyek panjang dikerjakan bertahap); scene yang sudah diimpor ditolak."""
     cfg = get_cfg()
     try:
-        project = parse_zip(raw, cfg)
+        # file unggahan langsung dibaca dari disk (ZIP 1.000+ scene bisa berukuran GB) — tidak disalin ke RAM
+        project = await asyncio.to_thread(parse_zip, file.file, cfg)
     except ZipImportError as e:
         raise HTTPException(400, str(e))
+    project["zip_name"] = Path(file.filename or "").stem or None   # nama file unduhan per scene
+    try:
+        # di thread: menyalin ribuan gambar dari ZIP tidak boleh membekukan UI (polling /api/state)
+        return await asyncio.to_thread(_import_parsed, project, cfg, dry_run, quality, scene_from, scene_to)
+    finally:
+        close_zip(project)
+
+
+_IMPORT_LOCK = threading.Lock()   # dua impor bersamaan tidak boleh lolos cek "sudah diimpor" untuk proyek sama
+
+
+def _import_parsed(project, cfg, dry_run, quality, scene_from=None, scene_to=None):
+    if dry_run:
+        return _import_preview(project, cfg, dry_run, quality, scene_from, scene_to)
+    with _IMPORT_LOCK:
+        return _import_preview(project, cfg, dry_run, quality, scene_from, scene_to)
+
+
+def _import_preview(project, cfg, dry_run, quality, scene_from=None, scene_to=None):
     if quality:
         if quality.lower() not in ("360p", "720p"):
             raise HTTPException(400, "Kualitas harus 360p atau 720p.")
         project["quality"] = quality.lower()
 
-    existing = [j for j in store.jobs if j.get("project_id") == project["project_id"]]
+    with store.lock:
+        existing = [j for j in store.jobs if j.get("project_id") == project["project_id"]]
+    imported = sorted({o for o in (scene_order(j) for j in existing) if o})
+    all_scenes = project["scenes"]
+    # biaya per scene (urut nomor scene) → panel bisa menghitung kredit untuk rentang yang dipilih
+    scene_costs = {q: [worker.cost_for(project["model"], s.get("duration") or project["duration"], q)
+                       * project["outputs_per_scene"] for s in all_scenes] for q in ("360p", "720p")}
+    project["scene_count"] = len(all_scenes)   # jumlah scene proyek utuh (untuk gabung/Editor), bukan rentang
+    if scene_from is not None or scene_to is not None:
+        lo = scene_from if scene_from is not None else 1
+        hi = scene_to if scene_to is not None else len(all_scenes)
+        if lo > hi:
+            raise HTTPException(400, "Rentang scene tidak valid (dari > sampai).")
+        project["scenes"] = [s for s in all_scenes if lo <= s["order"] <= hi]
+        if not project["scenes"]:
+            raise HTTPException(400, f"Tidak ada scene di rentang {lo}–{hi}.")
+        project["durations"] = [s.get("duration") or project["duration"] for s in project["scenes"]]
     preview = {
         "project_id": project["project_id"],
         "title": project["title"],
@@ -442,6 +512,11 @@ async def import_project(file: UploadFile = File(...), dry_run: bool = False, qu
         "videos": len(project["scenes"]) * project["outputs_per_scene"],
         "existing_jobs": len(existing),
         "dry_run": bool(dry_run),
+        "scene_total": len(all_scenes),
+        "scene_orders": [s["order"] for s in all_scenes],
+        "scene_costs": scene_costs,
+        "imported_orders": imported,
+        "outputs_per_scene": project["outputs_per_scene"],
     }
     # total perkiraan kredit untuk tiap pilihan kualitas (ditampilkan di tombol Generate)
     preview["credits"] = {q: sum(worker.cost_for(project["model"], d, q) for d in project["durations"])
@@ -449,19 +524,21 @@ async def import_project(file: UploadFile = File(...), dry_run: bool = False, qu
     if dry_run:
         return preview
     _check_generation_access(cfg)
-    if existing:
-        raise HTTPException(409, f"Project '{project['title']}' sudah diimpor ({len(existing)} video). "
-                                 "Hapus job lama dulu untuk mengimpor ulang.")
+    clash = sorted({s["order"] for s in project["scenes"]} & set(imported))
+    if clash:
+        span = f"{clash[0]}–{clash[-1]}" if len(clash) > 1 else str(clash[0])
+        raise HTTPException(409, f"Scene {span} dari '{project['title']}' sudah diimpor ({len(clash)} scene). "
+                                 "Pilih rentang scene lain, atau hapus job lama dulu untuk mengimpor ulang.")
     if not any(p.get("enabled") for p in store.profiles):
         raise HTTPException(400, "Belum ada akun Flow aktif. Tambahkan akun dulu.")
     if preview["videos"] > MAX_IMPORT_JOBS:
         raise HTTPException(400, f"Terlalu banyak video dalam satu ZIP (maks {MAX_IMPORT_JOBS}).")
 
     import_id, created = queue_project(store, project, DATA)
-    for jid in created:
-        jj = store.get_job(jid)
-        if jj:
-            _report_job(get_cfg(), jj)
+    # laporan ke dashboard di latar (dulu satu permintaan HTTP per scene di dalam impor → ZIP besar tertahan lama)
+    jobs_to_report = [jj for jj in (store.get_job(jid) for jid in created[-REPORT_KEEP:]) if jj]
+    threading.Thread(target=lambda: [_report_job(cfg, jj) for jj in jobs_to_report], daemon=True,
+                     name="import-report").start()
     store.log(f"ZIP '{project['title']}': {len(created)} video dari {len(project['scenes'])} scene masuk antrean.")
     preview.update({"import_id": import_id, "created": created})
     return preview
@@ -1213,6 +1290,20 @@ def _previous_download(src: Path, record: dict):
     return None
 
 
+def _scene_download_name(job, src):
+    """Nama rapi untuk video scene dari ZIP: "<nama ZIP> - Scene 0012.mp4" (+ " v2" kalau satu scene punya
+    beberapa hasil). Video di luar ZIP tetap memakai nama aslinya."""
+    order = scene_order(job) if job.get("project_id") else None
+    if not order:
+        return None
+    base = safe_name(job.get("zip_name") or job.get("project_title") or job.get("project_id"), 80)
+    width = max(3, len(str(job.get("project_scene_count") or order)))
+    name = f"{base} - Scene {order:0{width}d}"
+    if (job.get("output_index") or 1) > 1:
+        name += f" v{job['output_index']}"
+    return name + (src.suffix or ".mp4")
+
+
 def _save_to_downloads(src: Path, record: dict, *, filename: str | None = None) -> Path:
     """Salin video ke folder Downloads tanpa duplikat; pakai salinan sebelumnya kalau masih ada."""
     import shutil
@@ -1297,7 +1388,7 @@ def download_job(jid: str):
         src = find_video(j["video_file"])
         if not src:
             raise HTTPException(404, "File video tidak ditemukan.")
-        dest = _save_to_downloads(src, j)
+        dest = _save_to_downloads(src, j, filename=_scene_download_name(j, src))
         with store.lock:
             current = store.get_job(jid)
             if current and current.get("video_file") == j["video_file"]:
@@ -1694,13 +1785,14 @@ def get_settings():
 SETTING_RANGES = {
     "generation_timeout_sec": (60, 7200), "max_parallel": (1, 6), "default_duration_sec": (1, 15),
     "images_per_account": (1, 40), "delay_after_upload_sec": (0, 120), "delay_before_generate_sec": (0, 120),
-    "default_credit_cost": (1, 10000),
+    "default_credit_cost": (1, 10000), "batch_size": (0, 1000), "batch_rest_min": (1, 240),
 }
 SETTING_LABELS = {
     "generation_timeout_sec": "Batas waktu generate", "max_parallel": "Generate bersamaan",
     "default_duration_sec": "Durasi default", "images_per_account": "Gambar per akun",
     "delay_after_upload_sec": "Jeda setelah unggah gambar", "delay_before_generate_sec": "Jeda sebelum klik generate",
     "default_credit_cost": "Perkiraan biaya / video",
+    "batch_size": "Jeda aman: setiap berapa video", "batch_rest_min": "Jeda aman: lama istirahat",
 }
 
 
@@ -1806,6 +1898,7 @@ def _launch_restart():
 
     def bye():
         time.sleep(0.8)
+        store.flush()   # perubahan kecil yang masih tertunda (Store.save_soon)
         os._exit(0)
 
     threading.Thread(target=bye, daemon=True).start()
@@ -1838,6 +1931,7 @@ def quit_app():
         from .chrome import kill_profile_chromes
 
         kill_profile_chromes(DATA / "profiles")  # Chrome akun ikut ditutup, supaya saat dibuka lagi tidak bentrok
+        store.flush()   # perubahan kecil yang masih tertunda (Store.save_soon)
         os._exit(0)
 
     threading.Thread(target=bye, daemon=True).start()

@@ -27,7 +27,7 @@ _LOG = logging.getLogger(__name__)
 _MUSIC_EXTENSIONS = {".mp3", ".m4a", ".wav", ".aac", ".flac", ".ogg", ".opus"}
 _MAX_MUSIC_BYTES = 150 * 1024 * 1024
 _SCENE_TYPES = {".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm"}
-_MAX_SCENE_BYTES = 512 * 1024 * 1024
+_MAX_SCENE_BYTES = 8 * 1024 * 1024 * 1024   # per klip unggahan (ditulis bertahap ke disk, bukan ke RAM)
 _MAX_BATCH_FILES = 50   # video per sekali pilih / seret
 _PREVIEW_CACHE = {"Cache-Control": "private, max-age=120"}
 _PROBE_POOL = ThreadPoolExecutor(max_workers=3, thread_name_prefix="video-editor-probe")
@@ -38,7 +38,7 @@ _ANY_GENERATION = object()
 EditorGeneration = Annotated[str | None, Header(alias="X-Kolak-Editor-Generation")]
 
 
-@lru_cache(maxsize=512)
+@lru_cache(maxsize=16384)   # proyek 1.000+ scene: info video tidak dibaca ulang setiap Editor dibuka
 def _probe(ffmpeg, path, mtime_ns, size):
     # The stat fields are part of the cache key so regenerated clips get read again.
     return probe_editor_media(ffmpeg, path)
@@ -78,7 +78,8 @@ def _uploaded_scenes(folder, state):
     for asset in _asset_rows(state):
         order = asset.get("order")
         source = _asset_path(folder, asset)
-        if type(order) is not int or order <= MAX_PROJECT_SCENES or source is None or not source.is_file():
+        # klip unggahan dikenali dari scene_assets (bukan lagi dari nomor > 100: proyek bisa punya 1.000+ scene)
+        if type(order) is not int or order < 1 or source is None or not source.is_file():
             continue
         preview = _asset_path(folder, asset, preview=True) if asset.get("proxy") else source
         if not preview.is_file():
@@ -130,7 +131,7 @@ def _remove_old(path):
         _LOG.debug("Editor Video: file lama masih dipakai: %s", path)
 
 
-@lru_cache(maxsize=512)
+@lru_cache(maxsize=4096)
 def _project_key(project_id):
     return hashlib.sha256(project_id.encode()).hexdigest()
 
@@ -481,12 +482,9 @@ class VideoEditor:
     def scene_media(self, project_key: str, order: int, v: str = ""):
         with self.lock:
             folder = self._folder(project_key)
-            if order > MAX_PROJECT_SCENES:
-                scene = next((scene for scene in _uploaded_scenes(folder, self._state(folder))
-                              if scene["order"] == order), None)
-        if order > MAX_PROJECT_SCENES:
-            if not scene:
-                raise HTTPException(404, "Scene tidak ditemukan.")
+            scene = next((scene for scene in _uploaded_scenes(folder, self._state(folder))
+                          if scene["order"] == order), None)
+        if scene:   # klip yang diunggah sendiri
             path, job_id = scene["preview_path"], scene["job_id"]
         else:
             cfg = self.get_cfg()
@@ -549,7 +547,7 @@ class VideoEditor:
                 source = _asset_path(folder, item)
                 preview = _asset_path(folder, item, preview=True)
                 written += [source, preview]
-                _write_upload(upload, source, _MAX_SCENE_BYTES, f"{name}: ukuran video maksimal 512 MB per scene.")
+                _write_upload(upload, source, _MAX_SCENE_BYTES, f"{name}: ukuran video maksimal 8 GB per klip.")
                 try:
                     info = _media_info(ffmpeg, source)
                     if not (info["duration"] > 0 and info["width"] and info["height"]):
@@ -564,6 +562,8 @@ class VideoEditor:
                 self._check_scenes(plan["scenes"], self._plan(project_key, cfg)["scenes"])
                 state = self._state(folder)
                 rows = _asset_rows(state)
+                # Nomor klip unggahan baru di atas batas scene proyek (10.000), jadi tidak pernah bentrok dengan scene
+                # yang diimpor belakangan (impor per rentang: 1–100 sekarang, 101–200 nanti).
                 order = max([MAX_PROJECT_SCENES, *[r["order"] for r in rows if type(r.get("order")) is int]])
                 for item in items:
                     order += 1

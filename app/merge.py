@@ -167,45 +167,40 @@ def _run_ffmpeg(args, timeout=1800):
         raise MergeError("ffmpeg gagal: " + " | ".join(tail))
 
 
-def _reencode_args(ffmpeg, videos, probes, out):
-    """Concat filter + re-encode: PTS di-reset, fps/resolusi/audio disamakan."""
-    args = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
-    for video in videos:
-        args += ["-i", str(video)]
-    next_input = len(videos)
-    audio_index = {}
-    for i, probe in enumerate(probes):
-        if probe["has_audio"]:
-            audio_index[i] = i
-        else:
-            args += ["-f", "lavfi", "-t", f"{probe['duration']:.3f}", "-i",
-                     "anullsrc=channel_layout=stereo:sample_rate=48000"]
-            audio_index[i] = next_input
-            next_input += 1
+def _normalize_args(ffmpeg, video, probe, width, height, fps, out):
+    """Satu klip → ukuran/fps/audio/timescale seragam, supaya semua klip bisa di-concat copy. Dipakai untuk gabung
+    ratusan klip: tiap klip di-encode SENDIRI-SENDIRI (dulu semua klip dibuka sekaligus dalam satu filter_complex
+    → berat/gagal untuk proyek 1.000+ scene)."""
+    args = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", str(video)]
+    if probe["has_audio"]:
+        audio = "[0:a:0]"
+    else:
+        args += ["-f", "lavfi", "-t", f"{max(probe['duration'], 0.1):.3f}", "-i",
+                 "anullsrc=channel_layout=stereo:sample_rate=48000"]
+        audio = "[1:a:0]"
+    graph = (f"[0:v:0]fps={fps:.6g},scale={width}:{height}:force_original_aspect_ratio=decrease,"
+             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS[v];"
+             f"{audio}aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS[a]")
+    return args + [
+        "-filter_complex", graph, "-map", "[v]", "-map", "[a]", "-shortest",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+        "-video_track_timescale", "90000", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", str(out),
+    ]
 
+
+def _normalize_and_concat(ffmpeg, videos, probes, staging, out):
     width = probes[0]["width"] or 720
     height = probes[0]["height"] or 1280
     fps = probes[0]["fps"] or 24.0
     parts = []
-    for i in range(len(videos)):
-        parts.append(
-            f"[{i}:v:0]fps={fps:.6g},scale={width}:{height}:force_original_aspect_ratio=decrease,"
-            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS[v{i}]"
-        )
-        idx = audio_index[i]
-        parts.append(
-            f"[{idx}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
-            f"asetpts=PTS-STARTPTS[a{i}]"
-        )
-    parts.append("".join(f"[v{i}][a{i}]" for i in range(len(videos)))
-                 + f"concat=n={len(videos)}:v=1:a=1[v][a]")
-    args += [
-        "-filter_complex", ";".join(parts),
-        "-map", "[v]", "-map", "[a]",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(out),
-    ]
-    return args
+    for i, (video, probe) in enumerate(zip(videos, probes), 1):
+        part = staging / f"part_{i:05d}.mp4"
+        _run_ffmpeg(_normalize_args(ffmpeg, video, probe, width, height, fps, part))
+        parts.append(part)
+    listing = staging / "parts.txt"
+    _concat_file(listing, parts)
+    _run_ffmpeg([ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(listing),
+                 "-c", "copy", "-movflags", "+faststart", str(out)], timeout=3 * 3600)
 
 
 def merge_videos(cfg, data_dir, plan, merge_id=None):
@@ -236,13 +231,14 @@ def merge_videos(cfg, data_dir, plan, merge_id=None):
                     "-c", "copy", "-movflags", "+faststart", str(out)]
             mode = "copy"
             try:
-                _run_ffmpeg(args)
+                _run_ffmpeg(args, timeout=3 * 3600)   # 50–120+ menit: streaming, tidak dimuat ke RAM
             except MergeError:
                 mode = "reencode"
-                _run_ffmpeg(_reencode_args(ffmpeg, videos, probes, out))
+                out.unlink(missing_ok=True)
+                _normalize_and_concat(ffmpeg, videos, probes, staging, out)
         else:
             mode = "reencode"
-            _run_ffmpeg(_reencode_args(ffmpeg, videos, probes, out))
+            _normalize_and_concat(ffmpeg, videos, probes, staging, out)
         if not out.is_file() or out.stat().st_size == 0:
             raise MergeError("ffmpeg tidak menghasilkan file gabungan.")
         info = _probe(ffmpeg, out)

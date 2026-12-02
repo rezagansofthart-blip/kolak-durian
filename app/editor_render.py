@@ -364,8 +364,8 @@ def render_editor(ffmpeg, scenes, draft, music_path, output_path, report=None):
         listing = ["ffconcat version 1.0"]
         for i, (scene, (speed, start, frames)) in enumerate(zip(scenes, timings)):
             clip_duration = frames / fps
-            clip_name = f"scene-{i:03d}.nut"
-            ass_name = f"scene-{i:03d}.ass"
+            clip_name = f"scene-{i:05d}.nut"
+            ass_name = f"scene-{i:05d}.ass"
             if not _write_overlays(staging / ass_name, video_size, draft, captions.get(scene["order"], ()),
                                    speed, start, clip_duration):
                 ass_name = None
@@ -391,7 +391,8 @@ def render_editor(ffmpeg, scenes, draft, music_path, output_path, report=None):
         _render_command(ffmpeg, ["-f", "concat", *_input(staging / "scenes.ffconcat"), *music_args, "-filter_complex", audio,
                                  "-map", "0:v:0", "-map", "[audio]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
                                  "-movflags", "+faststart", "result.mp4"], staging, duration,
-                        (lambda fraction: report(0.82 + 0.17 * fraction)) if report else None)
+                        (lambda fraction: report(0.82 + 0.17 * fraction)) if report else None,
+                        timeout=max(3600, int(duration * 3)))   # video 50–120+ menit: batas waktu ikut durasi
         result = staging / "result.mp4"
         info = probe_editor_media(ffmpeg, result)
         if (info["width"], info["height"]) != video_size:

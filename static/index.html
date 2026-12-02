@@ -108,6 +108,13 @@
           <button type="button" class="btn btn-ghost" data-action="upload-zip" id="zipBtn">Pilih ZIP</button>
           <button type="button" class="icon-btn hidden" data-action="zip-clear" id="zipClear" title="Batalkan ZIP" aria-label="Batalkan ZIP">✕</button>
         </div>
+        <div class="zip-range hidden" id="zipRange">
+          <span>Antrekan scene</span>
+          <input type="number" class="input" id="zipFrom" min="1" aria-label="Scene dari">
+          <span>sampai</span>
+          <input type="number" class="input" id="zipTo" min="1" aria-label="Scene sampai">
+          <span id="zipRangeNote"></span>
+        </div>
         <div class="skill-card" id="skillCard" aria-labelledby="skillTitle">
           <div class="skill-row">
             <div class="zip-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M5 21h14"/></svg></div>
@@ -175,6 +182,7 @@
         </div>
         <div class="merges hidden" id="mergeList"></div>
         <div class="results" id="results"></div>
+        <div class="pager hidden" id="jobPager" role="navigation" aria-label="Halaman kartu"></div>
         <div class="empty" id="emptyState">
           <div class="empty-art" aria-hidden="true">
             <span></span><span></span>
@@ -613,6 +621,8 @@
       <div class="set-card">
         <h3>Umum</h3>
         <label class="set-row"><div><b>Generate bersamaan</b><span>Maksimal Chrome/akun yang berjalan sekaligus (1–6).</span></div><input type="number" name="max_parallel" min="1" max="6"></label>
+        <label class="set-row"><div><b>Jeda aman: setiap … generate</b><span>Untuk proyek panjang. Setelah sekian video/gambar dimulai, antrean istirahat dulu (video yang sedang berjalan tetap selesai), lalu lanjut otomatis. Mengurangi risiko "aktivitas tidak biasa" di Flow. 0 = mati.</span></div><input type="number" name="batch_size" min="0" max="1000"></label>
+        <label class="set-row"><div><b>Jeda aman: lama istirahat (menit)</b><span>Berapa lama antrean berhenti setiap jeda aman (1–240 menit).</span></div><input type="number" name="batch_rest_min" min="1" max="240"></label>
         <label class="set-row"><div><b>Tutup Chrome setelah selesai</b><span>Ditutup setelah video diunduh & kredit dicek.</span></div><span class="switch"><input type="checkbox" name="close_chrome_after"><i></i></span></label>
         <label class="set-row"><div><b>Jangan pakai akun yang ditolak Flow</b><span>Akun yang sudah ditolak Flow ("aktivitas tidak biasa"/server sibuk) dilewati sampai hitungannya dinolkan di halaman Akun atau akunnya login ulang. Antrean lanjut ke akun berikutnya; kalau semua akun sudah ditolak, antrean menunggu.</span></div><span class="switch"><input type="checkbox" name="skip_rejected_accounts"><i></i></span></label>
         <label class="set-row"><div><b>Hapus project Flow setelah selesai</b><span>Project di Flow langsung dihapus setelah video/gambar terunduh supaya project di akun tidak menumpuk. Video di PC tetap aman.</span></div><span class="switch"><input type="checkbox" name="delete_flow_project"><i></i></span></label>
