@@ -55,8 +55,9 @@ def can_redownload(job):
     tercatat (terputus saat Flow masih membuat video: pesan errornya menyuruh 'Unduh ulang', dan _redownload menunggu
     videonya selesai). Job lama tanpa flow_video_ready: sudah mencapai langkah unduh."""
     steps = job.get("steps_done") or []
-    ready = (job.get("flow_video_ready", "download" in steps) or "download" in steps
-             or (bool(job.get("project_url")) and "generate" in steps))
+    # flow_video_ready=False + project_url=None = project-nya sudah dihapus ("Hapus semua project Flow") → tidak bisa
+    ready = (job.get("flow_video_ready", "download" in steps)
+             or (bool(job.get("project_url")) and ("generate" in steps or "download" in steps)))
     return job["status"] == "failed" and bool(job.get("profile_id") and ready and not job.get("demo"))
 
 
@@ -1261,18 +1262,7 @@ class Worker:
             fields["depleted"] = credits < cost
         if reset:
             fields["reset_at"] = reset
-        old_email = str(prof.get("email") or "").strip().lower()
-        new_email = str(fields.get("email") or "").strip().lower()
-        if old_email and new_email and old_email != new_email:
-            # profil ini sekarang login dengan akun Google LAIN (ganti akun lewat "Login"): jatah gambar, jadwal reset
-            # & hitungan "Ditolak Flow" milik akun lama tidak berlaku lagi
-            fields.update(image_limited=False, images_used=0, images_day=None, flow_rejects=0, flow_ok=0,
-                          flow_reject_last=None)
-            if not reset:
-                fields["reset_at"] = None
-            self.store.log(f"'{prof['name']}' sekarang login sebagai {fields['email']} (sebelumnya {prof.get('email')}) "
-                           "→ jatah gambar & hitungan akun lama dinolkan.", "warn", profile=prof["name"])
-        self.store.update_profile(pid, **fields)
+        self.store.update_profile(pid, **fields)   # ganti akun Google: lihat Store.update_profile
         if credits is not None:
             self.store.log(f"'{prof['name']}' login OK · {credits} kredit", "success", profile=prof["name"])
         elif logged_in:

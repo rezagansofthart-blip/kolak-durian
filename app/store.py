@@ -410,6 +410,19 @@ class Store:
         with self.lock:
             p = self.get_profile(pid)
             if p:
+                old = str(p.get("email") or "").strip().lower()
+                new = str(fields.get("email") or "").strip().lower()
+                if old and new and old != new:
+                    # Profil ini sekarang login dengan akun Google LAIN (ganti akun lewat "Login", terdeteksi dari
+                    # jalur mana pun: deteksi otomatis, cek kredit, atau saat job berjalan): jatah gambar, jadwal
+                    # reset & hitungan "Ditolak Flow" milik akun lama tidak berlaku lagi.
+                    for key, value in (("image_limited", False), ("images_used", 0), ("images_day", None),
+                                       ("flow_rejects", 0), ("flow_ok", 0), ("flow_reject_last", None),
+                                       ("reset_at", None), ("credits", None), ("depleted", False)):
+                        fields.setdefault(key, value)
+                    self.log(f"'{p.get('name')}' sekarang login sebagai {fields['email']} (sebelumnya "
+                             f"{p.get('email')}) → jatah gambar & hitungan akun lama dinolkan.", "warn",
+                             profile=p.get("name"))
                 p.update(fields)
                 self.save()
             return p
