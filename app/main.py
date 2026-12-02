@@ -775,9 +775,10 @@ def _drop_unused_uploads(names):
                 pass
 
 
-def _edited_scene_image(job, current, names):
+def _edited_scene_image(job, current, names, slots=None):
     """Gambar scene setelah diedit. Bukan selalu gambar terakhir: di schema 2.0 urutannya referensi → gambar scene →
-    master, di 1.0 master → gambar scene → foto wajah. Yang dicari: posisi gambar scene lama."""
+    master, di 1.0 master → gambar scene → foto wajah. Yang dicari: posisi gambar scene lama.
+    slots = nomor slot dialog asal tiap gambar di `names` (slot i = current[i]); tanpa itu posisi ditebak."""
     if job.get("mode") == "frames":
         return names[0] if names else None
     old = job.get("image_file") or job.get("storyboard_image")
@@ -787,9 +788,13 @@ def _edited_scene_image(job, current, names):
     if not new:
         return None                    # gambar scene dihapus, tidak ada gambar baru
     if old in current:
-        # posisi gambar scene SETELAH slot sebelumnya yang dihapus ikut dihitung: berapa gambar lama sebelum
-        # gambar scene yang masih dipakai → di posisi itulah gambar penggantinya
         i = current.index(old)
+        if slots and len(slots) == len(names) and all(isinstance(s, int) for s in slots):
+            # pasti: gambar yang mengisi slot gambar scene lama (None = slot itu dikosongkan)
+            return next((n for n, s in zip(names, slots) if s == i and n in new), None)
+        if len(names) == len(current) and names[i] in new:
+            return names[i]            # jumlah slot sama → diganti di tempat
+        # ada slot yang dihapus: hitung gambar lama sebelum gambar scene yang masih dipakai / diganti
         kept_before = sum(1 for n in current[:i] if n in names)
         if kept_before < len(names) and names[kept_before] in new:
             return names[kept_before]
@@ -863,7 +868,9 @@ async def save_scene_images(jid: str, order: str = Form(...), files: List[Upload
         story = job.get("storyboard_image")
         if story and story in current and story not in names:
             updates["storyboard_image"] = None   # storyboard lama diganti/dihapus pengguna
-        scene_img = _edited_scene_image(job, current, names)
+        # nomor slot asal tiap gambar (dialog 1.18.3+); slot i = current[i] saat dialog dibuka
+        slots = [item.get("slot") if type(item.get("slot")) is int else None for item in plan]
+        scene_img = _edited_scene_image(job, current, names, slots)
         if job.get("mode") == "frames" and names:
             updates["storyboard_image"] = names[0]
         elif scene_img:
@@ -1331,6 +1338,8 @@ def _open_flow_login(prof, cfg):
             worker.watch_logins[pid] = proc
             worker.auto_last.pop(pid, None)
     except Exception as e:
+        with store.lock:
+            worker.relogins.pop(pid, None)   # Chrome gagal dibuka → tidak ada sesi login ulang
         raise HTTPException(500, str(e)) from None
     finally:
         with store.lock:
@@ -1377,6 +1386,8 @@ def login_profile(pid: str):
         if pid in worker.auto_checking:
             raise HTTPException(409, "Verifikasi akun masih berjalan. Coba buka login lagi setelah selesai.")
         worker.starting_logins.add(pid)
+        if int(prof.get("flow_rejects") or 0) > 0:
+            worker.relogins[pid] = False   # "Login ulang" akun yang ditolak: tunggu pengguna logout dulu
     return _open_flow_login(prof, cfg)
 
 
@@ -1396,8 +1407,8 @@ def login_done(pid: str):
         worker.auto_last.pop(pid, None)
         worker.finishing_logins.add(pid)
         # login ulang = cara memulihkan akun yang sering ditolak Flow → hitungan rangkuman mulai dari 0 lagi
-        if prof.get("flow_rejects") or prof.get("flow_ok"):
-            store.update_profile(pid, flow_rejects=0, flow_ok=0, flow_reject_last=None, flow_relogin=time.time())
+        worker.relogins.setdefault(pid, True)
+        worker.finish_relogin(pid)
 
     def job():
         try:

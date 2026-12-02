@@ -890,11 +890,12 @@ async function saveSceneImages(job) {
   if (job.mode === "ingredients" && !filled.length) throw new Error("Mode Referensi butuh minimal 1 gambar.");
   const form = new FormData();
   const order = [];
-  filled.forEach((slot) => {
+  sceneImg.slots.forEach((slot, index) => {   // slot = nomor slot asal → server tahu persis slot gambar scene
+    if (!slot) return;
     if (slot.file) {
-      order.push({ file: form.getAll("files").length });
+      order.push({ file: form.getAll("files").length, slot: index });
       form.append("files", slot.file, slot.file.name);
-    } else order.push({ keep: slot.name });
+    } else order.push({ keep: slot.name, slot: index });
   });
   form.append("order", JSON.stringify(order));
   const r = await api(`/api/jobs/${job.id}/images`, { method: "PUT", body: form });
