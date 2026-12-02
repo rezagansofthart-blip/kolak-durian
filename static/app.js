@@ -1255,6 +1255,7 @@ document.addEventListener("click", async (e) => {
       const src = c.candidates[0];
       if (!(await confirmBox("Impor dari Kolak Durian versi lama?", `${src.accounts} akun akan dibawa dari versi yang terakhir digunakan. Data di versi ini akan ditimpa, lalu Kolak Durian dimulai ulang.`, "Impor"))) return;
       if (await window.flushVideoEditorDraft?.() === false) throw new Error("Draf belum tersimpan. Simpan ulang di Editor Video sebelum mengimpor.");
+      await window.flushPublishDraft?.();
       const r = await post("/api/import-old", { path: src.path });
       toast(`${r.accounts} akun diimpor. Kolak Durian dimulai ulang…`, "ok");
       return;
@@ -1325,6 +1326,7 @@ document.addEventListener("click", async (e) => {
         toast("Draf Editor Video belum tersimpan. Simpan ulang draf, lalu coba keluar lagi.", "err");
         return;
       }
+      await window.flushPublishDraft?.();   // suntingan tab Publikasi yang belum tersimpan (jeda 0,7 dtk)
       await post("/api/quit");
       document.body.innerHTML = '<div style="display:grid;place-items:center;height:100vh;color:#888;font-family:sans-serif">Aplikasi ditutup. Jendela ini boleh ditutup.</div>';
       setTimeout(() => window.close(), 600);
@@ -1606,6 +1608,7 @@ $("#updateNow")?.addEventListener("click", async () => {
   renderLicense(ui.state?.license || {});
   try {
     if (await window.flushVideoEditorDraft?.() === false) throw new Error("Draf belum tersimpan. Simpan ulang di Editor Video sebelum memperbarui.");
+    await window.flushPublishDraft?.();
     const progress = await api("/api/update/install", { method: "POST" });
     if (ui.state?.license) ui.state.license.progress = progress;
   } catch (e) {

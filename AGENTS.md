@@ -286,14 +286,23 @@ menambal file secara otomatis.
 - Disimpan di `store.meta["publish"][project_id]` (`publish.save` saat impor non-dry-run). Impor rentang berikutnya
   tidak menimpa platform/thumbnail yang sudah disunting (`edited`). **Semua kartu proyek dihapus →
   `Store.prune_publish` menghapus data + file thumbnail** (dipanggil dari `Store.delete_job`, juga saat Bersihkan).
-- Thumbnail: tugas worker `("thumbnail", None, project_id)` (`queue_thumbnail`, `_claim_thumbnail`,
-  `_make_thumbnail`): akun dipilih seperti tahap gambar (`_pick_image_profile`, jatah gambar harian), menunggu
-  gambar referensi/master proyek yang masih akan dibuat scene-nya, `generate_image` di Flow lalu project dihapus.
-  Status `pending/running/done/failed`, riwayat 5 file, diantrekan ulang saat aplikasi dibuka (`Worker.start`).
-- API: `GET /api/publish`, `PUT /api/publish/{id}` (suntingan teks), `POST /api/publish/{id}/thumbnail` (buat ulang,
-  `prompt` opsional), `.../thumbnail/use` (riwayat), `.../thumbnail/download` → Downloads "<nama ZIP> - Thumbnail.png".
+- Thumbnail (1.20.1): TIDAK lewat `self.tasks`. Status "pending" di meta = antre; `_claim` memanggil
+  `_claim_thumbnail` SETELAH cek jeda aman. Akun dipilih seperti tahap gambar (`_pick_image_profile`); menunggu
+  (keterangan `wait`, tidak membuat `busy()` True) kalau gambar referensi/master yang dipakai thumbnail masih akan
+  dibuat oleh scene aktif yang MEMAKAINYA, kalau akun sibuk/login, atau kalau semua akun diistirahatkan (ditolak
+  Flow). Gagal hanya kalau tidak ada akun dengan jatah gambar. Setiap klaim memberi token `run`; `_make_thumbnail`
+  hanya menyimpan hasil kalau token masih sama (impor ulang / Buat ulang / proyek dihapus di tengah = hasil dibuang).
+  Lampiran maks. `max_video_inputs`. Akun yang membuat thumbnail tampil "Sedang dipakai".
+- API (kunci URL = `_publish_key(project_id)` = sha256[:24], karena project_id boleh berisi "/"):
+  `GET /api/publish`, `PUT /api/publish/{key}` (suntingan teks), `POST /api/publish/{key}/thumbnail` (buat ulang,
+  `prompt` opsional; 409 kalau sedang dibuat), `.../thumbnail/use` (riwayat), `.../thumbnail/download` → Downloads
+  "<nama ZIP> - Thumbnail.png" (klik lagi = salinan yang sama).
 - UI: `static/publish.js` (tab "Publikasi"): kartu thumbnail + tab platform, penghitung batas platform
-  (`publish.LIMITS`), simpan otomatis 0,7 dtk, tombol Salin per kolom & "Salin semua".
+  (`publish.LIMITS`; hitungan hashtag sama dengan `publish.hashtags`), simpan otomatis 0,7 dtk (polling tidak
+  menimpa suntingan yang belum/sedang disimpan; draf prompt thumbnail disimpan per proyek), `window.flushPublishDraft`
+  dipanggil sebelum Keluar / update / impor versi lama.
+- **BUKAN bug**: menghapus semua kartu proyek saat thumbnail sedang dibuat ikut menghapus data publikasinya dan
+  membatalkan pembuatannya — permintaan pemilik ("hapus proyek = judul, deskripsi, thumbnail ikut terhapus").
 
 ## 41. Perbaikan audit 1.19.2 (1.19.3)
 

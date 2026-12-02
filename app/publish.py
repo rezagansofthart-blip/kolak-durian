@@ -87,12 +87,15 @@ def parse(raw):
         out = {}
         fields = ("product_name", "product_description") if platform == "tiktok" else ("title", "description")
         for key in fields:
-            if key in section:
-                value = clean_text(section.get(key), FIELD_MAX[key])
-                if value is None:
-                    warnings.append(f"publish.json: {platform}.{key} harus berupa teks; diabaikan.")
-                else:
-                    out[key] = value
+            raw = section.get(key)
+            if raw is None:
+                continue
+            if not isinstance(raw, str):
+                warnings.append(f"publish.json: {platform}.{key} harus berupa teks; diabaikan.")
+                continue
+            value = clean_text(raw, FIELD_MAX[key])
+            if value:   # teks kosong: dilewati tanpa peringatan
+                out[key] = value
         if "hashtags" in section:
             out["hashtags"] = hashtags(section.get("hashtags"))
         if platform == "youtube" and "tags" in section:
@@ -147,8 +150,9 @@ def summary(data):
 
 
 def save(store, project):
-    """Simpan data publikasi proyek yang baru diimpor. Panggil di dalam store.lock. Mengembalikan True kalau
-    thumbnail perlu dibuat (baru / prompt berubah / belum jadi)."""
+    """Simpan data publikasi proyek yang baru diimpor. Panggil di dalam store.lock. Thumbnail yang perlu dibuat
+    (baru / prompt berubah / gagal / filenya hilang) diberi status "pending" → diambil worker._claim_thumbnail.
+    Mengembalikan True kalau ada thumbnail yang diantrekan."""
     data = project.get("publish")
     if not data:
         return False
@@ -175,6 +179,8 @@ def save(store, project):
             need = old_thumb.get("status") not in ("done", "pending", "running")
             if old_thumb.get("status") == "done" and not (store.dir / "uploads" / str(old_thumb.get("file"))).is_file():
                 need = True
+            if need:   # gagal / filenya hilang → antre lagi (diambil worker._claim_thumbnail)
+                old_thumb.update(status="pending", error=None, tried=[], rejects=0, wait=None, run=None)
         else:
             record["thumbnail"] = {**new_thumb, "status": "pending", "file": None, "error": None, "history": []}
             if old_thumb and old_thumb.get("file"):

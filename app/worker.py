@@ -102,13 +102,16 @@ class Worker:
         self.threads = []
 
     def start(self):
-        # thumbnail yang belum jadi saat aplikasi ditutup: antrekan lagi
+        # thumbnail yang sedang dibuat saat aplikasi ditutup: kembali antre (diambil _claim_thumbnail)
         with self.store.lock:
-            for project, rec in (self.store.meta.get("publish") or {}).items():
+            changed = False
+            for rec in (self.store.meta.get("publish") or {}).values():
                 thumb = rec.get("thumbnail") if isinstance(rec, dict) else None
-                if isinstance(thumb, dict) and thumb.get("status") in ("pending", "running"):
-                    thumb["status"] = "pending"
-                    self.tasks.put(("thumbnail", None, project))
+                if isinstance(thumb, dict) and thumb.get("status") == "running":
+                    thumb.update(status="pending", tried=[], run=None)
+                    changed = True
+            if changed:
+                self.store.save_meta()
         threading.Thread(target=self._watch_loop, daemon=True).start()
         for i in range(MAX_SLOTS):
             t = threading.Thread(target=self._slot_loop, args=(i,), daemon=True)
@@ -199,21 +202,19 @@ class Worker:
             self.pending_checks.add(pid)
             self.tasks.put(("check", pid))
 
-    def queue_thumbnail(self, project, prompt=None, force=False):
-        """Antrekan pembuatan thumbnail proyek di Flow (gambar, tanpa kredit video). prompt: ganti prompt dulu.
-        force=True: dipanggil setelah impor (status sudah "pending" tapi belum masuk antrean)."""
+    def queue_thumbnail(self, project, prompt=None):
+        """Antrekan (ulang) pembuatan thumbnail proyek di Flow (gambar, tanpa kredit video). prompt: ganti prompt dulu.
+        Thumbnail TIDAK masuk self.tasks: diambil _claim_thumbnail (setelah cek jeda aman), jadi thumbnail yang masih
+        menunggu tidak membuat worker.busy() selalu True. Mengembalikan False kalau sedang dibuat."""
         with self.store.lock:
             rec = (self.store.meta.get("publish") or {}).get(project)
             thumb = rec.get("thumbnail") if isinstance(rec, dict) else None
-            if not isinstance(thumb, dict):
+            if not isinstance(thumb, dict) or thumb.get("status") == "running":
                 return False
-            if thumb.get("status") == "running" or (thumb.get("status") == "pending" and prompt is None and not force):
-                return True   # sudah antre / sedang dibuat
             if prompt is not None:
                 thumb.update(prompt=prompt, edited=True)
-            thumb.update(status="pending", error=None, tried=[], rejects=0)
+            thumb.update(status="pending", error=None, tried=[], rejects=0, wait=None, run=None)
             self.store.save_meta()
-            self.tasks.put(("thumbnail", None, project))
             return True
 
     def _thumb(self, project):
@@ -222,65 +223,86 @@ class Worker:
         return rec, (thumb if isinstance(thumb, dict) else None)
 
     def _thumb_refs(self, project, thumb):
-        """Gambar referensi untuk thumbnail (wajah/lokasi sama dengan video) → (nama file, masih ditunggu)."""
+        """Gambar referensi untuk thumbnail (wajah/lokasi sama dengan video) → (nama file, keterangan menunggu|None).
+        Referensi/master yang belum jadi hanya DITUNGGU kalau ada scene aktif (antre/berjalan/tinjau) yang memang
+        akan membuatnya; selain itu thumbnail dibuat tanpa gambar itu (mis. impor per rentang: referensinya baru
+        dipakai scene rentang berikutnya)."""
         uploads = self.store.dir / "uploads"
         refs = (self.store.meta.get("image_refs") or {}).get(project) or {}
-        names, waiting = [], False
-        # hanya ditunggu kalau masih ada scene proyek ini yang akan membuatnya (kalau tidak: tanpa referensi itu)
-        alive = any(j.get("project_id") == project and (j["status"] == "queued" or j["status"] in RUNNING_STATES)
-                    for j in self.store.jobs)
+        active = [j for j in self.store.jobs if j.get("project_id") == project
+                  and (j["status"] == "queued" or j["status"] in RUNNING_STATES)]
+        names, waiting = [], None
         for rid in thumb.get("references") or []:
             info = refs.get(rid) or {}
-            if info.get("status") in ("pending", "running") and not info.get("file"):
-                waiting = waiting or alive   # dibuat oleh scene pertama yang memakainya → tunggu
-            elif info.get("file") and (uploads / info["file"]).is_file():
+            if info.get("file") and (uploads / info["file"]).is_file():
                 names.append(info["file"])
+            elif info.get("status") in ("pending", "running") and any(rid in (j.get("ref_ids") or []) for j in active):
+                waiting = f"Menunggu gambar referensi '{rid}' dibuat oleh scene-nya"
         if thumb.get("attach_master"):
             master = (self.store.meta.get("image_masters") or {}).get(project) or {}
             if master.get("file") and (uploads / master["file"]).is_file():
                 names.append(master["file"])
-            elif master.get("status") in ("pending", "running"):
-                waiting = waiting or alive
+            elif master.get("status") in ("pending", "running") and any(
+                    j.get("attach_master") or j.get("image_master") for j in active):
+                waiting = waiting or "Menunggu gambar master dibuat oleh scene-nya"
         return names, waiting
 
-    def _claim_thumbnail(self, item, slot, logins):
-        """Bagian _claim untuk tugas thumbnail. Mengembalikan tuple klaim, atau None (dikembalikan ke antrean /
-        dibatalkan / gagal)."""
-        project = item[2]
-        rec, thumb = self._thumb(project)
-        if not thumb or thumb.get("status") != "pending":
-            return None   # proyek dihapus / sudah dibuat
-        if self._thumb_refs(project, thumb)[1]:
-            self.tasks.put(item)   # gambar referensi proyek belum jadi
-            return None
-        tried = set(thumb.get("tried") or [])
+    def _claim_thumbnail(self, slot, logins):
+        """Ambil satu thumbnail yang menunggu (dipanggil _claim SETELAH cek jeda aman, di dalam store.lock).
+        Thumbnail yang belum bisa dibuat diberi keterangan `wait` dan dilewati; yang tidak punya akun sama sekali
+        ditandai gagal."""
+        table = self.store.meta.get("publish") or {}
+        pending = sorted(((k, r) for k, r in table.items() if isinstance(r, dict)
+                          and isinstance(r.get("thumbnail"), dict) and r["thumbnail"].get("status") == "pending"),
+                         key=lambda kr: kr[1].get("updated") or 0)
         dummy = {"id": "", "project_id": None}
-        free = self._pick_image_profile(dummy, tried | set(self.busy_profiles) | logins)
-        if free:
-            thumb["status"] = "running"
+        changed = False
+        for project, rec in pending:
+            thumb = rec["thumbnail"]
+            wait = self._thumb_refs(project, thumb)[1]
+            tried = set(thumb.get("tried") or [])
+            free = None if wait else self._pick_image_profile(dummy, tried | set(self.busy_profiles) | logins)
+            if free:
+                thumb.update(status="running", wait=None, run=uuid.uuid4().hex)
+                self.store.save_meta()
+                self.busy_profiles[free["id"]] = slot
+                self.running[slot] = f"task:thumb:{project}"
+                return ("thumbnail", free["id"], (project, thumb["run"]))
+            if not wait:
+                if self._pick_image_profile(dummy, tried) or logins:
+                    wait = "Menunggu akun Flow yang bebas"
+                elif self.skip_rejected() and self._pick_image_profile(dummy, tried, skip_rejected=False):
+                    wait = WAIT_REJECTED   # semua akun sedang diistirahatkan karena ditolak Flow
+            if wait:
+                if thumb.get("wait") != wait:
+                    thumb["wait"] = wait
+                    changed = True
+                continue
+            thumb.update(status="failed", wait=None, error="Tidak ada akun Flow dengan jatah gambar tersisa. Tunggu "
+                                                           "reset harian atau tambah akun, lalu klik 'Buat ulang'.")
+            changed = True
+            self.store.log(f"Thumbnail '{rec.get('title')}' gagal: tidak ada akun dengan jatah gambar.", "error")
+        if changed:
             self.store.save_meta()
-            self.busy_profiles[free["id"]] = slot
-            self.running[slot] = f"task:thumb:{project}"
-            return ("thumbnail", free["id"], project)
-        if self._pick_image_profile(dummy, tried) or logins:
-            self.tasks.put(item)   # akun sedang dipakai / sedang login: tunggu
-            return None
-        thumb.update(status="failed", error="Tidak ada akun Flow dengan jatah gambar tersisa. Tunggu reset harian "
-                                            "atau tambah akun, lalu klik 'Buat ulang'.")
-        self.store.save_meta()
-        self.store.log(f"Thumbnail '{rec.get('title')}' gagal: tidak ada akun dengan jatah gambar.", "error")
         return None
 
-    def _make_thumbnail(self, project, pid, slot):
+    def _make_thumbnail(self, item, pid, slot):
+        project, run = item
         S = self.store
         cfg = self.get_cfg()
         prof = S.get_profile(pid)
+
+        def mine(cur):
+            # pembuatan INI masih yang berlaku (bukan dibatalkan / diganti impor ulang / "Buat ulang" lain)
+            return bool(cur) and cur.get("status") == "running" and cur.get("run") == run
+
         with S.lock:
             rec, thumb = self._thumb(project)
-            if not thumb:
+            if not mine(thumb):
                 return
             prompt, aspect = thumb["prompt"], thumb.get("aspect_ratio") or "16:9"
             refs, _ = self._thumb_refs(project, thumb)
+            refs = refs[:import_max_inputs(cfg)]   # batas lampiran Flow (bawaan 8)
             title = rec.get("title") or project
         uploads = S.dir / "uploads"
         name = f"thumb_{uuid.uuid4().hex[:12]}.png"
@@ -290,12 +312,12 @@ class Worker:
         def retry(step, tried_pid=None, reject=False):
             with S.lock:
                 _, cur = self._thumb(project)
-                if not cur:
+                if not mine(cur):
                     return
                 tried = set(cur.get("tried") or []) | ({tried_pid} if tried_pid else set())
-                cur.update(status="pending", tried=list(tried), error=step, rejects=int(cur.get("rejects") or 0) + reject)
+                cur.update(status="pending", tried=list(tried), wait=step, run=None,
+                           rejects=int(cur.get("rejects") or 0) + reject)
                 S.save_meta()
-                self.tasks.put(("thumbnail", None, project))
 
         try:
             if not prof:
@@ -312,7 +334,7 @@ class Worker:
                     raise NotLoggedIn()
                 sess = chrome.ChromeSession(cfg, S.profile_dir(prof), S.log, self.port_for(slot))
                 runner = FlowRunner(sess.page, cfg, lambda m, lvl="info": S.log(m, lvl, None, prof["name"]),
-                                    lambda: self._thumb(project)[1] is None)
+                                    lambda: not mine(self._thumb(project)[1]))
                 runner.open_flow()
                 runner.generate_image(prompt, [uploads / n for n in refs], publish.ASPECTS.get(aspect, "landscape"),
                                       dest, int(cfg.get("image_timeout_sec", 300)))
@@ -323,12 +345,12 @@ class Worker:
             self._count_image(pid)
             with S.lock:
                 rec, cur = self._thumb(project)
-                if not cur or cur.get("prompt") != prompt:
-                    dest.unlink(missing_ok=True)   # proyek dihapus / prompt diganti saat dibuat
+                if not mine(cur):
+                    dest.unlink(missing_ok=True)   # proyek dihapus / dibuat ulang / diimpor ulang saat dibuat
                     return
                 history = [h for h in [cur.get("file"), *(cur.get("history") or [])] if h][:5]
-                cur.update(status="done", file=name, history=history, error=None, tried=[], rejects=0,
-                           made=time.time(), profile=prof["name"])
+                cur.update(status="done", file=name, history=history, error=None, tried=[], rejects=0, wait=None,
+                           run=None, made=time.time(), profile=prof["name"])
                 S.save_meta()
             S.log(f"Thumbnail '{title}' jadi.", "success", profile=prof["name"])
             self._note_flow(pid, ok=True)
@@ -344,24 +366,25 @@ class Worker:
         except FlowRejected as e:
             self._note_flow(pid, ok=False)
             _, cur = self._thumb(project)
-            if e.kind in ("unusual", "busy") and cur and int(cur.get("rejects") or 0) < 2:
+            if e.kind in ("unusual", "busy") and mine(cur) and int(cur.get("rejects") or 0) < 2:
                 S.log(f"Thumbnail ditolak Flow ({e.reason}) → dicoba lagi di akun lain.", "warn", profile=prof["name"])
                 retry(e.reason, pid, reject=True)
             else:
-                self._thumb_failed(project, e.reason)
+                self._thumb_failed(project, e.reason, run)
         except Exception as e:
             dest.unlink(missing_ok=True)
-            self._thumb_failed(project, str(e) or "Thumbnail gagal dibuat.")
+            self._thumb_failed(project, str(e) or "Thumbnail gagal dibuat.", run)
         finally:
             if sess:
                 sess.close() if cfg.get("close_chrome_after", True) else sess.detach()
 
-    def _thumb_failed(self, project, reason):
+    def _thumb_failed(self, project, reason, run=None):
         with self.store.lock:
             rec, cur = self._thumb(project)
-            if cur:
-                cur.update(status="failed", error=reason)
-                self.store.save_meta()
+            if not cur or (run is not None and cur.get("run") != run):
+                return   # sudah dibuat ulang / proyek dihapus
+            cur.update(status="failed", error=reason, wait=None, run=None)
+            self.store.save_meta()
         self.store.log(f"Thumbnail '{(rec or {}).get('title', project)}' gagal: {reason}", "error")
 
     def queue_delete_projects(self, pid):
@@ -545,11 +568,6 @@ class Worker:
                 item = self.tasks.get_nowait()
             except queue.Empty:
                 item = None
-            if item is not None and item[0] == "thumbnail":
-                claimed = self._claim_thumbnail(item, slot, logins)
-                if claimed:
-                    return claimed
-                item = None
             if item is not None:
                 kind, pid, *details = item
                 jid = f"task:{pid}"
@@ -574,6 +592,10 @@ class Worker:
             # 2) job video (dilewati selama jeda aman: istirahat setelah N video, lihat _count_batch)
             if self.rest_until():
                 return None
+            # 3) thumbnail tab Publikasi (gambar Flow, juga ikut jeda aman)
+            claimed = self._claim_thumbnail(slot, logins)
+            if claimed:
+                return claimed
             queued = sorted((j for j in self.store.jobs if j["status"] == "queued"), key=lambda j: j["created"])
             for job in queued:
                 jid = job["id"]

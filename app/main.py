@@ -1,6 +1,7 @@
 """Server lokal (FastAPI) untuk dashboard Video Generator."""
 import asyncio
 import filecmp
+import hashlib
 import json
 import os
 import shutil
@@ -248,6 +249,9 @@ def state(view: str = ""):
         # tahap gambar memakai image_profile_id (bukan profile_id) → akun itu juga "Sedang dipakai"
         running_profiles = {pid for j in jobs if j["id"] in running
                             for pid in (j.get("profile_id"), j.get("image_profile_id")) if pid}
+        # akun yang sedang membuat thumbnail tab Publikasi
+        running_profiles |= {pid for pid, slot in worker.busy_profiles.items()
+                             if str(worker.running.get(slot) or "").startswith("task:thumb:")}
         profiles = [dict(p, login_open=chrome.login_running(p["id"]), watching=p["id"] in worker.watch_logins,
                          in_use=p["id"] in worker.busy_profiles and p["id"] in running_profiles,
                          cleaning=worker.cleaning.get(p["id"]))
@@ -546,10 +550,8 @@ def _import_preview(project, cfg, dry_run, quality, scene_from=None, scene_to=No
         raise HTTPException(400, f"Terlalu banyak video dalam satu ZIP (maks {MAX_IMPORT_JOBS}).")
 
     import_id, created = queue_project(store, project, DATA)
-    with store.lock:   # judul/deskripsi/hashtag + thumbnail (publish.json) → tab Publikasi
-        need_thumb = publish.save(store, project)
-    if need_thumb:
-        worker.queue_thumbnail(project["project_id"], force=True)
+    with store.lock:   # judul/deskripsi/hashtag + thumbnail (publish.json) → tab Publikasi; thumbnail "pending"
+        publish.save(store, project)   # langsung diambil worker (_claim_thumbnail)
     # laporan ke dashboard di latar (dulu satu permintaan HTTP per scene di dalam impor → ZIP besar tertahan lama)
     jobs_to_report = [jj for jj in (store.get_job(jid) for jid in created[-REPORT_KEEP:]) if jj]
     threading.Thread(target=lambda: [_report_job(cfg, jj) for jj in jobs_to_report], daemon=True,
@@ -1895,16 +1897,29 @@ def stop_rest():
 
 
 # ------------------------------------------------------------------ tab Publikasi (publish.json di ZIP)
+def _publish_key(pid):
+    """Kunci URL satu segmen (project_id boleh berisi "/" → /api/publish/a%2Fb tidak cocok dengan rute {key})."""
+    return hashlib.sha256(str(pid).encode("utf-8")).hexdigest()[:24]
+
+
+def _publish_pid(key):
+    """Kunci URL → project_id. Panggil di dalam store.lock."""
+    pid = next((p for p in (store.meta.get("publish") or {}) if _publish_key(p) == key), None)
+    if pid is None:
+        raise HTTPException(404, "Data publikasi proyek ini tidak ada (kartu proyeknya sudah dihapus?).")
+    return pid
+
+
 def _publish_view(pid, rec):
     """Data satu proyek untuk tab Publikasi (thumbnail + teks per platform)."""
     thumb = rec.get("thumbnail") if isinstance(rec.get("thumbnail"), dict) else None
-    view = {"project_id": pid, "title": rec.get("title") or pid, "zip_name": rec.get("zip_name"),
+    view = {"project_id": pid, "key": _publish_key(pid), "title": rec.get("title") or pid, "zip_name": rec.get("zip_name"),
             "updated": rec.get("updated"), "platforms": [p for p in publish.PLATFORMS if isinstance(rec.get(p), dict)]}
     for p in view["platforms"]:
         view[p] = rec[p]
     if thumb:
         view["thumbnail"] = {k: thumb.get(k) for k in ("prompt", "aspect_ratio", "status", "file", "error", "history",
-                                                         "references", "attach_master", "edited", "made")}
+                                                         "references", "attach_master", "edited", "made", "wait")}
     with store.lock:
         jobs = [j for j in store.jobs if j.get("project_id") == pid]
     view["videos"] = len(jobs)
@@ -1928,11 +1943,12 @@ def _publish_record(pid):
     return rec
 
 
-@app.put("/api/publish/{pid}")
-def publish_save(pid: str, payload: dict = Body(...)):
+@app.put("/api/publish/{key}")
+def publish_save(key: str, payload: dict = Body(...)):
     """Simpan suntingan teks. payload = {"youtube": {"title": ..., "hashtags": [...]}, ...}. Kolom yang dikirim
     menggantikan isinya; platform yang disunting tidak ditimpa ZIP rentang berikutnya."""
     with store.lock:
+        pid = _publish_pid(key)
         rec = _publish_record(pid)
         for platform in publish.PLATFORMS:
             changes = payload.get(platform)
@@ -1954,8 +1970,8 @@ def publish_save(pid: str, payload: dict = Body(...)):
         return _publish_view(pid, rec)
 
 
-@app.post("/api/publish/{pid}/thumbnail")
-def publish_thumbnail(pid: str, payload: dict = Body(default={})):
+@app.post("/api/publish/{key}/thumbnail")
+def publish_thumbnail(key: str, payload: dict = Body(default={})):
     """Buat (ulang) thumbnail di Flow. payload.prompt (opsional) = prompt baru."""
     _check_generation_access(get_cfg())
     prompt = payload.get("prompt")
@@ -1963,23 +1979,23 @@ def publish_thumbnail(pid: str, payload: dict = Body(default={})):
         prompt = publish.clean_text(prompt, 6000)
         if not prompt:
             raise HTTPException(422, "Prompt thumbnail kosong.")
-    with store.lock:
+    with store.lock:   # cek + ganti prompt + antrekan dalam SATU kunci (worker tidak bisa mengambilnya di tengah)
+        pid = _publish_pid(key)
         rec = _publish_record(pid)
         if not isinstance(rec.get("thumbnail"), dict):
             raise HTTPException(409, "ZIP proyek ini tidak berisi prompt thumbnail (publish.json → thumbnail).")
-        if rec["thumbnail"].get("status") == "running":
+        if not worker.queue_thumbnail(pid, prompt=prompt):
             raise HTTPException(409, "Thumbnail sedang dibuat. Tunggu sampai selesai.")
-    worker.queue_thumbnail(pid, prompt=prompt, force=True)
-    store.log(f"Thumbnail '{rec.get('title')}' diantrekan untuk dibuat di Flow.")
-    with store.lock:
-        return _publish_view(pid, _publish_record(pid))
+        store.log(f"Thumbnail '{rec.get('title')}' diantrekan untuk dibuat di Flow.")
+        return _publish_view(pid, rec)
 
 
-@app.post("/api/publish/{pid}/thumbnail/use")
-def publish_thumbnail_use(pid: str, payload: dict = Body(...)):
+@app.post("/api/publish/{key}/thumbnail/use")
+def publish_thumbnail_use(key: str, payload: dict = Body(...)):
     """Pakai lagi thumbnail dari riwayat (5 terakhir)."""
     name = Path(str(payload.get("name") or "")).name
     with store.lock:
+        pid = _publish_pid(key)
         rec = _publish_record(pid)
         thumb = rec.get("thumbnail") or {}
         if thumb.get("status") == "running":
@@ -1992,18 +2008,25 @@ def publish_thumbnail_use(pid: str, payload: dict = Body(...)):
         return _publish_view(pid, rec)
 
 
-@app.post("/api/publish/{pid}/thumbnail/download")
-def publish_thumbnail_download(pid: str):
-    """Salin thumbnail ke folder Downloads: "<nama ZIP> - Thumbnail.png"."""
+@app.post("/api/publish/{key}/thumbnail/download")
+def publish_thumbnail_download(key: str):
+    """Salin thumbnail ke folder Downloads: "<nama ZIP> - Thumbnail.png" (klik lagi = salinan yang sama, bukan
+    "(2)", "(3)")."""
     with store.lock:
+        pid = _publish_pid(key)
         rec = dict(_publish_record(pid))
-    thumb = rec.get("thumbnail") or {}
+        thumb = dict(rec.get("thumbnail") or {})
     src = DATA / "uploads" / Path(str(thumb.get("file") or "")).name
     if thumb.get("status") != "done" or not thumb.get("file") or not src.is_file():
         raise HTTPException(404, "Thumbnail belum jadi.")
     base = safe_name(rec.get("zip_name") or rec.get("title") or pid, 80)
     with _download_lock:
-        dest = _save_to_downloads(src, {}, filename=f"{base} - Thumbnail{src.suffix or '.png'}")
+        dest = _save_to_downloads(src, thumb, filename=f"{base} - Thumbnail{src.suffix or '.png'}")
+        with store.lock:
+            cur = ((store.meta.get("publish") or {}).get(pid) or {}).get("thumbnail")
+            if isinstance(cur, dict) and cur.get("file") == thumb.get("file"):
+                cur.update(downloaded_path=str(dest), downloaded_source=src.name)
+                store.save_meta()
     store.log(f"Thumbnail diunduh ke {dest}")
     return {"ok": True, "name": dest.name, "path": str(dest)}
 
