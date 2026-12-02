@@ -266,6 +266,25 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 37. Perbaikan audit ketiga (1.18.3)
+
+- **Login ulang akun yang ditolak Flow**: `worker.relogins[pid]` (diisi `login_profile` kalau `flow_rejects > 0`).
+  Selama halaman login Google belum terlihat (= pengguna belum logout), deteksi login otomatis TIDAK menutup
+  Chrome. `finish_relogin()` menolkan `flow_rejects/flow_ok/flow_reject_last` saat sesi selesai lewat jalur apa pun
+  (Selesai login, terdeteksi otomatis, jendela ditutup).
+- **Edit gambar kartu**: dialog mengirim `slot` (nomor slot asal; slot i = `images[i]` saat dialog dibuka) di setiap
+  item `order`. `_edited_scene_image(..., slots)` memakai slot itu; tanpa slot (klien lama) jumlah sama = diganti di
+  tempat, selain itu `kept_before`.
+- **Akun dengan jatah gambar habis** dilewati `pick_profile` HANYA untuk job schema 2.0 yang masih harus membuat
+  gambar referensi/master dari prompt (`_image_limited_for`).
+- **Pemilih aset**: `_choose_asset` memakai selektor `button.asset-item, [role=option].asset-item` dan awalan nama
+  terpotong >= 6 huruf (sama dengan `_ASSET_STATE_JS`).
+- **Tombol unggah**: `_upload_media_rx()` dari `flow_ui.upload_media`, tanpa label "Upload" saja (bisa cocok dengan
+  menu Upload di kiri). Bawaan `upload_media` = ["Upload media"]. Dulu kunci ini tidak dipakai sama sekali.
+- **Pengujian Flow**: pemilik minta uji LANGSUNG di Chrome miliknya (Flow asli), bukan tiruan. Diuji Des 2026 di
+  Flow asli: pembaca teks terlihat (442 vs 547 karakter salinan DOM; tanpa kata batas palsu), tombol "Upload media"
+  hanya terdeteksi saat pemilih terbuka (1 tombol di dalam pemilih), selektor aset = 3 aset sama dengan selektor lama.
+
 ## 36. Perbaikan audit kedua (1.18.2)
 
 Audit 1.18.1 (16 temuan) dicek ulang ke kode + diuji (uji gagal di 1.18.1, lulus di 1.18.2):

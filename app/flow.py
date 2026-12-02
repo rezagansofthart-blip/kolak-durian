@@ -151,7 +151,8 @@ DEFAULT_UI = {
     "frame_end": "div.frame-trigger button.empty-chip:has-text('Akhir'), div.frame-trigger button.empty-chip:has-text('End'), button[aria-label='Akhir'], button[aria-label='End'], button[aria-label='Last']",
     "add_ingredient": "button[aria-label='Tambahkan bahan ke kotak perintah'], button[aria-label='Add ingredients to the prompt box'], button[aria-label*='Add ingredient' i], button[aria-label*='Tambahkan bahan' i]",
     "add_to_prompt": ["Add to prompt", "Tambahkan ke perintah", "Tambahkan ke kotak perintah", "Add to prompt box"],
-    "upload_media": ["Upload media", "Upload"],
+    # tombol unggah DI DALAM pemilih aset. Label "Upload" saja tidak dipakai: cocok juga dengan menu Upload di kiri.
+    "upload_media": ["Upload media"],
     # Dialog sekali per akun saat upload pertama: "Hak untuk menggunakan gambar ini" → disetujui atas izin user
     "consent_buttons": ["Saya setuju", "I agree", "Agree"],
     # Pop-up perkenalan/pengumuman (mis. "Introducing Omni 1.2!" → tombol "Mulai") yang aman ditutup
@@ -1116,7 +1117,7 @@ class FlowRunner:
     # ------------------------------------------------------------ gambar
     def _picker_upload_button(self):
         """Tombol 'Upload media' DI DALAM jendela pemilih aset (bukan menu 'Upload' di samping kiri)."""
-        rx = re.compile(r"Upload media", re.I)
+        rx = self._upload_media_rx()
         for css in (".cdk-overlay-pane button", "[role=dialog] button", "button"):
             loc = self.p.locator(css).filter(has_text=rx)
             for i in range(loc.count() - 1, -1, -1):
@@ -1163,8 +1164,12 @@ class FlowRunner:
     _PICKER_IMGS_JS = """() => { const p = [...document.querySelectorAll('.cdk-overlay-pane')].pop();
         return p ? [...p.querySelectorAll('img')].map(i => i.currentSrc || i.src || '') : []; }"""
 
+    def _upload_media_rx(self):
+        labels = [t for t in _labels(self.ui.get("upload_media")) if t.strip().lower() != "upload"] or ["Upload media"]
+        return re.compile("|".join(re.escape(t) for t in labels), re.I)
+
     def _picker_open(self):
-        op = self.p.get_by_role("button").filter(has_text=re.compile("Upload media", re.I))
+        op = self.p.get_by_role("button").filter(has_text=self._upload_media_rx())
         try:
             return op.count() > 0 and op.first.is_visible()
         except Exception:
@@ -1321,14 +1326,15 @@ class FlowRunner:
         while time.time() < end:
             self.check()
             self.accept_upload_consent()
-            items = self.p.locator(".cdk-overlay-pane").last.locator("button.asset-item")
+            # selektor & aturan nama terpotong SAMA dengan _ASSET_STATE_JS
+            items = self.p.locator(".cdk-overlay-pane").last.locator("button.asset-item, [role=option].asset-item")
             idx = None
             try:
                 texts = [" ".join(t.split()) for t in items.all_inner_texts()]
                 idx = next((i for i, t in enumerate(texts) if name in t), None)
-                if idx is None:  # nama panjang bisa terpotong "…" → hanya dipakai kalau cocok dengan TEPAT 1 aset
-                    cand = [i for i, t in enumerate(texts) if "…" in t and t.split("…")[0].split()
-                            and name.startswith(t.split("…")[0].split()[-1])]
+                if idx is None:  # nama panjang terpotong "…": awalan >= 6 huruf & cocok dengan TEPAT 1 aset
+                    prefs = [(i, (t.split("…")[0].split() or [""])[-1]) for i, t in enumerate(texts) if "…" in t]
+                    cand = [i for i, pref in prefs if len(pref) >= 6 and name.startswith(pref)]
                     idx = cand[0] if len(cand) == 1 else None
             except Exception:
                 pass

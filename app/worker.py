@@ -90,6 +90,9 @@ class Worker:
         self.cleaning = {}  # id profil -> jumlah project Flow yang sudah dihapus (-1 = masih antre)
         self.cleaning_stop = set()  # id profil yang hapus-semua-project-nya dihentikan pengguna
         self.auto_last = {}
+        # "Login ulang" akun yang ditolak Flow: id profil -> sudah melihat halaman login Google (= sudah logout)?
+        # Selama belum, jendela TIDAK ditutup otomatis walau sesi lama masih login di Flow.
+        self.relogins = {}
         self.threads = []
 
     def start(self):
@@ -336,7 +339,8 @@ class Worker:
                     continue
                 cost = self.cost_for(job["model"], job.get("duration"), job.get("quality"))
                 tried = set(job.get("tried_profiles") or [])
-                free = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles) | logins,
+                free = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles) | logins
+                                               | self._image_limited_for(job),
                                                skip_rejected=self.skip_rejected())
                 if free:
                     self.busy_profiles[free["id"]] = slot
@@ -396,6 +400,22 @@ class Worker:
     def _ref_ok(self, info):
         return bool(info and info.get("status") == "done" and info.get("file")
                     and (self.store.dir / "uploads" / info["file"]).is_file())
+
+    def _image_limited_for(self, job):
+        """Akun yang jatah gambar hariannya habis — dilewati HANYA untuk job schema 2.0 yang masih harus membuat
+        gambar referensi/master dari prompt di tahap video (job video biasa tetap boleh memakainya).
+        Panggil di dalam store.lock."""
+        if job.get("schema") != "2.0":
+            return set()
+        refs = self._project_refs(job)
+        needs = any((refs.get(rid) or {}).get("status") in ("pending", "running") and (refs.get(rid) or {}).get("prompt")
+                    and (refs.get(rid) or {}).get("owner") in (None, job["id"]) for rid in job.get("ref_ids") or [])
+        master = self._v2_master(job)
+        needs = needs or (master is not None and master.get("status") in ("pending", "running")
+                          and master.get("owner") in (None, job["id"]))
+        if not needs:
+            return set()
+        return {p["id"] for p in self.store.profiles if (lambda q: q[0] >= q[1])(self.image_quota(p))}
 
     def _v2_master(self, job):
         """Master dari master_prompt untuk scene schema 2.0 di TAHAP VIDEO (attach_master). Scene dengan tahap
@@ -923,6 +943,7 @@ class Worker:
                 if proc.poll() is not None or chrome.login_process(pid) is not proc:
                     self.watch_logins.pop(pid, None)
                     self.auto_last.pop(pid, None)
+                    self.finish_relogin(pid)   # jendela login ulang ditutup sendiri = login ulang selesai
                     prof = self.store.get_profile(pid)
                     if prof:
                         self.store.log(f"Jendela login '{prof['name']}' ditutup. Mengecek akun & kredit…",
@@ -930,6 +951,17 @@ class Worker:
                         self.queue_credit_check(pid)
                     continue
             self._maybe_auto_login(pid, proc)
+
+    def finish_relogin(self, pid):
+        """Login ulang selesai (Selesai login, terdeteksi otomatis, atau jendelanya ditutup): akun dipakai lagi.
+        Panggil di dalam store.lock."""
+        if self.relogins.pop(pid, None) is None:
+            return
+        prof = self.store.get_profile(pid)
+        if prof and (prof.get("flow_rejects") or prof.get("flow_ok")):
+            self.store.update_profile(pid, flow_rejects=0, flow_ok=0, flow_reject_last=None, flow_relogin=time.time())
+            self.store.log(f"Login ulang '{prof['name']}' selesai → hitungan 'Ditolak Flow' dinolkan.", "success",
+                           profile=prof["name"])
 
     def _maybe_auto_login(self, pid, proc):
         """Kalau tab login sudah berada di Flow, cek (di thread terpisah) apakah sudah masuk."""
@@ -941,6 +973,10 @@ class Worker:
             return
         self.auto_last[pid] = time.time()
         urls = chrome.login_page_urls(pid, expected=proc)
+        if pid in self.relogins and not self.relogins[pid]:
+            if any(is_google_login_url(url) for url in urls):
+                self.relogins[pid] = True   # sudah di halaman login Google → login berikutnya boleh dideteksi
+            return
         if (any(is_google_login_url(url) for url in urls)
                 or not any(is_flow_login_url(url, cfg.get("flow_url") or "") for url in urls)):
             return
@@ -995,6 +1031,7 @@ class Worker:
                         or not self.get_cfg().get("auto_detect_login", True)):
                     return
                 self.store.update_profile(pid, **fields)
+                self.finish_relogin(pid)
                 self.finishing_logins.add(pid)
                 self.watch_logins.pop(pid, None)
                 self.auto_last.pop(pid, None)
@@ -1203,7 +1240,8 @@ class Worker:
                 self.busy_profiles.pop(current, None)
                 logins = self.login_profiles()
                 skip = self.skip_rejected()
-                nxt = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles) | logins, skip_rejected=skip)
+                nxt = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles) | logins
+                                              | self._image_limited_for(job), skip_rejected=skip)
                 if nxt:
                     self.busy_profiles[nxt["id"]] = slot
                 can_wait = (bool(self.store.pick_profile(cost, exclude=tried, skip_rejected=skip))
