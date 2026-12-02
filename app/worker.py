@@ -594,6 +594,9 @@ class Worker:
                                   error="File gambar master dari ZIP tidak ditemukan. "
                                         "Impor ulang ZIP proyek ini supaya gambar scene memakai master.")
             return None
+        if master and master.get("prompt") and master.get("status") == "done" and not self._master_file_ok(master):
+            master.update(status="pending", file=None)   # file master hilang → buat ulang SEKALI (dikunci "running")
+            self.store.save_meta()
         tried = set(job.get("image_tried") or [])
         free = self._pick_image_profile(job, tried | set(self.busy_profiles) | logins)
         if free:
@@ -1131,6 +1134,14 @@ class Worker:
     # ------------------------------------------------------------ job
     def _process(self, job, pid, slot):
         """Jalankan job di akun yang sudah dikunci. Kalau kreditnya habis, pindah ke akun lain yang bebas."""
+        try:
+            self._process_loop(job, pid, slot)
+        finally:
+            # SEMUA jalur keluar (dibatalkan, menunggu login, akun dihapus, kembali antre) melepas kunci referensi/master
+            # yang belum selesai; kalau tidak, scene lain di proyek itu menunggu selamanya
+            self._release_refs(job)
+
+    def _process_loop(self, job, pid, slot):
         jid = job["id"]
         cfg = self.get_cfg()
         cost = self.cost_for(job["model"], job.get("duration"), job.get("quality"))
@@ -1340,6 +1351,7 @@ class Worker:
             return "switch"
         except ImageLimit as e:
             # batas gambar harian habis saat membuat gambar referensi/master schema 2.0 → akun lain
+            S.update_job(jid, error=f"Batas gambar harian akun '{prof['name']}' habis saat membuat gambar referensi.")
             S.update_profile(prof["id"], images_day=self.last_reset_boundary().timestamp(), image_limited=True)
             S.log(f"'{prof['name']}': {e} → pindah akun untuk membuat gambar referensi.", "warn", jid, prof["name"])
             return "switch"

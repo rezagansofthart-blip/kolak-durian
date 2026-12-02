@@ -24,11 +24,12 @@ def server_url(cfg):
 
 def device_id(store):
     """ID unik per komputer, dibuat sekali lalu disimpan."""
-    did = store.meta.get("device_id")
-    if not did:
-        did = uuid.uuid4().hex  # 32 heksadesimal
-        store.meta["device_id"] = did
-        store.save_meta()
+    with store.lock:   # thread lisensi & request API bisa membuat ID bersamaan → harus satu ID
+        did = store.meta.get("device_id")
+        if not did:
+            did = uuid.uuid4().hex  # 32 heksadesimal
+            store.meta["device_id"] = did
+            store.save_meta()
     return did
 
 
@@ -82,8 +83,9 @@ def check(cfg, store, force=False):
                 "skills": _skills(resp),
                 "offline": False,
             }
-            store.meta["license"] = state
-            store.save_meta()
+            with store.lock:
+                store.meta["license"] = state
+                store.save_meta()
             return state
     except Exception as e:
         # server tak terjangkau → pakai hasil terakhir, berlaku s/d 1 hari sejak sukses terakhir
@@ -111,8 +113,9 @@ def activate(cfg, store, key):
     except Exception as e:
         return {"ok": False, "error": f"Tidak bisa menghubungi server: {e}"}
     if resp.get("ok"):
-        store.meta["license_key"] = key
-        store.save_meta()
+        with store.lock:
+            store.meta["license_key"] = key
+            store.save_meta()
         check(cfg, store, force=True)   # segarkan status
     return resp
 

@@ -16,11 +16,14 @@ _VIDEO_NAME = re.compile(
 )
 
 
+def _cloud_tag(tag):
+    return (tag or 0) & 0xFFFF0FFF == 0x9000001A   # IO_REPARSE_TAG_CLOUD, CLOUD_1 … CLOUD_F
+
+
 def _cloud_placeholder(info):
     """File/folder OneDrive "sesuai permintaan" juga bertanda reparse point (IO_REPARSE_TAG_CLOUD*), padahal bukan
     tautan. Tanpa pengecualian ini video ekspor di folder OneDrive tidak pernah bisa dihapus saat uninstall."""
-    tag = getattr(info, "st_reparse_tag", 0) or 0
-    return tag & 0xFFFF0FFF == 0x9000001A
+    return _cloud_tag(getattr(info, "st_reparse_tag", 0))
 
 
 def _reparse(info):
@@ -146,6 +149,11 @@ def _delete_matching_export(path, fingerprint, identity):
     )
     kernel.SetFileInformationByHandle.restype = wintypes.BOOL
     kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel.GetFileInformationByHandleEx.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD)
+    kernel.GetFileInformationByHandleEx.restype = wintypes.BOOL
+
+    class AttributeTagInfo(ctypes.Structure):   # FILE_ATTRIBUTE_TAG_INFO
+        _fields_ = (("FileAttributes", wintypes.DWORD), ("ReparseTag", wintypes.DWORD))
     # GENERIC_READ | DELETE, FILE_SHARE_READ, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT
     handle = kernel.CreateFileW(str(path), 0x80010000, 1, None, 3, 0x00200000, None)
     if handle == ctypes.c_void_p(-1).value:
@@ -159,13 +167,20 @@ def _delete_matching_export(path, fingerprint, identity):
         length = kernel.GetFinalPathNameByHandleW(handle, final_path, count, 0)
         if not length or length >= count or Path(final_path.value.removeprefix("\\\\?\\")) != path:
             return
+        # os.fstat() di Windows tidak mengisi st_reparse_tag (selalu 0) → baca atribut + tag dari handle ini sendiri
+        tag_info = AttributeTagInfo()
+        if not kernel.GetFileInformationByHandleEx(handle, 9, ctypes.byref(tag_info), ctypes.sizeof(tag_info)):
+            return   # FileAttributeTagInfo = 9; tidak terbaca → jangan hapus
+        handle_reparse = bool(tag_info.FileAttributes & stat.FILE_ATTRIBUTE_REPARSE_POINT) and not _cloud_tag(
+            tag_info.ReparseTag)
         fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
     finally:
         if fd is None:
             kernel.CloseHandle(handle)
     with os.fdopen(fd, "rb") as file:
         info = os.fstat(fd)
-        if _reparse(info) or _identity(info) != identity or _hash(file) != fingerprint["sha256"]:
+        if (handle_reparse or stat.S_ISLNK(info.st_mode) or _identity(info) != identity
+                or _hash(file) != fingerprint["sha256"]):
             return
         # FileDispositionInfo menandai file untuk dihapus saat handle ditutup.
         disposition = wintypes.BOOL(True)

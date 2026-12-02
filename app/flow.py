@@ -1416,6 +1416,8 @@ class FlowRunner:
         if mode == "frames" and together:
             self.click_css(self.ui["frame_start"], timeout=10000, what="slot frame 'Awal'")
             self._upload_many_via_picker(images[:2])
+            if not self._picker_open():   # pemilih bisa tertutup sendiri setelah unggah
+                self.click_css(self.ui["frame_start"], timeout=10000, what="slot frame 'Awal'")
             self._choose_asset(Path(images[0]).name)
             self.click_css(self.ui["frame_end"], timeout=10000, what="slot frame 'Akhir'")
             self._choose_asset(Path(images[1]).name)
@@ -1635,10 +1637,19 @@ class FlowRunner:
         return done.first if done.count() else conts.first
 
     # Teks halaman TANPA kotak isian: prompt pengguna bisa memuat "try again tomorrow", "kuota", "daily limit".
+    # Hanya teks yang TERLIHAT di DOM asli (salinan DOM yang terlepas ikut membaca teks tersembunyi/display:none).
     _PAGE_TEXT_NO_INPUT_JS = """() => {
-        const c = document.body.cloneNode(true);
-        c.querySelectorAll('textarea, input, [contenteditable], [role=textbox], script, style').forEach(e => e.remove());
-        return c.innerText || c.textContent || '';
+        const skip = 'textarea, input, [contenteditable], [role=textbox], script, style, noscript, template';
+        const parts = [];
+        const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        let n;
+        while ((n = w.nextNode())) {
+            const el = n.parentElement;
+            if (!el || el.closest(skip) || !n.nodeValue.trim()) continue;
+            if (!el.getClientRects().length || getComputedStyle(el).visibility === 'hidden') continue;
+            parts.push(n.nodeValue);
+        }
+        return parts.join(' ');
     }"""
 
     def _image_limit_hit(self, prompt=None):

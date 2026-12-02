@@ -3,6 +3,7 @@ import base64
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 import urllib.request
@@ -98,22 +99,54 @@ def launch_installer(installer, version, result_path, command, cwd):
     script = base64.b64encode(_MONITOR.encode("utf-16-le")).decode("ascii")
     monitor = subprocess.Popen([str(powershell), "-NoProfile", "-NonInteractive", "-EncodedCommand", script],
                                env=env, close_fds=True, creationflags=subprocess.CREATE_NO_WINDOW)
-    deadline = time.monotonic() + 8
-    while not started.exists():
-        _check_start(monitor, result_path, deadline)
-        time.sleep(0.1)
-    # Beri kesempatan installer melaporkan kegagalan langsung tanpa menutup aplikasi.
+    # 45 dtk: antivirus bisa memindai installer >100 MB cukup lama sebelum Start-Process selesai
+    deadline = time.monotonic() + 45
     try:
-        monitor.wait(timeout=1.5)
-    except subprocess.TimeoutExpired:
-        pass
-    _check_start(monitor, result_path, float("inf"))
-    handoff.touch()
-    try:
+        while not started.exists():
+            _check_start(monitor, result_path, deadline)
+            time.sleep(0.1)
+        # Beri kesempatan installer melaporkan kegagalan langsung tanpa menutup aplikasi.
+        try:
+            monitor.wait(timeout=1.5)
+        except subprocess.TimeoutExpired:
+            pass
         _check_start(monitor, result_path, float("inf"))
-    except RuntimeError:
-        handoff.unlink(missing_ok=True)
+        handoff.touch()
+        try:
+            _check_start(monitor, result_path, float("inf"))
+        except RuntimeError:
+            handoff.unlink(missing_ok=True)
+            raise
+    except BaseException:
+        # Gagal SEBELUM serah-terima: monitor (dan installer yang mungkin baru dimulai) dihentikan. Kalau tidak,
+        # installer bisa menyusul berjalan dan menutup aplikasi setelah antrean aktif lagi.
+        _kill_tree(monitor)
         raise
+
+
+def _kill_tree(proc):
+    if proc.poll() is not None:
+        return
+    try:
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=15,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except Exception:
+        pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
+
+
+def clean_old_setups(root, keep=None, older_than=3600):
+    """Folder setup-* dari pembaruan sebelumnya (berisi penanda started/handoff) tidak dihapus monitor."""
+    now = time.time()
+    for folder in Path(root).glob("setup-*"):
+        try:
+            if folder != keep and folder.is_dir() and now - folder.stat().st_mtime > older_than:
+                shutil.rmtree(folder, ignore_errors=True)
+        except OSError:
+            pass
 
 
 def _check_start(monitor, result_path, deadline):

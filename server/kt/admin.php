@@ -113,6 +113,8 @@ if ($auth && isset($_GET['log'])) {
         foreach ($logs as $row) if (($_POST['f'] ?? '') === 'all' || ($_POST['f'] ?? '') === $row['file']) delete_log_file($dev, $row['file']);
         header('Location: admin.php?log=' . $dev); exit;
     }
+    $devName = (string)(load_json('devices', [])[$dev]['name'] ?? $dev);
+    unlock_store($lock);   // jangan menahan kunci data selama file log/screenshot dikirim (api.php menunggu kunci ini)
     if ($file !== '' && in_array($file, $names, true)) {
         $path = log_dir($dev) . '/' . $file;
         header('Cache-Control: no-store');
@@ -131,7 +133,6 @@ if ($auth && isset($_GET['log'])) {
         }
         exit;
     }
-    $devName = (string)(load_json('devices', [])[$dev]['name'] ?? $dev);
     header('Cache-Control: no-store');
     ?><!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Log <?=htmlspecialchars($devName)?> · Kolak Durian</title><link rel="icon" href="favicon.png">
