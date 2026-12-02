@@ -51,8 +51,12 @@ def _ref_label(name):
 
 
 def can_redownload(job):
-    """Job lama dianggap siap bila sudah mencapai langkah unduh."""
-    ready = job.get("flow_video_ready", "download" in (job.get("steps_done") or []))
+    """Unduh ulang (tanpa kredit) boleh kalau videonya sudah jadi di Flow, ATAU Generate sudah diklik dan project-nya
+    tercatat (terputus saat Flow masih membuat video: pesan errornya menyuruh 'Unduh ulang', dan _redownload menunggu
+    videonya selesai). Job lama tanpa flow_video_ready: sudah mencapai langkah unduh."""
+    steps = job.get("steps_done") or []
+    ready = (job.get("flow_video_ready", "download" in steps) or "download" in steps
+             or (bool(job.get("project_url")) and "generate" in steps))
     return job["status"] == "failed" and bool(job.get("profile_id") and ready and not job.get("demo"))
 
 
@@ -280,7 +284,8 @@ class Worker:
         boundary = self.last_reset_boundary().timestamp()
         meta = self.store.meta
         if meta.get("last_credit_reset", 0) >= boundary:
-            due = self._reset_due()
+            with self.store.lock:   # reset-depleted bisa mengosongkan reset_at bersamaan
+                due = self._reset_due()
             if due:
                 self.store.log(f"Reset kredit: {', '.join(due)} aktif lagi.", "success")
             return
@@ -318,7 +323,8 @@ class Worker:
         if size <= 0:
             return None
         start = batch.get("rest_start") or (until - rest * 60)
-        return min(until, start + max(1, rest) * 60)
+        end = min(until, start + max(1, rest) * 60)
+        return end if end > time.time() else None   # menit diperkecil & sudah lewat → jeda selesai
 
     def stop_rest(self):
         """Akhiri jeda aman sekarang (tombol "Lanjut sekarang" / Jeda aman dimatikan)."""
@@ -641,8 +647,14 @@ class Worker:
         if job.get("scene_image") != "none" and job.get("storyboard_image"):
             images.append(job["storyboard_image"])
         if job.get("attach_master"):
-            master = self._zip_master(job) or ((self.store.meta.get("image_masters") or {})
-                                               .get(job.get("project_id")) or {}).get("file")
+            # master proyek terbaru (bisa baru dibuat ulang) lebih dulu; nama master lama di daftar gambar kartu hanya
+            # cadangan — keduanya wajib masih ada di disk
+            uploads = self.store.dir / "uploads"
+            current = ((self.store.meta.get("image_masters") or {}).get(job.get("project_id")) or {}).get("file")
+            old = self._zip_master(job)
+            master = next((n for n in (current, old) if n and (uploads / n).is_file()), None)
+            if old and old != master and old in images:
+                images.remove(old)
             if master and master not in images:
                 images.append(master)
         return images
@@ -1052,14 +1064,18 @@ class Worker:
         cfg = self.get_cfg()
         if (not cfg.get("auto_detect_login", True) or self.pause_dispatch.is_set() or pid in self.auto_checking):
             return
-        last = self.auto_last.get(pid, 0)
-        if time.time() - last < 4:
-            return
-        self.auto_last[pid] = time.time()
-        urls = chrome.login_page_urls(pid, expected=proc)
-        if pid in self.relogins and not self.relogins[pid]:
-            if any(is_google_login_url(url) for url in urls):
+        with self.store.lock:
+            if time.time() - self.auto_last.get(pid, 0) < 4:
+                return
+            self.auto_last[pid] = time.time()
+        urls = chrome.login_page_urls(pid, expected=proc)   # HTTP ke Chrome: di luar kunci
+        with self.store.lock:
+            if self.watch_logins.get(pid) is not proc:
+                return   # jendela itu sudah ditutup / diganti sesi login baru → hasil lama jangan dipakai
+            waiting = pid in self.relogins and not self.relogins[pid]
+            if waiting and any(is_google_login_url(url) for url in urls):
                 self.relogins[pid] = True   # sudah di halaman login Google → login berikutnya boleh dideteksi
+        if waiting:
             return
         if (any(is_google_login_url(url) for url in urls)
                 or not any(is_flow_login_url(url, cfg.get("flow_url") or "") for url in urls)):
@@ -1245,6 +1261,17 @@ class Worker:
             fields["depleted"] = credits < cost
         if reset:
             fields["reset_at"] = reset
+        old_email = str(prof.get("email") or "").strip().lower()
+        new_email = str(fields.get("email") or "").strip().lower()
+        if old_email and new_email and old_email != new_email:
+            # profil ini sekarang login dengan akun Google LAIN (ganti akun lewat "Login"): jatah gambar, jadwal reset
+            # & hitungan "Ditolak Flow" milik akun lama tidak berlaku lagi
+            fields.update(image_limited=False, images_used=0, images_day=None, flow_rejects=0, flow_ok=0,
+                          flow_reject_last=None)
+            if not reset:
+                fields["reset_at"] = None
+            self.store.log(f"'{prof['name']}' sekarang login sebagai {fields['email']} (sebelumnya {prof.get('email')}) "
+                           "→ jatah gambar & hitungan akun lama dinolkan.", "warn", profile=prof["name"])
         self.store.update_profile(pid, **fields)
         if credits is not None:
             self.store.log(f"'{prof['name']}' login OK · {credits} kredit", "success", profile=prof["name"])
@@ -1269,6 +1296,7 @@ class Worker:
         tried = set(job.get("tried_profiles") or [])
         current = pid
         rejects_here = {}
+        limited_here = set()   # akun yang jatah gambar hariannya habis saat job ini berjalan (bukan "gagal")
         while True:
             if self._is_cancelled(jid):
                 self._finish_cancelled(jid)
@@ -1316,15 +1344,25 @@ class Worker:
                 self.store.log(f"'{prof['name']}' ditolak Flow setelah 2x percobaan → lanjut ke akun berikutnya.",
                                "warn", jid, prof["name"])
                 result = "switch"
+            if result == "image_limit":
+                # Akun ini tidak gagal: hanya jatah gambar hariannya habis (_image_limited_for sudah melewatinya
+                # sampai reset). Jangan dihitung "sudah dicoba", supaya kalau tidak ada akun lain job kembali antre
+                # ("Menunggu jatah gambar harian") dan bukan langsung gagal "Tidak ada akun".
+                tried.discard(current)
+                limited_here.add(current)
+                result = "switch"
             if result != "switch":
                 return
             self.store.log(f"Pindah dari '{prof['name']}' ke akun berikutnya.", "warn", jid, prof["name"])
+            # biaya bisa baru dipelajari dari Flow di akun tadi (learn_cost) → pakai biaya terbaru, supaya akun yang
+            # kreditnya kurang untuk biaya asli tidak dibuka satu per satu
+            cost = self.cost_for(job["model"], job.get("duration"), job.get("quality"))
             # lepas akun lama, ambil akun bebas berikutnya
             with self.claim_lock, self.store.lock:
                 self.busy_profiles.pop(current, None)
                 logins = self.login_profiles()
                 skip = self.skip_rejected()
-                nxt = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles) | logins
+                nxt = self.store.pick_profile(cost, exclude=tried | set(self.busy_profiles) | logins | limited_here
                                               | self._image_limited_for(job), skip_rejected=skip)
                 if nxt:
                     self.busy_profiles[nxt["id"]] = slot
@@ -1407,9 +1445,11 @@ class Worker:
             S.mark_step(jid, "prompt", "Mengisi prompt")
             r.enter_prompt(job["prompt"])
 
-            S.mark_step(jid, "generate", "Flow sedang membuat video…", "generating")
+            # "generate" ditandai TEPAT sebelum klik (bukan sebelum cek kredit & jeda 5 dtk): terputus sebelum klik
+            # = belum ada kredit terpakai → lanjut otomatis; jeda aman dihitung setelah klik berhasil
+            r.submit(known_credits=before,
+                     before_click=lambda: S.mark_step(jid, "generate", "Flow sedang membuat video…", "generating"))
             self._count_batch()
-            r.submit(known_credits=before)
             r.wait_for_video(cfg.get("generation_timeout_sec", 900))
             S.update_job(jid, flow_video_ready=True)
 
@@ -1483,7 +1523,7 @@ class Worker:
             S.update_job(jid, error=f"Batas gambar harian akun '{prof['name']}' habis saat membuat gambar referensi.")
             S.update_profile(prof["id"], images_day=self.last_reset_boundary().timestamp(), image_limited=True)
             S.log(f"'{prof['name']}': {e} → pindah akun untuk membuat gambar referensi.", "warn", jid, prof["name"])
-            return "switch"
+            return "image_limit"
         except FlowRejected as e:
             self._save_shot(jid, r, sess)  # sebelum project dihapus, supaya screenshot cocok dengan pesannya
             self._log_flow_text(jid, prof, e)
@@ -1590,6 +1630,11 @@ class Worker:
                     raise FlowError("Project video ini tidak ditemukan di daftar project Flow akun ini.")
                 S.update_job(jid, project_url=url)
             r.open_project(url)
+            if not job.get("flow_video_ready"):
+                # terputus saat Flow masih membuat video: tunggu videonya jadi dulu (tetap tanpa generate ulang)
+                S.update_job(jid, step=f"Menunggu video selesai di Flow ({prof['name']})")
+                r.wait_video_done(int(cfg.get("generation_timeout_sec", 900)))
+                S.update_job(jid, flow_video_ready=True, step=f"Unduh ulang dari Flow ({prof['name']})")
             output = _video_path(S.dir, job)
             got = r.download(output, job["resolution"], job.get("quality", "720p"))
             r.check()

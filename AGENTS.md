@@ -267,6 +267,27 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 40. Perbaikan audit 1.19.1 (1.19.2)
+
+- **↻ di kartu gagal Flow**: `_click_tile_retry` mengembalikan PATOKAN (Counter) atau None. Kartu lama berubah jadi
+  proses → hitungan sesudahnya; kartu lama tetap ada / kegagalan baru muncul dalam 15 dtk → hitungan SEBELUM klik.
+  Dulu (1.19.1) patokan diambil sesudah 15 dtk sehingga kegagalan cepat "tertelan" → menunggu sampai timeout.
+- **Unduh ulang setelah terputus saat generating**: `can_redownload` juga benar kalau `project_url` ada dan
+  `generate` sudah diklik; `_redownload` menunggu videonya jadi (`FlowRunner.wait_video_done`: gagal hanya kalau
+  SEMUA kartu di project gagal).
+- **Langkah "generate"** ditandai lewat `submit(before_click=...)` TEPAT sebelum klik (setelah cek kredit & jeda),
+  jeda aman dihitung sesudah klik. `_process_loop` memakai biaya terbaru (`cost_for`) saat pindah akun.
+- **Jatah gambar habis saat runtime** (`ImageLimit` di tahap video) → `"image_limit"`: akun tidak dihitung "sudah
+  dicoba" (`limited_here` mencegah akun yang sama dipilih lagi) → job kembali antre, bukan "Tidak ada akun".
+- `rest_until()` tidak pernah mengembalikan waktu lampau. `_v2_video_images` memakai master proyek terbaru yang ada
+  di disk. Importir menolak kompresi selain Stored/Deflate dan menangkap `zlib.error`/`EOFError`.
+- Bersihkan ditolak (409) saat data dibekukan / update dipasang. `migrate.import_old` menulis lewat
+  `safejson.write_json` (atomik + `.bak` baru). Fade musik dirapikan di semua perubahan musik (`clampMusicFades`).
+  Gabung: klip "Duration: N/A" dihitung dari stream video. Profil yang login ke akun Google LAIN (email berubah):
+  jatah gambar, jadwal reset & hitungan Ditolak Flow dinolkan.
+- Tinjauan ulang mandiri semua perubahan 1.19.0–1.19.2 (baris per baris): menemukan & memperbaiki perulangan tanpa
+  akhir pada `image_limit` dan `wait_video_done` yang menganggap kartu gagal lama sebagai gagal.
+
 ## 39. Perbaikan audit 1.19.0 (1.19.1)
 
 - **Impor ZIP atomik**: semua gambar dibaca & disimpan dulu (`save_upload`), baru meta + kartu ditulis di dalam

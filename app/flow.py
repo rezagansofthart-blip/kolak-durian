@@ -1477,15 +1477,20 @@ class FlowRunner:
             self.ui["tile"],
         )
 
-    def submit(self, known_credits=None):
+    def submit(self, known_credits=None, before_click=None):
+        """before_click(): dipanggil TEPAT sebelum tombol Generate diklik (setelah cek kredit & jeda), dipakai worker
+        untuk menandai langkah "generate" — tanda bahwa kredit mungkin sudah terpakai."""
         self.check()
         if self.p.locator(self.ui["insufficient"]).count():
             raise OutOfCredits()
         if self.cost is not None and known_credits is not None and known_credits < self.cost:
             raise OutOfCredits()
         self.pause_before_generate()
+        self.check()
         self.tiles_before = self._tile_count()
         self.fails_before = self._fail_texts()
+        if before_click is not None:
+            before_click()
         self.click_css(self.ui["submit"], timeout=10000, what="tombol 'Mulai pembuatan'")
         time.sleep(2)
 
@@ -1561,24 +1566,32 @@ class FlowRunner:
 
     def _click_tile_retry(self, css, text, kind, fail_fn, n, maxn):
         """Kartu Flow "Gagal" (aktivitas tidak biasa / server sibuk) → klik tombol ↻ (coba lagi) di kartu itu,
-        di project yang sama. Mengembalikan False kalau tombolnya tidak ada (lalu job ditangani seperti biasa)."""
+        di project yang sama. Mengembalikan None kalau tombolnya tidak ada (lalu job ditangani seperti biasa),
+        selain itu PATOKAN kartu gagal yang baru (Counter) untuk dibandingkan berikutnya:
+        - kartu gagal lama berubah jadi proses lagi (diganti di tempat) → hitungan sesudahnya;
+        - kartu gagal lama tetap ada / muncul kegagalan BARU dalam 15 dtk → hitungan SEBELUM klik, jadi kegagalan
+          baru langsung terdeteksi (tidak ikut "ditelan" patokan lalu menunggu sampai timeout)."""
         needle = re.sub(r"\s+", " ", text).strip().lower()[:40]
-        cur = Counter(fail_fn())[text]
+        snap = Counter(fail_fn())
+        cur = snap[text]
         try:
             ok = self.p.evaluate(self._RETRY_JS, {"css": css, "needle": needle})
         except Exception:
             ok = None
         if not ok:
-            return False
+            return None
         why = "aktivitas tidak biasa" if kind == "unusual" else "server sibuk"
         self.log(f"Kartu Flow gagal ({why}) → klik ↻ coba lagi di kartu itu (percobaan {n + 1}/{maxn + 1}).", "warn")
         end = time.time() + 15  # tunggu kartu gagal itu berubah jadi proses lagi
         while time.time() < end:
             self.check()
-            if Counter(fail_fn())[text] < cur:
-                break
+            now = Counter(fail_fn())
+            if now[text] < cur:
+                return now        # diganti di tempat: kegagalan berikutnya menaikkan hitungan lagi
+            if now - snap:
+                return snap       # kegagalan baru sudah muncul → biarkan terdeteksi di putaran berikutnya
             time.sleep(1)
-        return True
+        return snap
 
     def _retry_limit(self):
         try:
@@ -1608,12 +1621,13 @@ class FlowRunner:
             if new:
                 text = next(iter(new))
                 kind = classify_fail(text)
-                if kind in ("unusual", "busy") and clicks < maxn and \
-                        self._click_tile_retry(self.ui["tile"], text, kind, self._fail_texts, clicks + 1, maxn):
+                base = (self._click_tile_retry(self.ui["tile"], text, kind, self._fail_texts, clicks + 1, maxn)
+                        if kind in ("unusual", "busy") and clicks < maxn else None)
+                if base is not None:
                     clicks += 1
-                    # Kartu gagal lama bisa tetap ada setelah ↻ (Flow membuat kartu baru): hitung ulang supaya yang
-                    # dideteksi berikutnya hanya kegagalan BARU, bukan kartu lama yang sama.
-                    before = Counter(self._fail_texts())
+                    # Kartu gagal lama bisa tetap ada setelah ↻ (Flow membuat kartu baru): patokan dari
+                    # _click_tile_retry, supaya yang dideteksi berikutnya hanya kegagalan BARU.
+                    before = base
                     continue
                 self.snap()
                 raise FlowRejected(kind, fail_message(kind, text), text)
@@ -1779,10 +1793,11 @@ class FlowRunner:
                 if any(t.lower() in text.lower() for t in self.ui["image_limit_texts"]):
                     raise self._image_limit(f"Flow: {text}")
                 kind = classify_fail(text)
-                if kind in ("unusual", "busy") and clicks < maxn and \
-                        self._click_tile_retry(self.ui["image_tile"], text, kind, img_fails, clicks + 1, maxn):
+                base = (self._click_tile_retry(self.ui["image_tile"], text, kind, img_fails, clicks + 1, maxn)
+                        if kind in ("unusual", "busy") and clicks < maxn else None)
+                if base is not None:
                     clicks += 1
-                    fails_before = Counter(img_fails())   # lihat wait_for_video
+                    fails_before = base   # lihat wait_for_video
                     continue
                 self.snap()  # sebelum project dihapus, supaya screenshot menampilkan kartu yang ditolak
                 self.cleanup_project()  # project gagal tidak berguna → hapus supaya tidak menumpuk
@@ -1853,6 +1868,27 @@ class FlowRunner:
         if not best:
             return None
         return best[1] if best[1].startswith("http") else self.cfg["flow_url"].rstrip("/") + best[1]
+
+    def wait_video_done(self, timeout_sec):
+        """Unduh ulang video yang tadi terputus saat Flow masih membuatnya: tunggu kartu video yang sudah jadi."""
+        end = time.time() + timeout_sec
+        while time.time() < end:
+            self.check()
+            if self._tile_count() > 0:
+                time.sleep(2)
+                return
+            fails = len(self._fail_texts())
+            try:
+                tiles = self.p.locator(self.ui["tile_container"]).filter(has=self.p.locator(self.ui["tile"])).count()
+            except Exception:
+                tiles = fails + 1
+            # Semua kartu gagal (tidak ada yang masih diproses) → selesai di sini. Kartu gagal dari ↻ sebelumnya
+            # boleh ada selama masih ada kartu lain yang sedang dibuat.
+            if fails and tiles <= fails:
+                self.snap()
+                raise FlowError("Flow gagal membuat video ini (kartu 'Gagal' di project). Klik 'Ulangi'.")
+            time.sleep(3)
+        raise FlowError(f"Video belum selesai di Flow setelah {timeout_sec} detik. Coba 'Unduh ulang' lagi nanti.")
 
     def open_project(self, url):
         """Buka project yang sudah ada dan tunggu video-nya tampil."""
