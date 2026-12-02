@@ -87,7 +87,7 @@ function confirmBox(title, text, yes = "Ya, lanjut", checkLabel = "") {
 }
 
 /* ---------------- navigation ---------------- */
-const TITLES = { generator: "Studio video", editor: "Editor Video", accounts: "Kelola akun", activity: "Aktivitas", tutorial: "Panduan penggunaan", settings: "Pengaturan" };
+const TITLES = { generator: "Studio video", editor: "Editor Video", publish: "Publikasi", accounts: "Kelola akun", activity: "Aktivitas", tutorial: "Panduan penggunaan", settings: "Pengaturan" };
 function go(page) {
   const previousPage = ui.page;
   ui.page = page;
@@ -288,6 +288,7 @@ async function importZip(f) {
     setSeg("quality", p.quality);
     renderZip();
     toast(`ZIP “${p.title}” siap. Pilih 360p / 720p lalu tekan Generate.`, "ok");
+    if (p.publish_warnings?.length) toast(p.publish_warnings.join(" "), "err");   // publish.json: bagian yang diabaikan
   } catch (err) {
     if (ui.zipRequest === request) toast(err.message, "err");
   } finally {
@@ -359,7 +360,7 @@ function renderZip() {
   [$(".mode-picker"), $(".prompt-field"), $("#attachBox"), ...$$("#composer .opt").filter((o) => !$('.seg[data-name="quality"]', o))]
     .forEach((el) => { el.classList.toggle("zip-off", !!p); el.inert = !!p; });
   $("#zipText").innerHTML = p
-    ? `<b>${esc(p.title)}</b><span>${p.scenes} scene · ${p.videos} video${p.image_scenes ? ` · ${p.image_scenes} gambar dibuat di Flow${p.master_prompt ? " + master" : ""}` : ""}${p.reference_photos ? ` · ${p.reference_photos} foto wajah/produk dilampirkan` : ""}${p.references ? ` · ${p.references} gambar referensi${p.references_prompt ? ` (${p.references_prompt} dibuat di Flow)` : ""} · maks. ${p.max_inputs} gambar per video` : ""} · ${esc(p.aspect_ratio)} · ${p.duration_min && p.duration_min !== p.duration_max ? `${p.duration_min}–${p.duration_max}` : p.duration} dtk. Siap masuk antrean.</span>`
+    ? `<b>${esc(p.title)}</b><span>${p.scenes} scene · ${p.videos} video${p.image_scenes ? ` · ${p.image_scenes} gambar dibuat di Flow${p.master_prompt ? " + master" : ""}` : ""}${p.reference_photos ? ` · ${p.reference_photos} foto wajah/produk dilampirkan` : ""}${p.references ? ` · ${p.references} gambar referensi${p.references_prompt ? ` (${p.references_prompt} dibuat di Flow)` : ""} · maks. ${p.max_inputs} gambar per video` : ""} · ${esc(p.aspect_ratio)} · ${p.duration_min && p.duration_min !== p.duration_max ? `${p.duration_min}–${p.duration_max}` : p.duration} dtk.${p.publish ? ` Publikasi: ${p.publish.platforms.map((k) => ({ youtube: "YouTube", facebook: "Facebook Reels", tiktok: "TikTok" })[k]).join(", ")}${p.publish.thumbnail ? (p.publish.platforms.length ? " + thumbnail" : "thumbnail") : ""} (tab Publikasi).` : ""} Siap masuk antrean.</span>`
     : "<b>Proyek ZIP</b><span>Pilih atau seret ZIP dari skill Story Creator atau Affiliator TikTok.</span>";
   renderSummary();
 }

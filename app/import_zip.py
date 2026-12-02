@@ -21,6 +21,7 @@ import zipfile
 import zlib
 from pathlib import PurePosixPath
 
+from . import publish
 from .store import MAX_PROJECT_SCENES
 
 # Proyek panjang (1.000+ scene) didukung sejak 1.19.0. ZIP dibaca dari file di disk dan gambar diekstrak satu per
@@ -511,6 +512,16 @@ def _parse_open_zip(zf, cfg):
         if [scene["order"] for scene in scenes] != list(range(1, len(scenes) + 1)):
             raise ZipImportError("Urutan scene harus berurutan dan dimulai dari 1.")
 
+        # publish.json (opsional): judul/deskripsi/hashtag/tag + prompt thumbnail. Tidak pernah menggagalkan impor.
+        publish_data, publish_warnings = None, []
+        if "publish.json" in zf.NameToInfo:
+            try:
+                publish_data, publish_warnings = publish.parse(
+                    _read_entry(zf, "publish.json", publish.MAX_PUBLISH_BYTES))
+            except ZipImportError as e:
+                publish_warnings = [f"publish.json diabaikan: {e}"]
+            publish_warnings += publish.check_refs(publish_data, set(ref_ids), bool(master or master_prompt))
+
     return {
         "project_id": project_id,
         "title": title,
@@ -530,6 +541,8 @@ def _parse_open_zip(zf, cfg):
         "references": references,
         "image_scenes": sum(1 for scene in scenes if scene["image_prompt"]),
         "scenes": scenes,
+        "publish": publish_data,
+        "publish_warnings": publish_warnings,
     }
 
 
