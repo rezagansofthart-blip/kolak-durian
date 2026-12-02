@@ -268,6 +268,29 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 44. Perbaikan audit pipeline Flow 1.20.2 (1.20.3)
+
+- `FlowRunner.check()`/`visible()`/`click_css()`: halaman/Chrome tertutup → `FlowError(FlowRunner.CLOSED)` (dikenali
+  `worker._browser_closed` → diulang otomatis). Dulu loop menunggu menelan errornya lalu melempar `NotLoggedIn`
+  (akun sehat ditandai belum login) atau "Tidak menemukan … di Flow". Timeout biasa tetap seperti dulu.
+- `OutOfCredits` saat saldo tidak terbaca / terbaca terlalu tinggi: kredit akun dicatat `biaya ditolak − 1` (atau
+  saldo yang terbaca kalau lebih kecil) supaya scene berikutnya tidak membuka akun yang sama berulang kali.
+- `_click_tile_retry`: kegagalan BARU (juga pesan lain) dicek lebih dulu dan tidak masuk patokan (`snap & now`).
+- Lampiran kembar (nama file sama) dibuang di `add_ingredients`, `_make_thumbnail` dan `publish.parse`.
+- `ChromeSession._start`: batas waktu nyata 60 dtk + `connect_over_cdp(timeout=5000)` (dulu bisa ±30 menit).
+- Thumbnail: Chrome tertutup diulang maks. `MAX_CLOSED_RETRIES` di akun yang sama (`closed_tries`, dinolkan saat jadi /
+  Buat ulang), pesan Indonesia kalau habis; pesan asli Flow dicatat; kalimat "Video diulang…" dibuang dari keterangan.
+- `LoginOpen`: jendela login dibuka setelah akun dikunci (gambar scene & thumbnail) → kembali antre tanpa
+  `logged_in=False` dan tanpa mencatat akun "sudah dicoba". `login_done` tanpa jendela login untuk akun yang sedang
+  dipakai job → tidak ditandai `finishing_logins`.
+- `_commit_v1`: master dari FILE ZIP selalu dicatat di `image_masters` (done, source zip), juga tanpa tahap gambar;
+  master dari PROMPT tetap hanya kalau ada tahap gambar.
+- `_drop_old_video` menolkan `closed_tries` & `duration_used`; video ditolak Flow (`policy`/`other`) → `project_url`
+  dikosongkan (tidak ada "Unduh ulang" palsu); `duration_used` disimpan saat generate dan dipakai `_redownload` untuk
+  memotong; `_thumb_refs` juga menunggu referensi/master "done" dari prompt yang filenya hilang (dibuat ulang scene-nya).
+- `Store.__init__`: profil `checking` → `idle`; thumbnail `running` saat aplikasi ditutup → `pending` (dulu "Buat ulang"
+  ditolak "sedang dibuat" selamanya — temuan tinjauan sendiri).
+
 ## 43. Perbaikan audit 1.20.1 (1.20.2)
 
 - Thumbnail ditolak karena KEBIJAKAN prompt (`policy`) tidak menaikkan `flow_rejects` akun (hanya `unusual`/`busy`).

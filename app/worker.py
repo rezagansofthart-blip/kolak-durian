@@ -36,6 +36,14 @@ MAX_CLOSED_RETRIES = 2  # Chrome tertutup saat bekerja (mis. jendela ditutup man
 def _browser_closed(e):
     t = str(e)
     return "has been closed" in t or "Target closed" in t or "Browser closed" in t or "Connection closed" in t
+
+
+class LoginOpen(Exception):
+    """Jendela 'Login ulang' akun ini baru dibuka setelah akunnya dikunci untuk pekerjaan. Bukan tanda akun
+    keluar dari Google → status login TIDAK diubah dan akun tidak dicatat 'sudah dicoba'; pekerjaan cukup
+    dikembalikan ke antrean (pengambil berikutnya melewati akun yang sedang login)."""
+
+
 WAIT_REJECTED = "Menunggu akun: akun lain ditolak Flow, nolkan hitungannya di halaman Akun"
 
 
@@ -213,7 +221,7 @@ class Worker:
                 return False
             if prompt is not None:
                 thumb.update(prompt=prompt, edited=True)
-            thumb.update(status="pending", error=None, tried=[], rejects=0, wait=None, run=None)
+            thumb.update(status="pending", error=None, tried=[], rejects=0, wait=None, run=None, closed_tries=None)
             self.store.save_meta()
             return True
 
@@ -232,18 +240,23 @@ class Worker:
         active = [j for j in self.store.jobs if j.get("project_id") == project
                   and (j["status"] == "queued" or j["status"] in RUNNING_STATES)]
         names, waiting = [], None
+
+        def remade(info):
+            # belum jadi, ATAU "done" dari prompt tapi filenya hilang → scene-nya membuat ulang (lihat _v2_refs)
+            return info.get("status") in ("pending", "running") or (info.get("status") == "done"
+                                                                     and bool(info.get("prompt")))
+
         for rid in thumb.get("references") or []:
             info = refs.get(rid) or {}
             if info.get("file") and (uploads / info["file"]).is_file():
                 names.append(info["file"])
-            elif info.get("status") in ("pending", "running") and any(rid in (j.get("ref_ids") or []) for j in active):
+            elif remade(info) and any(rid in (j.get("ref_ids") or []) for j in active):
                 waiting = f"Menunggu gambar referensi '{rid}' dibuat oleh scene-nya"
         if thumb.get("attach_master"):
             master = (self.store.meta.get("image_masters") or {}).get(project) or {}
             if master.get("file") and (uploads / master["file"]).is_file():
                 names.append(master["file"])
-            elif master.get("status") in ("pending", "running") and any(
-                    j.get("attach_master") or j.get("image_master") for j in active):
+            elif remade(master) and any(j.get("attach_master") or j.get("image_master") for j in active):
                 waiting = waiting or "Menunggu gambar master dibuat oleh scene-nya"
         return names, waiting
 
@@ -310,21 +323,22 @@ class Worker:
                 return
             prompt, aspect = thumb["prompt"], thumb.get("aspect_ratio") or "16:9"
             refs, _ = self._thumb_refs(project, thumb)
-            refs = refs[:import_max_inputs(cfg)]   # batas lampiran Flow (bawaan 8)
+            refs = list(dict.fromkeys(refs))[:import_max_inputs(cfg)]   # tanpa duplikat, batas lampiran Flow (bawaan 8)
             title = rec.get("title") or project
         uploads = S.dir / "uploads"
         name = f"thumb_{uuid.uuid4().hex[:12]}.png"
         dest = uploads / name
         sess = None
 
-        def retry(step, tried_pid=None, reject=False):
+        def retry(step, tried_pid=None, reject=False, closed=False):
             with S.lock:
                 _, cur = self._thumb(project)
                 if not mine(cur):
                     return
                 tried = set(cur.get("tried") or []) | ({tried_pid} if tried_pid else set())
                 cur.update(status="pending", tried=list(tried), wait=step, run=None,
-                           rejects=int(cur.get("rejects") or 0) + reject)
+                           rejects=int(cur.get("rejects") or 0) + reject,
+                           closed_tries=(int(cur.get("closed_tries") or 0) + 1) if closed else cur.get("closed_tries"))
                 S.save_meta()
 
         try:
@@ -339,7 +353,7 @@ class Worker:
                 shutil.copyfile(STATIC_DIR / "icon.png", dest)
             else:
                 if pid in self.login_profiles():
-                    raise NotLoggedIn()
+                    raise LoginOpen()
                 sess = chrome.ChromeSession(cfg, S.profile_dir(prof), S.log, self.port_for(slot))
                 runner = FlowRunner(sess.page, cfg, lambda m, lvl="info": S.log(m, lvl, None, prof["name"]),
                                     lambda: not mine(self._thumb(project)[1]))
@@ -358,7 +372,7 @@ class Worker:
                     return
                 history = [h for h in [cur.get("file"), *(cur.get("history") or [])] if h][:5]
                 cur.update(status="done", file=name, history=history, error=None, tried=[], rejects=0, wait=None,
-                           run=None, made=time.time(), profile=prof["name"])
+                           run=None, made=time.time(), profile=prof["name"], closed_tries=None)
                 S.save_meta()
             S.log(f"Thumbnail '{title}' jadi.", "success", profile=prof["name"])
             self._note_flow(pid, ok=True)
@@ -369,9 +383,13 @@ class Worker:
         except NotLoggedIn:
             S.update_profile(pid, logged_in=False, last_checked=time.time())
             retry("Akun belum login · pindah akun", pid)
+        except LoginOpen:
+            retry("Akun sedang login ulang · menunggu akun bebas")
         except Cancelled:
             dest.unlink(missing_ok=True)
         except FlowRejected as e:
+            self._log_flow_text(None, prof, e)
+            e.reason = (e.reason or "").split(" Video diulang")[0]   # kalimat "Video diulang..." khusus video
             if e.kind in ("unusual", "busy"):
                 # hanya penolakan akun/server dihitung "Ditolak Flow"; prompt yang melanggar kebijakan bukan salah akun
                 self._note_flow(pid, ok=False)
@@ -383,6 +401,16 @@ class Worker:
                 self._thumb_failed(project, e.reason, run)
         except Exception as e:
             dest.unlink(missing_ok=True)
+            if _browser_closed(e):
+                _, cur = self._thumb(project)
+                n = int((cur or {}).get("closed_tries") or 0) + 1
+                if mine(cur) and n <= MAX_CLOSED_RETRIES:
+                    S.log(f"Jendela Chrome '{prof['name']}' tertutup saat membuat thumbnail → diulang otomatis "
+                          f"({n}/{MAX_CLOSED_RETRIES}).", "warn", profile=prof["name"])
+                    retry("Chrome tertutup · diulang", closed=True)   # akun ini tidak dicatat 'sudah dicoba'
+                    return
+                e = RuntimeError("Jendela Chrome akun ini tertutup saat membuat thumbnail. Jangan tutup jendela Chrome "
+                                 "yang dibuka aplikasi, atau nyalakan 'Chrome tersembunyi' di Pengaturan.")
             self._thumb_failed(project, str(e) or "Thumbnail gagal dibuat.", run)
         finally:
             if sess:
@@ -973,7 +1001,7 @@ class Worker:
             runner = None
             if not cfg.get("demo_mode"):
                 if pid in self.login_profiles():
-                    raise NotLoggedIn()
+                    raise LoginOpen()
                 S.log(f"Membuka Chrome profil '{prof['name']}' untuk gambar", job_id=jid, profile=prof["name"])
                 sess = chrome.ChromeSession(cfg, S.profile_dir(prof), S.log, self.port_for(slot))
                 runner = FlowRunner(sess.page, cfg, lambda m, lvl="info": S.log(m, lvl, jid, prof["name"]),
@@ -1055,6 +1083,8 @@ class Worker:
             S.update_profile(pid, logged_in=False, last_checked=time.time())
             S.log(f"Akun '{prof['name']}' belum login → gambar dipindah ke akun lain.", "warn", jid, prof["name"])
             self._image_retry(job, master, tried, "Akun belum login · pindah akun")
+        except LoginOpen:
+            self._image_retry(job, master, tried - {pid}, "Akun sedang login ulang · menunggu akun bebas")
         except Cancelled:
             self._reset_master(master)
             self._finish_cancelled(jid)
@@ -1639,6 +1669,8 @@ class Worker:
                 self.learn_cost(r.model_used or job["model"], want, r.cost, job.get("quality"))
             if r.model_used and r.model_used != job["model"]:
                 S.update_job(jid, model_used=r.model_used)
+            # durasi yang benar-benar dipilih di Flow (bisa > permintaan) → dipakai juga saat "Unduh ulang"
+            S.update_job(jid, duration_used=r.duration_used or None)
             job_images = (S.get_job(jid) or job).get("images") or []
             if job_images:
                 S.mark_step(jid, "upload", f"Mengunggah {len(job_images)} gambar "
@@ -1706,9 +1738,12 @@ class Worker:
                 S.log(f"Kredit '{prof['name']}' habis → akun ini dilewati sampai reset.", "warn", jid, prof["name"])
             return "ok"
         except OutOfCredits:
-            # Flow bisa menolak job mahal walau saldo masih cukup untuk job lain.
-            if before is not None:
-                S.update_profile(prof["id"], credits=before, depleted=before < self.min_cost())
+            # Flow bisa menolak job mahal walau saldo masih cukup untuk job lain. Kalau saldo tidak terbaca (None) atau
+            # terbaca lebih tinggi dari kenyataan, catat batas atasnya (biaya yang ditolak − 1): tanpa ini SEMUA scene
+            # berikutnya membuka akun yang sama lagi, membuat project, mengunggah gambar, lalu ditolak lagi.
+            need = int((r.cost if r is not None and r.cost else cost) or self.min_cost())
+            cap = before if (before is not None and before < need) else max(0, need - 1)
+            S.update_profile(prof["id"], credits=cap, depleted=cap < self.min_cost(), last_checked=time.time())
             if r is not None and not (S.get_job(jid) or {}).get("flow_video_ready"):
                 try:  # project kosong (kredit kurang) → hapus supaya tidak menumpuk di akun ini
                     if r.cleanup_project():
@@ -1741,8 +1776,11 @@ class Worker:
                 S.log(e.reason, "warn", jid, prof["name"])
                 self._note_flow(prof["id"], ok=False)
                 return "retry"
+            # kartu Flow-nya gagal (tidak ada video) → jangan tawarkan "Unduh ulang" (project_url + generate)
+            gone = {} if (S.get_job(jid) or {}).get("flow_video_ready") else dict(project_url=None,
+                                                                                  flow_video_ready=False)
             if self._finish_job(jid, status="failed", step="Ditolak Flow" if e.kind == "policy" else "Gagal",
-                                error=e.reason, finished=time.time()):
+                                error=e.reason, finished=time.time(), **gone):
                 lic.report(cfg, S, jid, status="gagal", account=prof["name"])
                 S.log(f"Gagal: {e.reason}", "error", jid, prof["name"])
                 return "failed"
@@ -1849,9 +1887,11 @@ class Worker:
                 except Exception as e:
                     S.log(f"Gagal mengecilkan ke 360p: {e}", "warn", jid)
             want = int(job["duration"])
-            if want < 3:
+            used = int(job.get("duration_used") or 3)   # durasi di Flow saat generate (job lama: minimal Flow 3 dtk)
+            if want < used:
                 try:
                     trim_video(output, want, cfg)
+                    S.log(f"Video dipotong jadi {want} dtk (Flow membuat {used} dtk).", job_id=jid)
                 except Exception as e:
                     S.log(f"Video tidak bisa dipotong ke {want} dtk: {e}", "warn", jid)
             published = self._finish_job(jid, status="done", step="Selesai", video_file=output.name, finished=time.time(),

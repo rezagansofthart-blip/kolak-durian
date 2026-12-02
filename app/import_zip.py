@@ -697,7 +697,9 @@ def _commit_v1(store, project, data_dir, import_id, master_name, ref_names, stor
     has_image_stage = any(s.get("image_prompt") for s in project["scenes"])
     needs_master = needs_master and has_image_stage
     uses_master = (needs_master or bool(master_name)) and has_image_stage
-    if uses_master:
+    # Master dari FILE ZIP selalu dicatat (status done), juga kalau semua scene memakai storyboard: thumbnail
+    # (publish.json attach_master), Editor & pembersih penyimpanan membaca master proyek dari image_masters.
+    if needs_master or master_name:
         masters = store.meta.setdefault("image_masters", {})
         if needs_master:
             # dibuat sekali oleh worker sebelum gambar scene pertama (lihat Worker._process_image)

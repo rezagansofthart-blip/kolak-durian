@@ -402,7 +402,8 @@ class ChromeSession:
         self.browser = None
         last_err = None
         retried = False
-        for _ in range(60):
+        deadline = time.monotonic() + 60   # batas waktu nyata (dulu 60 percobaan × s/d 30 dtk = bisa 30 menit)
+        while time.monotonic() < deadline:
             if self.proc.poll() is not None:
                 if retried:
                     break
@@ -414,7 +415,8 @@ class ChromeSession:
                 self.proc = subprocess.Popen(args, **self._popen_kw)
                 continue
             try:
-                self.browser = self.pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}", slow_mo=cfg.get("slow_mo_ms", 0))
+                self.browser = self.pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}", slow_mo=cfg.get("slow_mo_ms", 0),
+                                                                 timeout=5000)
                 break
             except Exception as e:  # Chrome belum siap
                 last_err = e

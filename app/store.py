@@ -104,8 +104,21 @@ class Store:
             if isinstance(info, dict) and info.get("status") == "running":
                 info.update(status="pending", owner=None)
                 meta_changed = True
+        # Thumbnail tab Publikasi yang sedang dibuat saat aplikasi ditutup: antre lagi (kalau tetap "running",
+        # tombol "Buat ulang" ditolak "sedang dibuat" selamanya). Gambar = tanpa kredit video.
+        table = self.meta.get("publish") if isinstance(self.meta.get("publish"), dict) else {}
+        for rec in table.values():
+            thumb = rec.get("thumbnail") if isinstance(rec, dict) else None
+            if isinstance(thumb, dict) and thumb.get("status") == "running":
+                thumb.update(status="pending", run=None, wait=None)
+                meta_changed = True
         if meta_changed:
             self.save_meta()
+        # Cek kredit yang terputus saat aplikasi ditutup: profil jangan tertahan "Mengecek…" selamanya
+        # (disimpan oleh self.save() di bawah)
+        for p in self.profiles:
+            if isinstance(p, dict) and p.get("status") == "checking":
+                p["status"] = "idle"
         self._backfill_scene_counts()
         interrupted = False
         for merge in self.merges:

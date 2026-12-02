@@ -118,7 +118,7 @@ def parse(raw):
             if bad:
                 warnings.append(f"publish.json: id referensi thumbnail tidak valid: {', '.join(bad[:5])}.")
             data["thumbnail"] = {"prompt": clean_text(thumb.get("prompt"), 6000), "aspect_ratio": aspect,
-                                 "references": [r for r in refs if REF_ID.match(r)][:8],
+                                 "references": list(dict.fromkeys(r for r in refs if REF_ID.match(r)))[:8],
                                  "attach_master": bool(thumb.get("attach_master"))}
     if not data:
         warnings.append("publish.json tidak berisi youtube / facebook / tiktok / thumbnail.")
@@ -180,7 +180,7 @@ def save(store, project):
             if old_thumb.get("status") == "done" and not (store.dir / "uploads" / str(old_thumb.get("file"))).is_file():
                 need = True
             if need:   # gagal / filenya hilang → antre lagi (diambil worker._claim_thumbnail)
-                old_thumb.update(status="pending", error=None, tried=[], rejects=0, wait=None, run=None)
+                old_thumb.update(status="pending", error=None, tried=[], rejects=0, wait=None, run=None, closed_tries=None)
         else:
             record["thumbnail"] = {**new_thumb, "status": "pending", "file": None, "error": None, "history": []}
             if old_thumb and old_thumb.get("file"):
