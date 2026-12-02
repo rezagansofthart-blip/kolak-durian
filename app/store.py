@@ -12,7 +12,9 @@ RUNNING_STATES = {"opening", "preparing", "generating", "downloading", "checking
 # berjalan tetap tercatat "berjalan" (lalu ditandai terputus), tidak kembali "antre" dan diulang
 # otomatis sehingga kredit terpakai dua kali.
 BACKUP_FIELDS = ("status", "image_status", "video_file", "image_file", "profile_id", "image_profile_id")
-MAX_PROJECT_SCENES = 100
+# Scene per proyek (dulu 100; proyek panjang sejak 1.19.0). Klip yang diunggah sendiri di Editor Video diberi
+# nomor DI ATAS batas ini (10001, …); klip unggahan lama bernomor 101, … tetap dikenali dari draft Editor.
+MAX_PROJECT_SCENES = 10000
 
 
 def now():
@@ -50,6 +52,7 @@ class Store:
     def __init__(self, data_dir: Path):
         self.dir = data_dir
         self.on_error = None  # dipanggil saat ada log error (kirim log ke dashboard)
+        self._save_timer = None   # simpan tertunda (perubahan kecil digabung, lihat update_job)
         self.dir.mkdir(parents=True, exist_ok=True)
         (self.dir / "videos").mkdir(exist_ok=True)
         (self.dir / "uploads").mkdir(exist_ok=True)
@@ -64,12 +67,27 @@ class Store:
         # Catat kalau ada file yang rusak (mis. laptop mati saat menyimpan) dan sudah dipulihkan.
         while safejson.recovered:
             self.log(safejson.recovered.pop(0), "warn")
-        # Job yang terputus saat aplikasi ditutup ditandai gagal (tidak diulang otomatis
-        # supaya kredit tidak terpakai dua kali).
+        # Job yang terputus saat aplikasi ditutup:
+        # - belum sampai klik Generate di Flow (belum ada kredit terpakai) atau masih tahap gambar (gratis)
+        #   → LANJUT OTOMATIS (kembali antre);
+        # - sudah klik Generate → ditandai gagal (tidak diulang otomatis supaya kredit tidak terpakai dua kali);
+        #   kalau videonya sudah jadi di Flow, "Unduh ulang" mengambilnya tanpa kredit.
+        self.resumed = 0
         for j in self.jobs:
             if j.get("status") in RUNNING_STATES:
-                j["status"] = "failed"
-                j["error"] = "Terputus karena aplikasi ditutup saat proses berjalan."
+                spent = ("generate" in (j.get("steps_done") or []) or j.get("flow_video_ready")
+                         or j.get("status") in ("generating", "downloading", "checking"))
+                if j.get("image_status") == "pending" or not spent:
+                    # akun yang sedang dipakai saat terputus jangan dihitung "sudah dicoba": kalau hanya ada satu
+                    # akun, job ini langsung gagal "Tidak ada akun" setelah dilanjutkan
+                    tried = [p for p in (j.get("tried_profiles") or []) if p != j.get("profile_id")]
+                    j.update(status="queued", step="Dilanjutkan otomatis (aplikasi ditutup saat berjalan)",
+                             steps_done=[], started=None, slot=None, error=None, tried_profiles=tried)
+                    self.resumed += 1
+                else:
+                    j["status"] = "failed"
+                    j["error"] = ("Terputus karena aplikasi ditutup saat Flow membuat video. Klik 'Unduh ulang' "
+                                  "kalau videonya sudah jadi (tanpa kredit), atau 'Ulangi'.")
         # Gambar referensi (schema 2.0) & master yang sedang dibuat saat aplikasi ditutup: kembalikan ke antrean.
         # Kalau tetap "running", semua scene lain menunggu selamanya ("Menunggu gambar referensi/master").
         meta_changed = False
@@ -91,6 +109,9 @@ class Store:
                 interrupted = True
         if interrupted:
             self.save_merges()
+        if self.resumed:
+            self.log(f"{self.resumed} scene yang terputus saat aplikasi ditutup dilanjutkan otomatis "
+                     "(belum ada kredit terpakai).", "success")
         self.save()
 
     def _backfill_scene_counts(self):
@@ -124,10 +145,38 @@ class Store:
         # Ditulis ke file sementara, dipaksa masuk disk, baru mengganti file asli.
         safejson.write_json(self.dir / name, data, force_backup=force_backup)
 
+    SAVE_DELAY = 1.0   # detik; perubahan kecil (teks langkah, progres) digabung paling lama selama ini
+
     def save(self, force_backup=False):
         with self.lock:
+            if self._save_timer is not None:
+                self._save_timer.cancel()
+                self._save_timer = None
             self._write("jobs.json", self.jobs, force_backup)
             self._write("profiles.json", self.profiles, force_backup)
+
+    def save_soon(self):
+        """Simpan sebentar lagi (sekali untuk banyak perubahan kecil). Proyek 1.000+ scene: jobs.json bisa
+        beberapa MB, jadi tidak ditulis ulang untuk setiap perubahan teks langkah."""
+        with self.lock:
+            if self._save_timer is None:
+                self._save_timer = threading.Timer(self.SAVE_DELAY, self._flush_soon)
+                self._save_timer.daemon = True
+                self._save_timer.start()
+
+    def _flush_soon(self):
+        with self.lock:
+            if self._save_timer is None:
+                return   # sudah tersimpan oleh save() lain
+            self._save_timer = None
+            self._write("jobs.json", self.jobs, False)
+            self._write("profiles.json", self.profiles, False)
+
+    def flush(self):
+        """Tulis perubahan yang masih tertunda (dipanggil saat aplikasi ditutup)."""
+        with self.lock:
+            if self._save_timer is not None:
+                self.save()
 
     def save_meta(self, force_backup=True):
         # meta.json kecil; cadangan selalu diperbarui (status gambar master ikut aman).
@@ -189,7 +238,8 @@ class Store:
                 pass
 
     # ---------- jobs ----------
-    def add_job(self, **fields):
+    def add_job(self, save=True, **fields):
+        """save=False: dipakai impor ZIP (ribuan kartu) — panggil save() sekali di akhir."""
         job = {
             "id": uuid.uuid4().hex[:10],
             "created": now(),
@@ -209,7 +259,8 @@ class Store:
         }
         with self.lock:
             self.jobs.append(job)
-            self.save()
+            if save:
+                self.save()
         return job
 
     def get_job(self, jid):
@@ -222,7 +273,10 @@ class Store:
             if j:
                 important = any(k in BACKUP_FIELDS and j.get(k) != v for k, v in fields.items())
                 j.update(fields)
-                self.save(force_backup=important)
+                if important:
+                    self.save(force_backup=True)   # status/file/akun: langsung disimpan + cadangan
+                else:
+                    self.save_soon()
             return j
 
     def cancel_jobs(self, running_states):

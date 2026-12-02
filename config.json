@@ -7,6 +7,8 @@
   "license_server": "https://ninzcreative.my.id/kt",
   "demo_mode": false,
   "max_parallel": 3,
+  "batch_size": 0,
+  "batch_rest_min": 15,
   "credit_reset_time": "01:00",
   "close_chrome_after": true,
   "delete_flow_project": true,

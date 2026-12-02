@@ -130,8 +130,9 @@ Hal penting yang sering salah:
 - **Status job**: `queued`, lalu salah satu `opening`/`preparing`/`generating`/`downloading`/`checking`
   (lihat `RUNNING_STATES` di `store.py`), lalu `done` / `failed` / `cancelled`.
 - **Selalu ubah job lewat `store.update_job` / `store.cancel_jobs`**, jangan menyunting `store.jobs`
-  tanpa `store.lock`. Setiap `update_job` menulis ulang `jobs.json`, jadi untuk perubahan massal pakai
-  satu kunci + satu `store.save()` (contoh: `Store.cancel_jobs`).
+  tanpa `store.lock`. `update_job` menulis `jobs.json` langsung untuk field penting (`BACKUP_FIELDS`), selain itu
+  ditunda ±1 dtk (`save_soon`; `store.flush()` sebelum aplikasi keluar). Untuk perubahan massal pakai satu kunci +
+  satu `store.save()` (contoh: `Store.cancel_jobs`, `add_job(save=False)` di importir).
 - **Config pengguna menang**, kecuali kunci di `PROGRAM_KEYS` (`paths.py`) yang selalu dari program.
   Kalau menambah pengaturan yang harus ikut versi baru, tambahkan ke `PROGRAM_KEYS`.
 - **Chrome per akun berjalan tersembunyi** (`--headless=new`) dengan `--user-data-dir` di
@@ -158,7 +159,7 @@ Hal penting yang sering salah:
   - `Kredit diperbarui setiap hari pukul 14.04` (ID, akun gratis)
   - `Direset pada 25 Nov pukul 22.44` (ID, akun berbayar)
   - `Resets Nov 25 at 10:44 PM` (EN, akun berbayar: bulan dulu, jam 12 jam)
-- **ZIP Story Creator**: jumlah scene bebas 1–100 (order harus urut mulai 1). Durasi bawaan di `generation.duration_seconds`; sejak 1.12.0 tiap scene boleh punya `duration_seconds` sendiri (minimal 3 detik, maks. `max_duration_sec`). Kalau semua scene punya durasi sendiri, durasi bawaan boleh dikosongkan.
+- **ZIP Story Creator**: jumlah scene 1–5.000 per ZIP (order harus urut mulai 1; sejak 1.19.0, dulu 1–100). Durasi bawaan di `generation.duration_seconds`; sejak 1.12.0 tiap scene boleh punya `duration_seconds` sendiri (minimal 3 detik, maks. `max_duration_sec`). Kalau semua scene punya durasi sendiri, durasi bawaan boleh dikosongkan.
 - **Durasi**: slider Omni 1.2 bernilai 0–12 = 3–15 detik (`duration_offset` 3). Akun gratis dibatasi 10 detik
   oleh Flow. Durasi 1–2 detik dibuat 3 detik lalu dipotong (`merge.trim_video`).
 - **Kualitas**: 720p = 3 kredit/detik s/d 10 dtk lalu 6/detik; 360p = 1 lalu 2 (`credit_rate`).
@@ -265,6 +266,38 @@ menambal file secara otomatis.
   `ui["claim_buttons"]` ("Klaim poin bonus", "Claim bonus points", ...) pada pop-up yang membicarakan poin, lalu
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
+
+## 38. Proyek besar 1.000+ scene (1.19.0)
+
+Format `manifest.json` (schema 1.0 & 2.0) TIDAK berubah. Yang berubah hanya batas dan cara aplikasi memprosesnya.
+
+- **Batas importir** (`import_zip.py`): `MAX_SCENES` 5.000 per ZIP (`store.MAX_PROJECT_SCENES` 10.000 per proyek),
+  manifest 32 MB (tanpa cek rasio kompresi; batas keras tetap), ZIP 4 GB / isi 8 GB, file 60 MB, `references` 300,
+  lampiran tetap maks. 8 per scene. Path traversal, file terenkripsi, dan rasio > 200 (file > 8 MB) tetap ditolak.
+  ZIP dibaca dari file sementara (bukan ke RAM); gambar divalidasi dari 16 byte pertama lalu dibaca saat disimpan
+  (`ZipEntry`). Panggil `close_zip(project)` setelah selesai. Scene diurutkan numerik berdasarkan `order`.
+- **Impor per rentang**: `POST /api/imports?scene_from=&scene_to=` (UI: kolom "Scene dari–sampai" di kotak ZIP).
+  Preview mengirim `scene_total`, `scene_orders`, `scene_costs`, `imported_orders`. Bentrok hanya dicek untuk scene
+  yang tumpang tindih (409). Job menyimpan `project_scene_count` dan `zip_name`. Impor rentang berikutnya
+  mempertahankan gambar referensi/master yang sudah dibuat (`_keep_previous`).
+- **Kecepatan**: `add_job(save=False)` + satu `save()` per impor; `update_job` field ringan → `save_soon`.
+  `/api/state` mengirim kartu ringkas (`_card_job`: prompt dipotong 400 karakter + `prompt_cut`/`prompt_len`, tanpa
+  riwayat prompt); data lengkap lewat `GET /api/jobs/{id}` (dipakai Edit & Salin). Laporan impor ke server lisensi
+  di thread latar, maks. 50 kartu terakhir. UI: 50 kartu per halaman (`JOBS_PER_PAGE`, pemilih halaman di
+  `#jobPager`), gambar `loading="lazy"`. Uji 1.200 scene: parse 0,2 dtk, impor < 0,3 dtk, state 1,5 MB.
+- **Lanjut otomatis setelah restart** (`Store.__init__`): job yang terputus SEBELUM klik Generate (atau masih tahap
+  gambar) kembali antre ("Dilanjutkan otomatis…"), akun yang sedang dipakai dikeluarkan dari `tried_profiles`
+  (kalau tidak, akun tunggal langsung "Tidak ada akun"). Yang sudah klik Generate tetap gagal + "Unduh ulang".
+- **Jeda aman** (Pengaturan `batch_size` 0–1000, 0 = mati; `batch_rest_min` 1–240): setelah N generate dimulai,
+  `_claim` berhenti mengambil job sampai `meta.batch.rest_until`; chip antrean menampilkan "jeda s/d HH:MM".
+- **Gabung panjang** (`merge.py`): klip seragam → concat copy (timeout 3 jam); tidak seragam → setiap klip
+  dinormalisasi SENDIRI (`part_NNNNN.mp4`, 48 kHz stereo, timescale 90000) lalu concat copy. Tidak ada lagi satu
+  filter_complex dengan ribuan input. Editor: render per scene (`scene-00001.nut`) lalu concat; timeout akhir
+  `max(3600, durasi×3)`. Klip unggahan Editor maks. 8 GB (dulu 512 MB); ekspor tanpa batas ukuran.
+- **Nomor klip unggahan Editor**: klip baru diberi nomor > `MAX_PROJECT_SCENES` (10001, …) supaya tidak bentrok
+  dengan scene yang diimpor belakangan; klip lama (101, …) tetap dikenali dari `scene_assets` di draft.
+- **Nama unduhan per scene**: `_scene_download_name` → `"<nama ZIP> - Scene 0012[ v2].mp4"` (lebar angka ikut
+  jumlah scene, min. 3 digit; tanpa nama ZIP → judul proyek). Video teks biasa tetap memakai nama lama.
 
 ## 37. Perbaikan audit ketiga (1.18.3)
 

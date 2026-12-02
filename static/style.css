@@ -226,6 +226,12 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .tab.active i { color: var(--forest); background: var(--tint); }
 .results, .acc-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr)); gap: 11px; align-items: start; }
 .results { grid-template-columns: repeat(auto-fill, minmax(min(244px, 100%), 1fr)); }
+.zip-range { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0 0; font-size: 12px; color: var(--muted); }
+.zip-range input.input { width: 84px; padding-block: 4px; }
+.zip-range .warn { color: var(--danger, #b3261e); }
+.pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px; margin-top: 14px; color: var(--muted); font-size: 12px; }
+.pager label { display: flex; align-items: center; gap: 6px; }
+.pager select.input { width: auto; min-width: 110px; padding-block: 4px; }
 .empty { display: grid; justify-items: center; align-content: center; gap: 7px; min-height: 320px; padding: 18px; border: 1px dashed var(--line-strong); border-radius: 12px; background: #f8faf4; text-align: center; }
 .empty.small { min-height: 132px; }
 .empty b { font: 730 17px/1.25 var(--display); letter-spacing: -.025em; }

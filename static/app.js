@@ -43,7 +43,9 @@ const ui = {
   mode: "text", orientation: "landscape", resolution: "720p", quality: "720p", count: 1,
   files: {}, // slot index -> File
   filter: "all", page: "generator", state: null, cardSig: {}, previews: [],
+  jobPage: 0,   // halaman daftar kartu (proyek 1.000+ scene: tidak semua kartu dirender sekaligus)
 };
+const JOBS_PER_PAGE = 50;
 
 /* ---------------- api ---------------- */
 async function api(path, opts = {}) {
@@ -270,8 +272,12 @@ async function importZip(f) {
   try {
     const p = await api("/api/imports?dry_run=true", { method: "POST", body: fd });
     if (ui.zipRequest !== request) return;
-    if (p.existing_jobs) { toast(`Proyek “${p.title}” sudah diimpor (${p.existing_jobs} video). Hapus kartu video lama sebelum mengimpor ulang.`, "err"); return; }
-    ui.zip = { file: f, preview: p };
+    const done = new Set(p.imported_orders || []);
+    const left = (p.scene_orders || []).filter((o) => !done.has(o));
+    if (p.existing_jobs && !left.length) { toast(`Semua scene “${p.title}” sudah diimpor (${p.existing_jobs} video). Hapus kartu video lama sebelum mengimpor ulang.`, "err"); return; }
+    const orders = p.scene_orders || [];
+    // bawaan: dari scene pertama yang belum diimpor sampai scene terakhir (impor bertahap untuk proyek panjang)
+    ui.zip = { file: f, preview: p, from: left.length ? left[0] : orders[0] || 1, to: orders[orders.length - 1] || p.scenes };
     setSeg("quality", p.quality);
     renderZip();
     toast(`ZIP “${p.title}” siap. Pilih 360p / 720p lalu tekan Generate.`, "ok");
@@ -291,8 +297,53 @@ function setSeg(name, val) {
   });
   ui[name] = val;
 }
+function zipSelection() {
+  const z = ui.zip, p = z?.preview;
+  if (!p?.scene_orders) return null;
+  const lo = Math.min(z.from, z.to), hi = Math.max(z.from, z.to);
+  const idx = p.scene_orders.map((o, i) => (o >= lo && o <= hi ? i : -1)).filter((i) => i >= 0);
+  const done = new Set(p.imported_orders || []);
+  const clash = idx.filter((i) => done.has(p.scene_orders[i])).length;
+  const credits = Object.fromEntries(Object.entries(p.scene_costs || {}).map(([q, list]) => [q, idx.reduce((s, i) => s + (list[i] || 0), 0)]));
+  return { lo, hi, scenes: idx.length, videos: idx.length * (p.outputs_per_scene || 1), credits, clash,
+           full: idx.length === p.scene_orders.length };
+}
+function renderZipRange() {
+  const p = ui.zip?.preview;
+  const show = !!p && (p.scene_total || 0) > 1;
+  $("#zipRange").classList.toggle("hidden", !show);
+  if (!show) return;
+  if (document.activeElement !== $("#zipFrom")) $("#zipFrom").value = ui.zip.from;
+  if (document.activeElement !== $("#zipTo")) $("#zipTo").value = ui.zip.to;
+  const sel = zipSelection();
+  const done = (p.imported_orders || []).length;
+  $("#zipRangeNote").innerHTML = `dari ${p.scene_total} scene${done ? ` · ${done} sudah diimpor` : ""}`
+    + (sel.clash ? ` · <b class="warn">${sel.clash} scene di rentang ini sudah diimpor</b>` : "");
+}
+["zipFrom", "zipTo"].forEach((id) => $(`#${id}`).addEventListener("input", (e) => {
+  if (!ui.zip) return;
+  const v = Math.round(Number(e.target.value));
+  if (!Number.isFinite(v) || v < 1) return;
+  ui.zip[id === "zipFrom" ? "from" : "to"] = v;
+  renderZipRange();
+  renderSummary();
+}));
+// Saat kolom ditinggalkan, rapikan angka ke rentang scene yang ada (mis. 99999 → scene terakhir).
+["zipFrom", "zipTo"].forEach((id) => $(`#${id}`).addEventListener("change", () => {
+  const orders = ui.zip?.preview?.scene_orders;
+  if (!orders?.length) return;
+  const first = orders[0], last = orders[orders.length - 1];
+  const fit = (v) => Math.min(last, Math.max(first, Math.round(Number(v)) || first));
+  ui.zip.from = fit(ui.zip.from);
+  ui.zip.to = fit(ui.zip.to);
+  $("#zipFrom").value = ui.zip.from;
+  $("#zipTo").value = ui.zip.to;
+  renderZipRange();
+  renderSummary();
+}));
 function renderZip() {
   const p = ui.zip?.preview;
+  renderZipRange();
   $("#zipDrop").classList.toggle("loaded", !!p);
   $("#zipClear").classList.toggle("hidden", !p);
   $("#zipBtn").textContent = p ? "Ganti ZIP" : "Pilih ZIP";
@@ -335,8 +386,9 @@ function costPer() {
 }
 function renderSummary() {
   const z = ui.zip?.preview;
-  $("#genLabel").textContent = z ? `Generate ${z.videos} video` : "Generate";
-  if (z) { $("#genCost").textContent = z.credits[ui.quality] ?? "?"; return; }
+  const sel = z && zipSelection();
+  $("#genLabel").textContent = z ? `Generate ${sel ? sel.videos : z.videos} video` : "Generate";
+  if (z) { $("#genCost").textContent = (sel ? sel.credits[ui.quality] : z.credits[ui.quality]) ?? "?"; return; }
   const n = promptCount() * ui.count;
   const cost = costPer();
   $("#genCost").textContent = n > 1 ? `${cost} × ${n}` : cost;
@@ -385,7 +437,10 @@ async function generateZip() {
   fd.append("file", ui.zip.file);
   btn.disabled = true;
   try {
-    const r = await api(`/api/imports?quality=${encodeURIComponent(ui.quality)}`, { method: "POST", body: fd });
+    const sel = zipSelection();
+    const range = sel && !sel.full ? `&scene_from=${sel.lo}&scene_to=${sel.hi}` : "";
+    if (sel && !sel.scenes) throw new Error("Tidak ada scene di rentang itu.");
+    const r = await api(`/api/imports?quality=${encodeURIComponent(ui.quality)}${range}`, { method: "POST", body: fd });
     toast(`${r.videos} video dari “${r.title}” masuk antrean (${r.quality}).`, "ok");
     ui.zip = null;
     renderZip();
@@ -398,6 +453,7 @@ async function generateZip() {
 /* ---------------- results ---------------- */
 function setFilter(filter) {
   ui.filter = filter;
+  ui.jobPage = 0;
   $$(".tab").forEach((tab) => {
     const active = tab.dataset.filter === filter;
     tab.classList.toggle("active", active);
@@ -442,7 +498,7 @@ function cardHTML(j) {
   } else if (j.image_file && !running) {
     // tahap gambar Flow: tampilkan gambar scene sebelum videonya jadi
     const cap = j.image_status === "review" ? "Gambar jadi · menunggu persetujuan" : j.status === "failed" ? `Gagal di: ${j.step}` : (j.step || "Gambar jadi");
-    media = `<img class="img-thumb" src="/uploads/${encodeURIComponent(j.image_file)}" alt="Gambar scene"><div class="img-cap">${esc(cap)}</div>`;
+    media = `<img class="img-thumb" src="/uploads/${encodeURIComponent(j.image_file)}" alt="Gambar scene" loading="lazy" decoding="async"><div class="img-cap">${esc(cap)}</div>`;
   } else if (j.status === "queued") {
     media = `<div class="ph"><div class="ph-icon" style="color:var(--muted)">${ICONS.clock}</div><div class="ph-step">${esc(j.step || "Menunggu antrean")}</div><div class="ph-msg">Akan jalan otomatis saat ada akun yang bebas.</div></div>`;
   } else if (j.status === "cancelled") {
@@ -670,12 +726,18 @@ function renderResults(st) {
     setT("#emptyMessage", empty[1]);
     $("#emptyAction").classList.toggle("hidden", ui.filter !== "all" || !!ui.zip);
   }
-  const ids = new Set(jobs.map((j) => j.id));
+  // paginasi: hanya JOBS_PER_PAGE kartu yang dirender (dan video/gambarnya dimuat)
+  const pages = Math.max(1, Math.ceil(jobs.length / JOBS_PER_PAGE));
+  ui.jobPage = Math.min(Math.max(0, ui.jobPage), pages - 1);
+  const first = ui.jobPage * JOBS_PER_PAGE;
+  const pageJobs = jobs.slice(first, first + JOBS_PER_PAGE);
+  renderPager(pages, first, pageJobs.length, jobs.length);
+  const ids = new Set(pageJobs.map((j) => j.id));
   $$(".card", box).forEach((c) => { if (!ids.has(c.dataset.id)) { c.remove(); delete ui.cardSig[c.dataset.id]; } });
-  jobs.forEach((j, i) => {
+  pageJobs.forEach((j, i) => {
     const sig = JSON.stringify([j.status, j.step, j.steps_done, j.video_file, j.profile_name, j.error,
       j.credits_after, j.slot, j.can_redownload, j.resolution_got, j.model_used, j.cost, j.screenshot,
-      j.created, j.finished, j.started, j.demo, j.prompt, j.project_id, j.scene_id, j.manual_scene, j.prompt_draft,
+      j.created, j.finished, j.started, j.demo, j.prompt, j.prompt_len, j.project_id, j.scene_id, j.manual_scene, j.prompt_draft,
       j.image_status, j.image_file, j.image_prompt,
       st.merge_projects?.some((p) => p.missing_scenes?.length)]);
     let el = box.querySelector(`.card[data-id="${j.id}"]`);
@@ -693,6 +755,33 @@ function renderResults(st) {
   });
   tickElapsed();
 }
+function renderPager(pages, first, shown, total) {
+  const pager = $("#jobPager");
+  pager.classList.toggle("hidden", pages <= 1);
+  if (pages <= 1) return;
+  const key = `${pages}|${ui.jobPage}|${total}`;
+  if (pager.dataset.key === key) return;
+  pager.dataset.key = key;
+  const opts = Array.from({ length: pages }, (_, p) => {
+    const a = p * JOBS_PER_PAGE + 1, b = Math.min(total, (p + 1) * JOBS_PER_PAGE);
+    return `<option value="${p}" ${p === ui.jobPage ? "selected" : ""}>${a}–${b}</option>`;
+  }).join("");
+  pager.innerHTML = `<button type="button" class="ghost-btn" data-page-go="-1" ${ui.jobPage ? "" : "disabled"}>‹ Sebelumnya</button>
+    <label>Kartu <select class="input" data-page-pick aria-label="Pilih halaman">${opts}</select> dari ${total}</label>
+    <button type="button" class="ghost-btn" data-page-go="1" ${ui.jobPage < pages - 1 ? "" : "disabled"}>Berikutnya ›</button>`;
+}
+document.addEventListener("click", (e) => {
+  const go = e.target.closest("[data-page-go]");
+  if (!go || !ui.state) return;
+  ui.jobPage += Number(go.dataset.pageGo);
+  renderResults(ui.state);
+  $("#resultsTitle")?.scrollIntoView({ block: "start", behavior: "smooth" });
+});
+document.addEventListener("change", (e) => {
+  if (!e.target.matches("[data-page-pick]") || !ui.state) return;
+  ui.jobPage = Number(e.target.value);
+  renderResults(ui.state);
+});
 function tickElapsed() {
   if (ui.page !== "generator") return;
   const now = Date.now() / 1000;
@@ -707,7 +796,7 @@ $("#results").addEventListener("click", async (e) => {
   const job = ui.state.jobs.find((j) => j.id === id);
   if (!job) return;
   try {
-    if (act === "edit") { openSceneEditor(job); return; }
+    if (act === "edit") { openSceneEditor(await api(`/api/jobs/${id}`)); return; }   // kartu hanya membawa potongan prompt
     if (act === "img-edit") { openImagePrompt(job); return; }
     if (act === "img-regen") {
       await post(`/api/jobs/${id}/image/regenerate`);
@@ -716,7 +805,10 @@ $("#results").addEventListener("click", async (e) => {
     if (act === "img-approve") { await post(`/api/jobs/${id}/image/approve`); toast("Gambar disetujui → lanjut ke video.", "ok"); }
     if (act === "assign") { openSceneAssignment(job); return; }
     if (act === "unassign") { await put(`/api/jobs/${id}/scene`, { project_id: null }); toast("Klip dilepas dari proyek."); }
-    if (act === "copy") { await navigator.clipboard.writeText(job.prompt); toast("Prompt disalin."); return; }
+    if (act === "copy") {
+      const full = job.prompt_cut ? (await api(`/api/jobs/${id}`)).prompt : job.prompt;
+      await navigator.clipboard.writeText(full); toast("Prompt disalin."); return;
+    }
     if (act === "expand") { openPlayer(job); return; }
     if (act === "cancel") { await post(`/api/jobs/${id}/cancel`); toast("Membatalkan…"); }
     if (act === "redownload") { await post(`/api/jobs/${id}/redownload`); toast("Unduh ulang dari Flow dimulai (tanpa kredit).", "ok"); }
@@ -1298,7 +1390,9 @@ function render(st) {
     && (p.credits == null || p.credits >= t.cost)).length;
 
   $("#chipRunning").textContent = `${running}/${w.max_parallel}`;
-  $("#chipQueue").textContent = w.queued;
+  $("#chipQueue").textContent = w.rest_until
+    ? `${w.queued} · jeda s/d ${new Date(w.rest_until * 1000).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}`
+    : w.queued;
   $("#chipCredits").textContent = t.credits ?? "—";
   setT("#chipDone", done);
   setT("#chipReady", ready);

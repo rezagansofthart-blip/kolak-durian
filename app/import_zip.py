@@ -22,12 +22,16 @@ from pathlib import PurePosixPath
 
 from .store import MAX_PROJECT_SCENES
 
-MAX_ZIP_BYTES = 200 * 1024 * 1024
-MAX_TOTAL_BYTES = 600 * 1024 * 1024
-MAX_FILE_BYTES = 60 * 1024 * 1024
-MAX_MANIFEST_BYTES = 1024 * 1024
+# Proyek panjang (1.000+ scene) didukung sejak 1.19.0. ZIP dibaca dari file di disk dan gambar diekstrak satu per
+# satu saat diantrekan, jadi ukuran ZIP tidak lagi menghabiskan RAM.
+MAX_ZIP_BYTES = 4 * 1024 * 1024 * 1024        # 4 GB (ZIP berisi ribuan storyboard)
+MAX_TOTAL_BYTES = 8 * 1024 * 1024 * 1024      # 8 GB setelah diekstrak (anti zip-bomb)
+MAX_FILE_BYTES = 60 * 1024 * 1024             # per gambar
+MAX_MANIFEST_BYTES = 32 * 1024 * 1024         # manifest.json ribuan scene
 MAX_PROMPT_BYTES = 200 * 1024
-MAX_SCENES = MAX_PROJECT_SCENES
+MAX_RATIO = 200                               # rasio kompresi maksimal per file besar (anti zip-bomb)
+MAX_SCENES = 5000                             # per ZIP; proyek lebih panjang dipecah per bagian
+assert MAX_SCENES <= MAX_PROJECT_SCENES
 MAX_OUTPUTS = 4
 MIN_SCENE_DURATION = 3   # durasi per scene (scenes[].duration_seconds) minimal 3 detik
 
@@ -54,7 +58,7 @@ MODES = {"text", "frames", "ingredients"}
 SCHEMAS = ("1.0", "2.0")
 REF_KINDS = {"character", "location", "property", "product", "style", "other"}
 SCENE_IMAGE = {"storyboard", "keyframe", "none"}
-MAX_REFERENCES = 60
+MAX_REFERENCES = 300
 REF_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 
@@ -67,6 +71,27 @@ def max_inputs(cfg):
 
 class ZipImportError(ValueError):
     """ZIP tidak memenuhi format project Story Creator."""
+
+
+class ZipEntry:
+    """Gambar di dalam ZIP yang baru dibaca saat disimpan (bukan disimpan di RAM selama validasi)."""
+    __slots__ = ("zf", "name")
+
+    def __init__(self, zf, name):
+        self.zf, self.name = zf, name
+
+    def read(self):
+        return self.zf.read(self.name)
+
+
+def close_zip(project):
+    """Tutup file ZIP milik hasil parse_zip (setelah diantrekan / pratinjau)."""
+    zf = (project or {}).pop("_zip", None)
+    if zf is not None:
+        try:
+            zf.close()
+        except Exception:
+            pass
 
 
 def _norm(text):
@@ -85,7 +110,7 @@ def _safe_path(value, field):
     return str(path)
 
 
-def _read_entry(zf, name, limit=MAX_FILE_BYTES):
+def _read_entry(zf, name, limit=MAX_FILE_BYTES, check_ratio=True):
     try:
         info = zf.getinfo(name)
     except KeyError:
@@ -96,10 +121,38 @@ def _read_entry(zf, name, limit=MAX_FILE_BYTES):
         raise ZipImportError(f"File terenkripsi tidak didukung: {name}")
     if info.file_size > limit:
         raise ZipImportError(f"File terlalu besar: {name} ({info.file_size} byte)")
-    data = zf.read(name)
+    if check_ratio:
+        _check_ratio(info)
+    data = zf.read(name)   # zipfile berhenti di file_size yang tercatat, jadi `limit` tetap batas keras
     if len(data) > limit:
         raise ZipImportError(f"File terlalu besar: {name}")
     return data
+
+
+def _check_ratio(info):
+    if info.file_size > 8 * 1024 * 1024 and info.file_size > MAX_RATIO * max(info.compress_size, 1):
+        raise ZipImportError(f"File mencurigakan (rasio kompresi terlalu tinggi): {info.filename}")
+
+
+def _image_entry(zf, name, limit=MAX_FILE_BYTES):
+    """Validasi gambar dari header-nya saja; isinya dibaca nanti lewat ZipEntry. Mengembalikan (entry, suffix)."""
+    try:
+        info = zf.getinfo(name)
+    except KeyError:
+        raise ZipImportError(f"File wajib tidak ada di ZIP: {name}") from None
+    if info.is_dir():
+        raise ZipImportError(f"Path harus berupa file: {name}")
+    if info.flag_bits & 0x1:
+        raise ZipImportError(f"File terenkripsi tidak didukung: {name}")
+    if info.file_size > limit:
+        raise ZipImportError(f"File terlalu besar: {name} ({info.file_size} byte)")
+    _check_ratio(info)
+    try:
+        with zf.open(name) as f:
+            head = f.read(16)
+    except (zipfile.BadZipFile, OSError, RuntimeError) as e:
+        raise ZipImportError(f"{name} tidak bisa dibaca: {e}") from None
+    return ZipEntry(zf, name), _image_suffix(name, head)
 
 
 def _image_suffix(name, data):
@@ -133,7 +186,9 @@ def _pick_model(raw, cfg):
 
 
 def _read_manifest(zf):
-    raw = _read_entry(zf, "manifest.json", MAX_MANIFEST_BYTES)
+    # Manifest sudah dibatasi keras 32 MB; JSON ribuan scene yang mirip-mirip bisa terkompres > 200×,
+    # jadi pemeriksaan rasio tidak dipakai di sini (supaya manifest 20 MB+ tetap diterima).
+    raw = _read_entry(zf, "manifest.json", MAX_MANIFEST_BYTES, check_ratio=False)
     try:
         manifest = json.loads(raw.decode("utf-8-sig"))
     except Exception as e:
@@ -146,20 +201,37 @@ def _read_manifest(zf):
 
 
 def parse_zip(raw_zip, cfg):
-    """Validasi ZIP dan kembalikan project + scene siap diantrekan."""
-    if not raw_zip:
+    """Validasi ZIP dan kembalikan project + scene siap diantrekan.
+    raw_zip = bytes ATAU file biner yang bisa di-seek (unggahan di disk, untuk ZIP besar). ZIP tetap terbuka di
+    project["_zip"] sampai close_zip(project) supaya gambar dibaca saat queue_project."""
+    if isinstance(raw_zip, (bytes, bytearray)):
+        size, head, source = len(raw_zip), bytes(raw_zip[:2]), io.BytesIO(raw_zip)
+    else:
+        source = raw_zip
+        source.seek(0, 2); size = source.tell(); source.seek(0)
+        head = source.read(2); source.seek(0)
+    if not size:
         raise ZipImportError("File ZIP kosong.")
-    if len(raw_zip) > MAX_ZIP_BYTES:
-        raise ZipImportError(f"ZIP terlalu besar (maks {MAX_ZIP_BYTES // (1024 * 1024)} MB).")
-    if not raw_zip.startswith(b"PK"):
+    if size > MAX_ZIP_BYTES:
+        raise ZipImportError(f"ZIP terlalu besar (maks {MAX_ZIP_BYTES // (1024 ** 3)} GB).")
+    if head != b"PK":
         raise ZipImportError("File bukan ZIP.")
 
     try:
-        zf = zipfile.ZipFile(io.BytesIO(raw_zip))
+        zf = zipfile.ZipFile(source)
     except zipfile.BadZipFile as e:
         raise ZipImportError(f"ZIP rusak: {e}") from None
+    try:
+        project = _parse_open_zip(zf, cfg)
+    except BaseException:
+        zf.close()
+        raise
+    project["_zip"] = zf
+    return project
 
-    with zf:
+
+def _parse_open_zip(zf, cfg):
+    if True:   # (isi lama dari blok `with zf:`; ZIP sekarang ditutup oleh close_zip)
         total = sum(i.file_size for i in zf.infolist() if not i.is_dir())
         if total > MAX_TOTAL_BYTES:
             raise ZipImportError("Isi ZIP terlalu besar setelah diekstrak.")
@@ -226,9 +298,8 @@ def parse_zip(raw_zip, cfg):
         master_name = manifest.get("master_reference")
         if master_name:
             master_name = _safe_path(master_name, "master_reference")
-            master_data = _read_entry(zf, master_name)
-            master = {"name": master_name, "data": master_data,
-                      "suffix": _image_suffix(master_name, master_data)}
+            master_data, master_suffix = _image_entry(zf, master_name)
+            master = {"name": master_name, "data": master_data, "suffix": master_suffix}
         elif manifest.get("master_prompt"):
             master_prompt = read_text(manifest["master_prompt"], "master_prompt")
         # Foto asli pengguna (skill Affiliator TikTok): wajah model dan produk. Dilampirkan di Flow saat
@@ -247,9 +318,8 @@ def parse_zip(raw_zip, cfg):
                     raise ZipImportError(f"reference_photos.{role} harus berupa daftar file.")
                 for item in items:
                     path = _safe_path(item, f"reference_photos.{role}")
-                    data = _read_entry(zf, path)
-                    reference_photos.append({"role": role, "name": path, "data": data,
-                                             "suffix": _image_suffix(path, data)})
+                    data, suffix = _image_entry(zf, path)
+                    reference_photos.append({"role": role, "name": path, "data": data, "suffix": suffix})
             if len(reference_photos) > MAX_REFERENCE_PHOTOS:
                 raise ZipImportError(f"Foto referensi maksimal {MAX_REFERENCE_PHOTOS} file.")
         schema = str(manifest.get("schema_version"))
@@ -279,8 +349,8 @@ def parse_zip(raw_zip, cfg):
                 item = {"id": rid, "kind": kind, "prompt": None, "name": None, "data": None, "suffix": None}
                 if has_img:
                     path = _safe_path(ref["image"], f"{rid}.image")
-                    data = _read_entry(zf, path)
-                    item.update(name=path, data=data, suffix=_image_suffix(path, data))
+                    data, suffix = _image_entry(zf, path)
+                    item.update(name=path, data=data, suffix=suffix)
                 else:
                     item["prompt"] = read_text(ref["prompt"], f"{rid}.prompt")
                 ref_ids[rid] = item
@@ -350,7 +420,7 @@ def parse_zip(raw_zip, cfg):
                                          "none). Isi references atau pakai input_mode text.")
             elif item.get("storyboard"):
                 storyboard_name = _safe_path(item.get("storyboard"), f"{sid}.storyboard")
-                storyboard_data = _read_entry(zf, storyboard_name)
+                storyboard_data, storyboard_suffix = _image_entry(zf, storyboard_name)
             elif item.get("image_prompt"):
                 storyboard_name, storyboard_data = None, None
                 image_prompt = read_text(item["image_prompt"], f"{sid}.image_prompt")
@@ -403,7 +473,7 @@ def parse_zip(raw_zip, cfg):
                 "prompt": prompt,
                 "storyboard_name": storyboard_name,
                 "storyboard_data": storyboard_data,
-                "storyboard_suffix": _image_suffix(storyboard_name, storyboard_data) if storyboard_data else None,
+                "storyboard_suffix": storyboard_suffix if storyboard_data else None,
                 "image_prompt": image_prompt,
                 "dialogue": dialogue,
                 "references": scene_refs,
@@ -440,6 +510,8 @@ def parse_zip(raw_zip, cfg):
 
 def save_upload(data_dir, data, suffix, tag):
     """Simpan gambar ke uploads; nama berbasis hash supaya gambar sama tidak diduplikasi."""
+    if isinstance(data, ZipEntry):
+        data = data.read()   # baru dibaca di sini: satu gambar di RAM pada satu waktu
     digest = hashlib.sha256(data).hexdigest()[:16]
     name = f"{tag}_{digest}{suffix}"
     path = data_dir / "uploads" / name
@@ -447,6 +519,16 @@ def save_upload(data_dir, data, suffix, tag):
     if not path.exists():
         path.write_bytes(data)
     return name
+
+
+def _keep_previous(prev, new):
+    """Impor rentang scene berikutnya dari ZIP yang sama: gambar referensi/master yang sudah dibuat (atau sedang
+    dibuat) untuk proyek ini tetap dipakai kalau prompt-nya sama. Yang gagal diganti data baru."""
+    if (isinstance(prev, dict) and prev.get("status") in ("done", "pending", "running")
+            and all(prev.get(k) == new.get(k) for k in ("kind", "prompt", "orientation") if k in new)
+            and (new.get("prompt") or prev.get("file") == new.get("file"))):
+        return prev
+    return new
 
 
 def ref_library_key(kind, rid, prompt, orientation):
@@ -479,15 +561,16 @@ def _queue_v2(store, project, data_dir, import_id):
             if known and (data_dir / "uploads" / known).is_file():
                 info.update(file=known, status="done", source="library")
                 reused += 1
-        refs[ref["id"]] = info
-    store.meta.setdefault("image_refs", {})[pid] = refs
+        refs[ref["id"]] = _keep_previous(((store.meta.get("image_refs") or {}).get(pid) or {}).get(ref["id"]), info)
+    store.meta.setdefault("image_refs", {})[pid] = {**((store.meta.get("image_refs") or {}).get(pid) or {}), **refs}
     needs_master = bool(project.get("master_prompt")) and not master_name
     if needs_master or master_name:
         masters = store.meta.setdefault("image_masters", {})
-        masters[pid] = ({"prompt": project["master_prompt"], "status": "pending", "orientation": orientation, "refs": []}
-                        if needs_master else
-                        {"prompt": None, "status": "done", "file": master_name, "source": "zip",
-                         "orientation": orientation, "refs": []})
+        masters[pid] = _keep_previous(masters.get(pid),
+                                      {"prompt": project["master_prompt"], "status": "pending", "orientation": orientation, "refs": []}
+                                      if needs_master else
+                                      {"prompt": None, "status": "done", "file": master_name, "source": "zip",
+                                       "orientation": orientation, "refs": []})
     store.save_meta()
     created = []
     for scene in project["scenes"]:
@@ -509,16 +592,18 @@ def _queue_v2(store, project, data_dir, import_id):
             images = []
         for part in range(project["outputs_per_scene"]):
             job = store.add_job(
+                save=False,
                 prompt=scene["prompt"], expected_dialogue=scene["dialogue"], mode=smode,
                 orientation=orientation, resolution="720p", quality=project["quality"],
                 duration=scene.get("duration") or project["duration"], model=project["model"],
                 images=images, storyboard_image=story_name, ref_photos=[],
                 schema="2.0", ref_ids=list(scene["references"]), scene_image=scene["scene_image"],
                 attach_master=bool(scene["attach_master"]),
-                project_id=pid, project_title=project["title"], import_id=import_id,
-                scene_id=scene["id"], scene_order=scene["order"], project_scene_count=len(project["scenes"]),
+                project_id=pid, project_title=project["title"], import_id=import_id, zip_name=project.get("zip_name"),
+                scene_id=scene["id"], scene_order=scene["order"], project_scene_count=project.get("scene_count") or len(project["scenes"]),
                 output_index=part + 1, source="zip", **image_stage)
             created.append(job["id"])
+    store.save(force_backup=True)   # sekali untuk semua kartu (dulu sekali per kartu)
     if reused:
         store.log(f"{reused} gambar referensi dipakai ulang dari pustaka (id & prompt sama dengan proyek sebelumnya).",
                   "success")
@@ -545,13 +630,13 @@ def queue_project(store, project, data_dir, import_id=None):
         masters = store.meta.setdefault("image_masters", {})
         if needs_master:
             # dibuat sekali oleh worker sebelum gambar scene pertama (lihat Worker._process_image)
-            masters[project["project_id"]] = {"prompt": project["master_prompt"], "status": "pending",
-                                              "orientation": project["orientation"], "refs": ref_names}
+            new = {"prompt": project["master_prompt"], "status": "pending",
+                   "orientation": project["orientation"], "refs": ref_names}
         else:
             # master dari file ZIP: langsung siap dipakai, tidak pernah dibuat ulang
-            masters[project["project_id"]] = {"prompt": None, "status": "done", "file": master_name,
-                                              "source": "zip", "orientation": project["orientation"],
-                                              "refs": ref_names}
+            new = {"prompt": None, "status": "done", "file": master_name,
+                   "source": "zip", "orientation": project["orientation"], "refs": ref_names}
+        masters[project["project_id"]] = _keep_previous(masters.get(project["project_id"]), new)
         store.save_meta()
     created = []
     for scene in project["scenes"]:
@@ -574,6 +659,7 @@ def queue_project(store, project, data_dir, import_id=None):
                 images = []
         for part in range(project["outputs_per_scene"]):
             job = store.add_job(
+                save=False,
                 prompt=scene["prompt"],
                 expected_dialogue=scene["dialogue"],
                 mode=project["mode"],
@@ -587,13 +673,15 @@ def queue_project(store, project, data_dir, import_id=None):
                 ref_photos=ref_names,
                 project_id=project["project_id"],
                 project_title=project["title"],
+                zip_name=project.get("zip_name"),
                 import_id=import_id,
                 scene_id=scene["id"],
                 scene_order=scene["order"],
-                project_scene_count=len(project["scenes"]),
+                project_scene_count=project.get("scene_count") or len(project["scenes"]),
                 output_index=part + 1,
                 source="zip",
                 **image_stage,
             )
             created.append(job["id"])
+    store.save(force_backup=True)   # sekali untuk semua kartu (dulu sekali per kartu)
     return import_id, created
