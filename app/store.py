@@ -349,7 +349,32 @@ class Store:
                         pass
             self.jobs = [x for x in self.jobs if x["id"] != jid]
             self.save()
+            if j.get("project_id"):
+                self.prune_publish(j["project_id"])
             return True
+
+    def prune_publish(self, project=None):
+        """Data publikasi (judul, deskripsi, hashtag, thumbnail) milik proyek yang SEMUA kartunya sudah dihapus ikut
+        dihapus, beserta file thumbnail-nya → tab Publikasi bersih untuk proyek baru. project=None: semua proyek."""
+        with self.lock:
+            table = self.meta.get("publish")
+            if not isinstance(table, dict):
+                return 0
+            live = {x.get("project_id") for x in self.jobs if x.get("project_id")}
+            gone = [k for k in table if k not in live and (project is None or k == project)]
+            for key in gone:
+                rec = table.pop(key)
+                thumb = rec.get("thumbnail") if isinstance(rec, dict) else None
+                names = [thumb.get("file"), *(thumb.get("history") or [])] if isinstance(thumb, dict) else []
+                for name in names:
+                    if isinstance(name, str) and name:
+                        try:
+                            (self.dir / "uploads" / Path(name).name).unlink(missing_ok=True)
+                        except OSError:
+                            pass
+            if gone:
+                self.save_meta()
+            return len(gone)
 
     # ---------- profiles ----------
     def add_profile(self, name):

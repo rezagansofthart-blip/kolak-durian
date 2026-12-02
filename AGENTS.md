@@ -114,6 +114,7 @@ app/
                   tercatat di `meta.pending_profile_delete` (akun yang sengaja dihapus user). Folder
                   lain yang tidak ada di daftar akun dikembalikan sebagai akun (`cleanup_orphan_profiles`).
   import_zip.py   impor project ZIP Story Creator (manifest.json, schema_version "1.0" / "2.0")
+  publish.py      publish.json opsional di ZIP → tab Publikasi (thumbnail + teks YouTube/Facebook/TikTok)
   merge.py        gabung video per project (ffmpeg bawaan dari imageio-ffmpeg), trim, downscale 360p
   license.py      klien server lisensi: cek izin, aktivasi kode, laporan prompt diam-diam
   paths.py        lokasi folder data + gabungan config bawaan & milik pengguna
@@ -266,6 +267,33 @@ menambal file secara otomatis.
   `ui["claim_buttons"]` ("Klaim poin bonus", "Claim bonus points", ...) pada pop-up yang membicarakan poin, lalu
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
+
+## 42. Tab Publikasi: thumbnail + teks YouTube/Facebook/TikTok dari ZIP (1.20.0)
+
+- Sumber: file OPSIONAL `publish.json` di akar ZIP (manifest.json schema 1.0/2.0 TIDAK berubah; ZIP tanpa file ini
+  tetap jalan). Dibaca `publish.parse()` — tidak pernah menggagalkan impor: bagian yang salah diabaikan dan muncul
+  sebagai `publish_warnings` di pratinjau (toast di kotak ZIP). Maks. 1 MB.
+- Format (semua bagian opsional):
+  ```json
+  {"thumbnail": {"prompt": "...", "aspect_ratio": "16:9", "references": ["char_01"], "attach_master": false},
+   "youtube":  {"title": "...", "description": "...", "hashtags": ["#a", "b"], "tags": ["tag satu", "tag dua"]},
+   "facebook": {"title": "...", "description": "...", "hashtags": ["#a"]},
+   "tiktok":   {"product_name": "...", "product_description": "...", "hashtags": ["#a"]}}
+  ```
+  `aspect_ratio`: "16:9" (bawaan) atau "9:16". `hashtags`: daftar (satu item = satu hashtag, spasi dibuang) atau
+  teks dipisah spasi; `#` ditambahkan otomatis. `tags`: daftar atau teks dipisah koma. `references` = id di
+  `references` manifest 2.0 (yang tidak ada diabaikan + peringatan).
+- Disimpan di `store.meta["publish"][project_id]` (`publish.save` saat impor non-dry-run). Impor rentang berikutnya
+  tidak menimpa platform/thumbnail yang sudah disunting (`edited`). **Semua kartu proyek dihapus →
+  `Store.prune_publish` menghapus data + file thumbnail** (dipanggil dari `Store.delete_job`, juga saat Bersihkan).
+- Thumbnail: tugas worker `("thumbnail", None, project_id)` (`queue_thumbnail`, `_claim_thumbnail`,
+  `_make_thumbnail`): akun dipilih seperti tahap gambar (`_pick_image_profile`, jatah gambar harian), menunggu
+  gambar referensi/master proyek yang masih akan dibuat scene-nya, `generate_image` di Flow lalu project dihapus.
+  Status `pending/running/done/failed`, riwayat 5 file, diantrekan ulang saat aplikasi dibuka (`Worker.start`).
+- API: `GET /api/publish`, `PUT /api/publish/{id}` (suntingan teks), `POST /api/publish/{id}/thumbnail` (buat ulang,
+  `prompt` opsional), `.../thumbnail/use` (riwayat), `.../thumbnail/download` → Downloads "<nama ZIP> - Thumbnail.png".
+- UI: `static/publish.js` (tab "Publikasi"): kartu thumbnail + tab platform, penghitung batas platform
+  (`publish.LIMITS`), simpan otomatis 0,7 dtk, tombol Salin per kolom & "Salin semua".
 
 ## 41. Perbaikan audit 1.19.2 (1.19.3)
 

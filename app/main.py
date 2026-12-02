@@ -22,6 +22,7 @@ from . import chrome
 from .editor import VideoEditor
 from .import_zip import MAX_PROMPT_BYTES, ZipImportError, close_zip, parse_zip, queue_project
 from .import_zip import max_inputs as import_max_inputs
+from . import publish
 from .merge import MergeError, ffmpeg_bin, merge_projects, plan_project, run_merge
 from .store import RUNNING_STATES, Store, safe_name, scene_order, video_dir
 from .uninstall import export_fingerprint, record_export
@@ -525,6 +526,8 @@ def _import_preview(project, cfg, dry_run, quality, scene_from=None, scene_to=No
         "scene_costs": scene_costs,
         "imported_orders": imported,
         "outputs_per_scene": project["outputs_per_scene"],
+        "publish": publish.summary(project.get("publish")),
+        "publish_warnings": project.get("publish_warnings") or [],
     }
     # total perkiraan kredit untuk tiap pilihan kualitas (ditampilkan di tombol Generate)
     preview["credits"] = {q: sum(worker.cost_for(project["model"], d, q) for d in project["durations"])
@@ -543,6 +546,10 @@ def _import_preview(project, cfg, dry_run, quality, scene_from=None, scene_to=No
         raise HTTPException(400, f"Terlalu banyak video dalam satu ZIP (maks {MAX_IMPORT_JOBS}).")
 
     import_id, created = queue_project(store, project, DATA)
+    with store.lock:   # judul/deskripsi/hashtag + thumbnail (publish.json) → tab Publikasi
+        need_thumb = publish.save(store, project)
+    if need_thumb:
+        worker.queue_thumbnail(project["project_id"], force=True)
     # laporan ke dashboard di latar (dulu satu permintaan HTTP per scene di dalam impor → ZIP besar tertahan lama)
     jobs_to_report = [jj for jj in (store.get_job(jid) for jid in created[-REPORT_KEEP:]) if jj]
     threading.Thread(target=lambda: [_report_job(cfg, jj) for jj in jobs_to_report], daemon=True,
@@ -835,7 +842,10 @@ def protected_uploads(prune=False):
         for key in [k for k in library if k not in used_lib]:
             library.pop(key, None)
         store.save_meta()
+    if prune:
+        store.prune_publish()
     keep = {m["file"] for k, m in masters.items() if k in live and isinstance(m, dict) and m.get("file")}
+    keep |= {n for k, rec in (meta.get("publish") or {}).items() if k in live for n in publish.files(rec)}
     keep |= {n for k, m in masters.items() if k in live and isinstance(m, dict) for n in (m.get("refs") or [])}
     keep |= {r["file"] for k, proj in refs.items() if k in live and isinstance(proj, dict)
              for r in proj.values() if isinstance(r, dict) and r.get("file")}
@@ -1882,6 +1892,120 @@ def stop_rest():
     worker.stop_rest()
     store.log("Jeda aman dihentikan, antrean lanjut sekarang.")
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ tab Publikasi (publish.json di ZIP)
+def _publish_view(pid, rec):
+    """Data satu proyek untuk tab Publikasi (thumbnail + teks per platform)."""
+    thumb = rec.get("thumbnail") if isinstance(rec.get("thumbnail"), dict) else None
+    view = {"project_id": pid, "title": rec.get("title") or pid, "zip_name": rec.get("zip_name"),
+            "updated": rec.get("updated"), "platforms": [p for p in publish.PLATFORMS if isinstance(rec.get(p), dict)]}
+    for p in view["platforms"]:
+        view[p] = rec[p]
+    if thumb:
+        view["thumbnail"] = {k: thumb.get(k) for k in ("prompt", "aspect_ratio", "status", "file", "error", "history",
+                                                         "references", "attach_master", "edited", "made")}
+    with store.lock:
+        jobs = [j for j in store.jobs if j.get("project_id") == pid]
+    view["videos"] = len(jobs)
+    view["videos_done"] = sum(1 for j in jobs if j["status"] == "done")
+    return view
+
+
+@app.get("/api/publish")
+def publish_list():
+    with store.lock:
+        table = dict(store.meta.get("publish") or {})
+    rows = [_publish_view(pid, rec) for pid, rec in table.items() if isinstance(rec, dict)]
+    rows.sort(key=lambda r: r.get("updated") or 0, reverse=True)
+    return {"projects": rows, "limits": publish.LIMITS}
+
+
+def _publish_record(pid):
+    rec = (store.meta.get("publish") or {}).get(pid)
+    if not isinstance(rec, dict):
+        raise HTTPException(404, "Data publikasi proyek ini tidak ada (kartu proyeknya sudah dihapus?).")
+    return rec
+
+
+@app.put("/api/publish/{pid}")
+def publish_save(pid: str, payload: dict = Body(...)):
+    """Simpan suntingan teks. payload = {"youtube": {"title": ..., "hashtags": [...]}, ...}. Kolom yang dikirim
+    menggantikan isinya; platform yang disunting tidak ditimpa ZIP rentang berikutnya."""
+    with store.lock:
+        rec = _publish_record(pid)
+        for platform in publish.PLATFORMS:
+            changes = payload.get(platform)
+            if not isinstance(changes, dict):
+                continue
+            target = dict(rec.get(platform) or {})
+            fields = ("product_name", "product_description") if platform == "tiktok" else ("title", "description")
+            for key in fields:
+                if key in changes:
+                    target[key] = publish.clean_text(changes[key], publish.FIELD_MAX[key]) or ""
+            if "hashtags" in changes:
+                target["hashtags"] = publish.hashtags(changes["hashtags"])
+            if platform == "youtube" and "tags" in changes:
+                target["tags"] = publish.tags(changes["tags"])
+            target["edited"] = True
+            rec[platform] = target
+        rec["updated"] = time.time()
+        store.save_meta()
+        return _publish_view(pid, rec)
+
+
+@app.post("/api/publish/{pid}/thumbnail")
+def publish_thumbnail(pid: str, payload: dict = Body(default={})):
+    """Buat (ulang) thumbnail di Flow. payload.prompt (opsional) = prompt baru."""
+    _check_generation_access(get_cfg())
+    prompt = payload.get("prompt")
+    if prompt is not None:
+        prompt = publish.clean_text(prompt, 6000)
+        if not prompt:
+            raise HTTPException(422, "Prompt thumbnail kosong.")
+    with store.lock:
+        rec = _publish_record(pid)
+        if not isinstance(rec.get("thumbnail"), dict):
+            raise HTTPException(409, "ZIP proyek ini tidak berisi prompt thumbnail (publish.json → thumbnail).")
+        if rec["thumbnail"].get("status") == "running":
+            raise HTTPException(409, "Thumbnail sedang dibuat. Tunggu sampai selesai.")
+    worker.queue_thumbnail(pid, prompt=prompt, force=True)
+    store.log(f"Thumbnail '{rec.get('title')}' diantrekan untuk dibuat di Flow.")
+    with store.lock:
+        return _publish_view(pid, _publish_record(pid))
+
+
+@app.post("/api/publish/{pid}/thumbnail/use")
+def publish_thumbnail_use(pid: str, payload: dict = Body(...)):
+    """Pakai lagi thumbnail dari riwayat (5 terakhir)."""
+    name = Path(str(payload.get("name") or "")).name
+    with store.lock:
+        rec = _publish_record(pid)
+        thumb = rec.get("thumbnail") or {}
+        if thumb.get("status") == "running":
+            raise HTTPException(409, "Thumbnail sedang dibuat. Tunggu sampai selesai.")
+        if name not in (thumb.get("history") or []) or not (DATA / "uploads" / name).is_file():
+            raise HTTPException(404, "Thumbnail lama tidak ditemukan.")
+        history = [h for h in [thumb.get("file"), *(thumb.get("history") or [])] if h and h != name][:5]
+        thumb.update(file=name, history=history, status="done", error=None)
+        store.save_meta()
+        return _publish_view(pid, rec)
+
+
+@app.post("/api/publish/{pid}/thumbnail/download")
+def publish_thumbnail_download(pid: str):
+    """Salin thumbnail ke folder Downloads: "<nama ZIP> - Thumbnail.png"."""
+    with store.lock:
+        rec = dict(_publish_record(pid))
+    thumb = rec.get("thumbnail") or {}
+    src = DATA / "uploads" / Path(str(thumb.get("file") or "")).name
+    if thumb.get("status") != "done" or not thumb.get("file") or not src.is_file():
+        raise HTTPException(404, "Thumbnail belum jadi.")
+    base = safe_name(rec.get("zip_name") or rec.get("title") or pid, 80)
+    with _download_lock:
+        dest = _save_to_downloads(src, {}, filename=f"{base} - Thumbnail{src.suffix or '.png'}")
+    store.log(f"Thumbnail diunduh ke {dest}")
+    return {"ok": True, "name": dest.name, "path": str(dest)}
 
 
 # ------------------------------------------------------------------ impor data versi portabel
