@@ -1162,6 +1162,9 @@ def clean_storage():
     """Bersihkan file yang tidak dipakai lagi. Yang TIDAK disentuh: login akun, video di Downloads,
     dan file milik video yang masih antre/berjalan."""
     stats = {"freed": 0, "skipped_profiles": 0, "orphans": 0}
+    if getattr(store, "frozen", False) or worker.pause_dispatch.is_set():
+        # data sedang diganti (impor versi lama → mulai ulang) atau update dipasang: jangan sentuh apa pun
+        raise HTTPException(409, "Kolak Durian sedang dimulai ulang atau diperbarui. Coba lagi sebentar lagi.")
     with store.lock:   # snapshot di dalam kunci: worker/impor bisa mengubah daftar kartu bersamaan
         active = [j for j in store.jobs if j["status"] == "queued" or j["status"] in RUNNING_STATES]
         keep_imgs = {n for j in store.jobs for n in job_image_names(j)}
@@ -1218,10 +1221,17 @@ def clean_storage():
     with store.lock:
         store.save(force_backup=True)
         store.save_meta(force_backup=True)
-        safejson.write_json(DATA / "merges.json", store.merges, force_backup=True)
+        if not getattr(store, "frozen", False):   # lewat store supaya ikut aturan freeze
+            safejson.write_json(DATA / "merges.json", store.merges, force_backup=True)
         # file sementara yang masih muda mungkin sedang ditulis thread lain (os.replace) → jangan dihapus
         stale = time.time() - safejson.STALE_TEMP
-        temps = [f for f in DATA.glob(".*.json*.tmp") if f.exists() and f.stat().st_mtime < stale]
+        temps = []
+        for f in DATA.glob(".*.json*.tmp"):
+            try:
+                if f.stat().st_mtime < stale:
+                    temps.append(f)
+            except OSError:   # baru saja diganti (os.replace) oleh thread lain
+                pass
         for f in list(DATA.glob("*.json.rusak-*")) + temps:
             stats["freed"] += _remove(f)
     store.log(f"Bersihkan: {stats['freed'] / 1048576:.0f} MB dilepas.")

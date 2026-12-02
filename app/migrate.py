@@ -9,6 +9,8 @@ import shutil
 import time
 from pathlib import Path
 
+from . import safejson
+
 # Folder cache Chrome yang aman dilewati (akan dibuat ulang otomatis oleh Chrome)
 SKIP = {
     "Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache", "GrShaderCache",
@@ -78,8 +80,15 @@ def import_old(src: Path, dest: Path, old_config: Path = None, dest_config: Path
     keep = {k: current[k] for k in KEEP_META if isinstance(current, dict) and current.get(k)}
     for name in ("profiles.json", "jobs.json", "meta.json", "merges.json"):
         f = src / name
-        if f.exists():
-            shutil.copy2(f, dest / name)
+        if not f.exists():
+            continue
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue   # file lama rusak: data instalasi ini dibiarkan
+        # ditulis atomik + .bak ikut diperbarui; dulu disalin biasa dan .bak instalasi baru (bisa kosong) tertinggal,
+        # sehingga kalau file ini rusak, pemulihan dari .bak menghapus semua akun hasil impor
+        safejson.write_json(dest / name, data, force_backup=True)
     for sub in ("profiles", "videos", "uploads"):
         s = src / sub
         if s.is_dir():
@@ -93,7 +102,7 @@ def import_old(src: Path, dest: Path, old_config: Path = None, dest_config: Path
                       "keep_open_on_error", "auto_detect_login", "credit_reset_time", "video_dir"):
                 if k in old:
                     cur[k] = old[k]
-            dest_config.write_text(json.dumps(cur, indent=2, ensure_ascii=False), encoding="utf-8")
+            safejson.write_json(dest_config, cur, force_backup=True)
         except Exception:
             pass
     meta_f = dest / "meta.json"
@@ -106,7 +115,7 @@ def import_old(src: Path, dest: Path, old_config: Path = None, dest_config: Path
     meta.update(keep)
     meta["imported_from"] = str(src)
     meta["imported_at"] = time.time()
-    meta_f.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    safejson.write_json(meta_f, meta, force_backup=True)
     return len(_accounts(dest))
 
 

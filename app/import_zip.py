@@ -133,11 +133,21 @@ def _read_entry(zf, name, limit=MAX_FILE_BYTES, check_ratio=True):
         raise ZipImportError(f"Path harus berupa file: {name}")
     if info.flag_bits & 0x1:
         raise ZipImportError(f"File terenkripsi tidak didukung: {name}")
+    _check_method(info)
     if info.file_size > limit:
         raise ZipImportError(f"File terlalu besar: {name} ({info.file_size} byte)")
     if check_ratio:
         _check_ratio(info)
     return _read_limited(zf, name, limit)
+
+
+def _check_method(info):
+    """Hanya Stored & Deflate (yang dibuat Windows/ChatGPT/Claude). LZMA/BZIP2 di zipfile Python tidak membatasi hasil
+    dekompresi per baca → membaca 16 byte saja bisa memakan puluhan MB RAM (zip bomb), dan stream rusaknya melempar
+    error lain."""
+    if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise ZipImportError(f"Metode kompresi ZIP tidak didukung untuk {info.filename}. Buat ulang ZIP-nya dengan "
+                             "kompresi biasa (Deflate).")
 
 
 def _check_ratio(info):
@@ -155,13 +165,14 @@ def _image_entry(zf, name, limit=MAX_FILE_BYTES):
         raise ZipImportError(f"Path harus berupa file: {name}")
     if info.flag_bits & 0x1:
         raise ZipImportError(f"File terenkripsi tidak didukung: {name}")
+    _check_method(info)
     if info.file_size > limit:
         raise ZipImportError(f"File terlalu besar: {name} ({info.file_size} byte)")
     _check_ratio(info)
     try:
         with zf.open(name) as f:
             head = f.read(16)
-    except (zipfile.BadZipFile, OSError, RuntimeError) as e:
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, OSError) as e:
         raise ZipImportError(f"{name} tidak bisa dibaca: {e}") from None
     return ZipEntry(zf, name, limit), _image_suffix(name, head)
 
@@ -590,9 +601,11 @@ def _commit_v2(store, project, data_dir, import_id, master_name, ref_files, stor
             known = library.get(key)
             if known and (data_dir / "uploads" / known).is_file():
                 info.update(file=known, status="done", source="library")
-                reused += 1
         refs[ref["id"]] = _keep_previous(((store.meta.get("image_refs") or {}).get(pid) or {}).get(ref["id"]), info,
                                          data_dir)
+        # dihitung SETELAH _keep_previous: rentang berikutnya dari ZIP yang sama memakai data proyek ini, bukan pustaka
+        if refs[ref["id"]] is info and info.get("source") == "library":
+            reused += 1
     store.meta.setdefault("image_refs", {})[pid] = {**((store.meta.get("image_refs") or {}).get(pid) or {}), **refs}
     needs_master = bool(project.get("master_prompt")) and not master_name
     if needs_master or master_name:

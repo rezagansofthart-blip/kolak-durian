@@ -708,6 +708,16 @@
     return music.loop ? remaining : Math.min(remaining, music.trim_end - music.trim_start);
   }
 
+  // fade tidak boleh lebih panjang dari bagian lagu yang terdengar (sama dengan server saat menyimpan/ekspor);
+  // dipanggil setiap kali posisi / potongan / loop musik atau durasi linimasa berubah
+  function clampMusicFades() {
+    const track = active()?.music;
+    if (!track) return;
+    const playable = Math.max(0, musicDuration());
+    track.fade_in = rounded(Math.min(track.fade_in || 0, playable));
+    track.fade_out = rounded(Math.min(track.fade_out || 0, playable));
+  }
+
   function renderMusicTrack() {
     const track = active().music;
     const music = state.project.music;
@@ -1106,11 +1116,7 @@
     if (active().music) {
       const track = active().music;
       track.start = Math.min(track.start, Math.max(0, state.end - 0.05));
-      // linimasa jadi lebih pendek: fade tidak boleh lebih panjang dari bagian lagu yang masih terdengar
-      const playable = track.loop ? state.end - track.start
-        : Math.min(state.end - track.start, track.trim_end - track.trim_start);
-      track.fade_in = rounded(Math.min(track.fade_in || 0, Math.max(0, playable)));
-      track.fade_out = rounded(Math.min(track.fade_out || 0, Math.max(0, playable)));
+      clampMusicFades();   // linimasa jadi lebih pendek
     }
     // teks di linimasa ikut dirapikan ke durasi baru (sama dengan yang dilakukan server saat menyimpan)
     const minimum = Math.min(0.05, state.end);
@@ -1251,6 +1257,7 @@
       track[key] = rounded(clamp(safeNumber(input.value, track[key]), ...limits[key]));
       input.value = track[key];
     }
+    clampMusicFades();
     changed();
     renderMusicTrack();
     syncAudio(true);
@@ -1294,6 +1301,7 @@
     const material = sourceEnd - track.trim_start;
     track.trim_end = rounded(Math.min(sourceEnd, track.trim_start + left));
     track.loop = material < left - 0.01;
+    clampMusicFades();
     changed();
     renderAll();
     syncAudio(true);
@@ -1335,6 +1343,7 @@
       // boleh digeser sampai hampir ujung video (sama dengan kolom "Mulai di linimasa"); sisa lagu terpotong di akhir
       track.start = rounded(clamp(closest, 0, Math.max(0, state.end - minClip)));
     }
+    clampMusicFades();
     renderMusicTrack();
     syncAudio();
   }

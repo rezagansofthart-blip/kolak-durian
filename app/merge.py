@@ -145,6 +145,16 @@ def _probe(ffmpeg, path):
     a = _RX_AUDIO.search(err)
     d = _RX_DUR.search(err)
     duration = int(d[1]) * 3600 + int(d[2]) * 60 + float(d[3]) if d else 0.0
+    if duration <= 0:
+        # "Duration: N/A" (mis. hasil rekam tanpa indeks): hitung dari stream video (salin tanpa encode = cepat).
+        # Tanpa ini klip tanpa audio dinormalisasi jadi 0,1 detik.
+        out = _run([ffmpeg, "-hide_banner", "-nostats", "-stats_period", "3600", "-i", str(path), "-map", "0:v:0",
+                    "-c", "copy", "-f", "null", "-"], 600).stderr or ""
+        times = re.findall(r"time=(\d+):(\d+):(\d+(?:\.\d+)?)", out)
+        if times:
+            h, m, s = times[-1]
+            # waktu = awal frame terakhir → + durasi satu frame
+            duration = int(h) * 3600 + int(m) * 60 + float(s) + 1 / (float(fps[1]) if fps else 24.0)
     # tbn ikut dibandingkan: klip Flow lama (90k) dan baru (12288) tidak boleh di-concat copy,
     # karena PTS bisa melompat dan video tampak freeze.
     sig = (v[1], v[2], v[3], fps and fps[1], tbn and tbn[1], a and a[1], a and a[2], a and a[3])
