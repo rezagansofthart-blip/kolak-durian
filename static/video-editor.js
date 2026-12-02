@@ -716,6 +716,11 @@
     const playable = Math.max(0, musicDuration());
     track.fade_in = rounded(Math.min(track.fade_in || 0, playable));
     track.fade_out = rounded(Math.min(track.fade_out || 0, playable));
+    // kolom angka di tab Musik ikut diperbarui (kecuali yang sedang diketik)
+    for (const [id, value] of [["veFadeIn", track.fade_in], ["veFadeOut", track.fade_out]]) {
+      const input = document.getElementById(id);
+      if (input && document.activeElement !== input) input.value = value;
+    }
   }
 
   function renderMusicTrack() {

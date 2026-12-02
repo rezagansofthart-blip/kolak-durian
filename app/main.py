@@ -1540,14 +1540,17 @@ def login_done(pid: str):
         worker.auto_last.pop(pid, None)
         worker.finishing_logins.add(pid)
         # login ulang = cara memulihkan akun yang sering ditolak Flow → hitungan rangkuman mulai dari 0 lagi
+        # (dinolkan SETELAH jendelanya benar-benar tertutup, lihat job())
         worker.relogins.setdefault(pid, True)
-        worker.finish_relogin(pid)
 
     def job():
         try:
             if proc is not None and not chrome.close_login(pid, expected=proc) and chrome.login_running(pid):
+                # jendela masih terbuka: login ulang belum selesai → hitungan tetap; dinolkan saat jendelanya ditutup
                 store.log(f"Chrome '{prof['name']}' masih terbuka. Tutup jendelanya setelah login selesai.", "warn")
             else:
+                with store.lock:
+                    worker.finish_relogin(pid)
                 worker.queue_credit_check(pid)
         except Exception as exc:
             store.log(f"Gagal menutup jendela login '{prof['name']}': {exc}", "warn")
@@ -1555,6 +1558,8 @@ def login_done(pid: str):
             with store.lock:
                 if previous is not None and chrome.login_process(pid) is proc and chrome.login_running(pid):
                     worker.watch_logins[pid] = previous
+                elif not chrome.login_running(pid):
+                    worker.finish_relogin(pid)   # jendela sudah tertutup (juga kalau penutupan tadi error)
                 worker.finishing_logins.discard(pid)
 
     threading.Thread(target=job, daemon=True).start()

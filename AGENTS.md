@@ -267,6 +267,22 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 41. Perbaikan audit 1.19.2 (1.19.3)
+
+- `can_redownload`: `flow_video_ready` eksplisit False + `project_url` None (project dihapus lewat "Hapus semua
+  project Flow") = tidak bisa unduh ulang. Job lama tanpa kunci `flow_video_ready` tetap memakai "download" di
+  `steps_done`.
+- **Ganti akun Google** ditangani di `Store.update_profile`: kalau `email` berubah (huruf besar/kecil diabaikan),
+  `image_limited`, `images_used`, `images_day`, hitungan Ditolak Flow, `reset_at`, `credits`, `depleted` dinolkan —
+  kecuali field itu ikut dikirim di pembaruan yang sama (nilai baru dari Flow). Berlaku untuk semua jalur (deteksi
+  login otomatis, cek kredit, saat job berjalan).
+- `login_done`: hitungan Ditolak Flow dinolkan SETELAH jendela login benar-benar tertutup (kalau masih terbuka,
+  dinolkan saat jendela ditutup).
+- Editor: kolom Fade masuk/keluar ikut diperbarui oleh `clampMusicFades`.
+- **BUKAN bug**: "MAX_TOTAL_BYTES hanya dari header `file_size`" — zipfile Python berhenti di `file_size` yang
+  tercatat lalu gagal CRC (diuji: entri 30 MB ber-header 100 byte ditolak, RAM puncak 0,06 MB), jadi jumlah header
+  memang batas byte yang bisa ditulis.
+
 ## 40. Perbaikan audit 1.19.1 (1.19.2)
 
 - **↻ di kartu gagal Flow**: `_click_tile_retry` mengembalikan PATOKAN (Counter) atau None. Kartu lama berubah jadi
