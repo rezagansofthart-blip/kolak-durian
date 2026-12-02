@@ -15,9 +15,22 @@
     pending: ["Menunggu antrean", "wait"], running: ["Sedang dibuat di Flow…", "run"],
     done: ["Siap", "ok"], failed: ["Gagal", "err"],
   };
-  const pub = { projects: [], limits: {}, current: null, tab: null, timer: null, saveTimer: null, pending: {} };
+  const pub = { projects: [], limits: {}, current: null, tab: null, timer: null, saveTimer: null, pending: {},
+                saving: 0, edits: 0, promptDraft: {} };
   const page = () => $("#page-publish");
   const project = () => pub.projects.find((p) => p.project_id === pub.current);
+  const keyOf = (id) => encodeURIComponent(pub.projects.find((p) => p.project_id === id)?.key || "");
+
+  // sama dengan publish.hashtags() di server: dipisah spasi/koma, # di depan, tanpa tanda baca, tanpa duplikat
+  function hashtagList(text) {
+    const seen = new Set();
+    return text.split(/[\s,]+/).map((w) => w.replace(/^#+/, "").replace(/[^\p{L}\p{N}_]/gu, "")).filter((t) => {
+      const k = t.toLowerCase();
+      if (!t || seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  }
 
   const asText = (platform, key, data) => {
     const v = data?.[key];
@@ -28,7 +41,7 @@
   function counter(platform, key, text) {
     const lim = pub.limits[platform] || {};
     if (key === "hashtags") {
-      const n = text.split(/\s+/).filter((w) => w.startsWith("#") && w.length > 1).length;
+      const n = hashtagList(text).length;
       return { label: `${n} hashtag`, over: lim.hashtags ? n > lim.hashtags : false, max: lim.hashtags };
     }
     if (key === "tags") {
@@ -40,8 +53,17 @@
   }
 
   async function load(keep = true) {
+    const edits = pub.edits;
     const r = await api("/api/publish");
-    pub.projects = r.projects || [];
+    const fresh = r.projects || [];
+    // ada suntingan yang belum / sedang disimpan, atau baru tersimpan setelah permintaan ini dikirim: teks platform
+    // proyek ini jangan ditimpa data lama dari server (thumbnail tetap diperbarui)
+    if (Object.keys(pub.pending).length || pub.saving || edits !== pub.edits) {
+      const local = project();
+      const i = fresh.findIndex((p) => p.project_id === local?.project_id);
+      if (local && i >= 0) for (const k of ["youtube", "facebook", "tiktok"]) if (local[k]) fresh[i][k] = local[k];
+    }
+    pub.projects = fresh;
     pub.limits = r.limits || {};
     if (!keep || !project()) pub.current = pub.projects[0]?.project_id || null;
     render();
@@ -77,13 +99,14 @@
       box.innerHTML = `<div class="pub-thumb-empty"><b>Tanpa thumbnail</b><span>ZIP ini tidak berisi <code>thumbnail.prompt</code> di publish.json.</span></div>`;
       return;
     }
-    const [label, kind] = THUMB_STATUS[t.status] || ["—", "wait"];
+    let [label, kind] = THUMB_STATUS[t.status] || ["—", "wait"];
+    if (t.status === "pending" && t.wait) label = t.wait;   // mis. "Menunggu gambar referensi 'char_01'…"
     const portrait = t.aspect_ratio === "9:16";
     const img = t.status === "done" && t.file
       ? `<img src="/uploads/${encodeURIComponent(t.file)}" alt="Thumbnail ${esc(p.title)}">`
       : `<div class="pub-thumb-wait">${t.status === "failed" ? "Thumbnail gagal dibuat" : esc(label)}</div>`;
     const history = (t.history || []).map((h) => `<button type="button" class="pub-hist" data-pub-use="${esc(h)}" title="Pakai thumbnail ini lagi"><img src="/uploads/${encodeURIComponent(h)}" alt="" loading="lazy"></button>`).join("");
-    const editing = !!box.querySelector("details.pub-prompt[open]");
+    const editing = !!box.querySelector("details.pub-prompt[open]") || pub.promptDraft[p.project_id] !== undefined;
     box.innerHTML = `
       <div class="pub-thumb-head"><b>Thumbnail</b><span class="pub-status s-${kind}">${esc(label)}</span><span class="muted">${esc(t.aspect_ratio || "16:9")}</span></div>
       <div class="pub-thumb-img ${portrait ? "portrait" : ""}">${img}</div>
@@ -94,7 +117,7 @@
       </div>
       ${history ? `<div class="pub-hist-row"><span class="muted">Sebelumnya</span>${history}</div>` : ""}
       <details class="pub-prompt" ${editing ? "open" : ""}><summary>Prompt thumbnail</summary>
-        <textarea id="pubPrompt" rows="6">${esc(t.prompt || "")}</textarea>
+        <textarea id="pubPrompt" rows="6">${esc(pub.promptDraft[p.project_id] ?? t.prompt ?? "")}</textarea>
         <button type="button" class="ghost-btn" data-pub="remake-prompt" ${["pending", "running"].includes(t.status) ? "disabled" : ""}>Buat dengan prompt ini</button>
       </details>`;
   }
@@ -107,7 +130,9 @@
     const k = pub.tab;
     const panel = $("#pubPanel");
     if (!k) { panel.innerHTML = `<div class="empty small"><b>Tidak ada teks</b><span>publish.json hanya berisi thumbnail.</span></div>`; return; }
-    if (panel.dataset.key === `${p.project_id}|${k}` && panel.contains(document.activeElement)) return;  // sedang mengetik
+    // sedang mengetik / suntingan belum tersimpan → jangan diganti isi dari server
+    if (panel.dataset.key === `${p.project_id}|${k}` && (panel.contains(document.activeElement)
+        || Object.keys(pub.pending).length || pub.saving)) return;
     panel.dataset.key = `${p.project_id}|${k}`;
     const data = p[k] || {};
     panel.innerHTML = `
@@ -138,26 +163,37 @@
   }
 
   function queueSave(k, key, value) {
+    if (pub.saveId && pub.saveId !== pub.current) saveNow();
+    pub.saveId = pub.current;
     pub.pending[k] = { ...(pub.pending[k] || {}), [key]: value };
     $("#pubSaved").textContent = "Menyimpan…";
     clearTimeout(pub.saveTimer);
     pub.saveTimer = setTimeout(saveNow, 700);
   }
   async function saveNow() {
+    clearTimeout(pub.saveTimer);
     const body = pub.pending;
-    const id = pub.current;
+    const id = pub.saveId || pub.current;
     pub.pending = {};
+    pub.saveId = null;
     if (!id || !Object.keys(body).length) return;
+    pub.saving += 1;
     try {
-      const view = await api(`/api/publish/${encodeURIComponent(id)}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const view = await api(`/api/publish/${keyOf(id)}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const i = pub.projects.findIndex((p) => p.project_id === id);
-      if (i >= 0) pub.projects[i] = view;
+      if (i >= 0) pub.projects[i] = { ...view, thumbnail: pub.projects[i].thumbnail ?? view.thumbnail };
+      pub.edits += 1;
       const saved = $("#pubSaved");
-      if (saved) saved.textContent = "Tersimpan";
-    } catch (err) { toast(err.message, "err"); }
+      if (saved && !Object.keys(pub.pending).length) saved.textContent = "Tersimpan";
+    } catch (err) {
+      pub.pending = { ...body, ...pub.pending };   // gagal: dicoba lagi pada simpan berikutnya
+      toast(err.message, "err");
+    } finally { pub.saving -= 1; }
   }
+  window.flushPublishDraft = saveNow;   // dipanggil tombol Keluar (app.js) supaya suntingan terakhir tidak hilang
 
   document.addEventListener("input", (e) => {
+    if (e.target.id === "pubPrompt" && pub.current) { pub.promptDraft[pub.current] = e.target.value; return; }
     const el = e.target.closest?.("#pubPanel textarea[data-field]");
     if (!el || !pub.tab) return;
     const key = el.dataset.field;
@@ -187,13 +223,13 @@
     }
     const use = e.target.closest("[data-pub-use]");
     if (use) {
-      try { await post(`/api/publish/${encodeURIComponent(pub.current)}/thumbnail/use`, { name: use.dataset.pubUse }); await load(); }
+      try { await post(`/api/publish/${keyOf(pub.current)}/thumbnail/use`, { name: use.dataset.pubUse }); await load(); }
       catch (err) { toast(err.message, "err"); }
       return;
     }
     const act = e.target.closest("[data-pub]")?.dataset.pub;
     if (!act || !pub.current) return;
-    const id = encodeURIComponent(pub.current);
+    const id = keyOf(pub.current);
     try {
       if (act === "copy-all") copyText(allText(pub.tab), `Semua teks ${PLATFORM[pub.tab].label}`);
       if (act === "download") {
@@ -206,7 +242,8 @@
         if (!prompt) { toast("Prompt thumbnail kosong.", "err"); return; }
         $("#pubPrompt").blur();
         await post(`/api/publish/${id}/thumbnail`, { prompt });
-        toast("Thumbnail dibuat ulang dengan prompt baru.", "ok");
+        delete pub.promptDraft[pub.current];
+        toast("Thumbnail diantrekan dengan prompt baru.", "ok");
         await load();
       }
     } catch (err) { toast(err.message, "err"); }
