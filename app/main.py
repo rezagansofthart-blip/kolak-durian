@@ -747,7 +747,8 @@ def _drop_old_video(job):
         except OSError:
             pass
     return dict(video_file=None, flow_video_ready=False, project_url=None, profile_id=None, profile_name=None,
-                steps_done=[], downloaded_path=None, downloaded_source=None, credits_after=None, demo=False)
+                steps_done=[], downloaded_path=None, downloaded_source=None, credits_after=None, demo=False,
+                closed_tries=None, duration_used=None)
 
 
 def _reviewing(job):
@@ -1548,6 +1549,10 @@ def login_done(pid: str):
         if pid in worker.finishing_logins:
             return {"ok": True}
         proc = chrome.login_process(pid)
+        if proc is None and pid not in worker.watch_logins and pid in worker.busy_profiles:
+            # tidak ada jendela login & akunnya sedang dipakai job → jangan tandai "sedang login" (job yang baru
+            # mulai di akun ini akan dikira terganggu login lalu dikembalikan ke antrean tanpa alasan)
+            return {"ok": True}
         previous = worker.watch_logins.pop(pid, None)
         worker.auto_last.pop(pid, None)
         worker.finishing_logins.add(pid)

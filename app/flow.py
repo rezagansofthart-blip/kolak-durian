@@ -316,9 +316,27 @@ class FlowRunner:
         self.account = {}  # email & nama Google yang terbaca dari panel akun
 
     # ------------------------------------------------------------ helpers
+    CLOSED = "Target page, context or browser has been closed"
+
+    def _closed(self, exc=None):
+        """Halaman/Chrome sudah tertutup? (pesan error ini dikenali worker._browser_closed → diulang otomatis)"""
+        is_closed = getattr(self.p, "is_closed", None)
+        try:
+            if is_closed is not None and is_closed():
+                return True
+        except Exception:
+            return True
+        t = str(exc or "")
+        return any(k in t for k in ("has been closed", "Target closed", "Browser closed", "Connection closed"))
+
     def check(self):
         if self.is_cancelled():
             raise Cancelled()
+        # Chrome tertutup/crash: berhenti SEKARANG dengan pesan yang dikenali worker. Dulu loop menunggu (open_flow,
+        # open_project, cari tombol) menelan errornya lalu melempar NotLoggedIn → akun sehat ditandai belum login,
+        # atau "Tidak menemukan … di Flow" → tidak diulang otomatis.
+        if self._closed():
+            raise FlowError(self.CLOSED)
 
     def _visible_css(self, css):
         return self.p.locator(css).and_(self.p.locator(":visible")).first
@@ -329,7 +347,9 @@ class FlowRunner:
             if timeout:
                 loc.wait_for(state="visible", timeout=timeout)
             return loc.is_visible()
-        except Exception:
+        except Exception as e:
+            if self._closed(e):
+                raise FlowError(self.CLOSED) from None
             return False
 
     def click_css(self, css, timeout=15000, what=""):
@@ -339,9 +359,11 @@ class FlowRunner:
             loc.wait_for(state="visible", timeout=timeout)
             loc.click(timeout=timeout)
             return True
-        except Cancelled:
+        except (Cancelled, FlowError):
             raise
-        except Exception:
+        except Exception as e:
+            if self._closed(e):
+                raise FlowError(self.CLOSED) from None
             if what:
                 raise FlowError(f"Tidak menemukan {what} di Flow.")
             return False
@@ -1404,7 +1426,10 @@ class FlowRunner:
 
     def add_ingredients(self, images):
         """Lampirkan gambar ke kotak prompt sebagai bahan, sesuai urutan (maks. max_inputs())."""
-        imgs = list(images)[:self.max_inputs()]
+        # nama file sama = gambar sama (nama berbasis hash isi): aset yang sudah dipilih hilang dari pemilih Flow,
+        # jadi pilihan kedua dengan nama yang sama pasti gagal "tidak ditemukan"
+        seen = set()
+        imgs = [p for p in images if not (Path(p).name in seen or seen.add(Path(p).name))][:self.max_inputs()]
         if len(imgs) > 1 and self.cfg.get("upload_together", True):
             # Semua gambar diunggah SEKALIGUS (input file Flow menerima banyak file) → proses unggah ±10 dtk per
             # gambar berjalan bersamaan. Pemilih aset hanya bisa memilih 1 aset per klik, jadi tiap gambar
@@ -1586,10 +1611,12 @@ class FlowRunner:
         while time.time() < end:
             self.check()
             now = Counter(fail_fn())
+            if now - snap:
+                # kegagalan BARU (juga kalau pesannya lain, mis. sibuk → aktivitas tidak biasa) → jangan masuk patokan;
+                # kartu lama yang sudah hilang dibuang dari patokan (snap & now)
+                return snap & now
             if now[text] < cur:
                 return now        # diganti di tempat: kegagalan berikutnya menaikkan hitungan lagi
-            if now - snap:
-                return snap       # kegagalan baru sudah muncul → biarkan terdeteksi di putaran berikutnya
             time.sleep(1)
         return snap
 
