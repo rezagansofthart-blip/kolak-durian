@@ -212,6 +212,7 @@ Domain lain di hosting yang sama (`rizrezsuf.my.id`, `varatisan`) **jangan disen
 | `lib.php` | Baca/tulis JSON, pengaturan bawaan, deteksi installer terbaru di `dl/<token>/`. |
 | `publish.php` | Penanda versi dari luar (pakai `publish_token`). |
 | `setup.php` | Sekali pakai untuk pemasangan baru; **hapus dari server setelah dipakai**. |
+| `data/geo.json` | Perkiraan lokasi per IP (kota/provinsi + provider) untuk kolom "IP & lokasi" di tabel Perangkat. Lihat bagian 45. |
 | `data/`, `dl/` | Data asli & installer. **Hanya ada di hosting**, dikunci `.htaccess`, tidak boleh masuk repo. |
 
 Protokol yang dipakai aplikasi (jangan diubah tanpa menjaga kompatibilitas versi lama):
@@ -267,6 +268,16 @@ menambal file secara otomatis.
   `ui["claim_buttons"]` ("Klaim poin bonus", "Claim bonus points", ...) pada pop-up yang membicarakan poin, lalu
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
+
+## 45. Perkiraan lokasi dari IP di dashboard (server saja, tanpa versi aplikasi baru)
+
+- Kolom Perangkat "IP & lokasi": kota/provinsi (+ negara kalau bukan Indonesia) dan provider internet, dari IP
+  terakhir yang dicatat `api.php`. **Aplikasi tidak diubah** dan tidak meminta izin lokasi apa pun.
+- Dicari di `admin.php` SETELAH kunci data dilepas (`geo_for_devices`): ipwho.is (HTTPS, tanpa kunci), cadangan
+  free.freeipapi.com. Maks. 8 IP baru per buka dashboard, batas 6 dtk; disimpan di `data/geo.json` per IP
+  (berhasil 30 hari, gagal 6 jam, maks. 2000 entri). IP lokal/privat dilewati.
+- Ketelitian tingkat kota, bisa meleset (internet seluler) dan tidak berguna dengan VPN. Data lokasi termasuk data
+  pribadi (UU PDP) → hanya untuk pemilik, jangan dikirim ke aplikasi atau ke pihak lain, jangan masuk repo.
 
 ## 44. Perbaikan audit pipeline Flow 1.20.2 (1.20.3)
 
