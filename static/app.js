@@ -276,8 +276,15 @@ async function importZip(f) {
     const left = (p.scene_orders || []).filter((o) => !done.has(o));
     if (p.existing_jobs && !left.length) { toast(`Semua scene “${p.title}” sudah diimpor (${p.existing_jobs} video). Hapus kartu video lama sebelum mengimpor ulang.`, "err"); return; }
     const orders = p.scene_orders || [];
-    // bawaan: dari scene pertama yang belum diimpor sampai scene terakhir (impor bertahap untuk proyek panjang)
-    ui.zip = { file: f, preview: p, from: left.length ? left[0] : orders[0] || 1, to: orders[orders.length - 1] || p.scenes };
+    // bawaan: rentang berurutan PERTAMA yang belum diimpor (1–50 kalau 51–100 sudah; 12–12 kalau hanya scene 12
+    // yang dihapus), supaya rentang bawaan tidak pernah bentrok dengan scene yang sudah diimpor
+    let to = left.length ? left[0] : orders[orders.length - 1] || p.scenes;
+    if (left.length) {
+      for (let i = orders.indexOf(left[0]); i < orders.length && !done.has(orders[i]); i++) to = orders[i];
+    }
+    ui.zip = { file: f, preview: p, from: left.length ? left[0] : orders[0] || 1, to };
+    $("#zipFrom").value = ui.zip.from;   // ZIP baru: isi ulang walau kolomnya sedang fokus
+    $("#zipTo").value = ui.zip.to;
     setSeg("quality", p.quality);
     renderZip();
     toast(`ZIP “${p.title}” siap. Pilih 360p / 720p lalu tekan Generate.`, "ok");
@@ -584,7 +591,8 @@ function openVideo(file, caption) {
 }
 
 function openPlayer(j) {
-  openVideo(j.video_file, j.prompt.split("\n")[0]);
+  // judul pemutar = baris pertama prompt; kartu ringkas memotong prompt 400 karakter → beri tanda "…"
+  openVideo(j.video_file, j.prompt.split("\n")[0] + (j.prompt_cut && !j.prompt.includes("\n") ? "…" : ""));
 }
 
 function matchFilter(j) {
@@ -706,12 +714,23 @@ function renderResults(st) {
   const box = $("#results");
   const rank = (j) => (RUN.includes(j.status) ? 0 : j.status === "queued" ? 1 : 2);
   const sceneNo = (j) => j.scene_order ?? (String(j.scene_id || "").match(/\d+/) ? +String(j.scene_id).match(/\d+/)[0] : null);
-  const jobs = st.jobs.filter(matchFilter).sort((a, b) => {
+  // Scene satu proyek ZIP tampil berkelompok (urut nomor scene); kelompok & kartu lain diurut terbaru dulu.
+  // Waktu kelompok = kartu terbaru di proyek itu (per peringkat), supaya urutan tetap konsisten (transitif) walau
+  // satu scene di-"Ulangi" dan waktunya jadi paling baru — dulu kartu bisa teracak.
+  const filtered = st.jobs.filter(matchFilter);
+  const groupTime = new Map();
+  for (const j of filtered) {
+    if (!j.project_id || sceneNo(j) == null) continue;
+    const key = `${rank(j)}|${j.project_id}`;
+    groupTime.set(key, Math.max(groupTime.get(key) ?? -Infinity, j.created));
+  }
+  const when = (j) => (j.project_id && sceneNo(j) != null ? groupTime.get(`${rank(j)}|${j.project_id}`) : j.created);
+  const jobs = filtered.sort((a, b) => {
     if (rank(a) !== rank(b)) return rank(a) - rank(b);
     if (rank(a) === 1) return a.created - b.created;           // antrean: terlama dulu
-    // scene dari project ZIP yang sama → urut sesuai nomor; sisanya terbaru dulu
-    if (a.project_id && a.project_id === b.project_id && sceneNo(a) != null && sceneNo(b) != null) return sceneNo(a) - sceneNo(b);
-    return b.created - a.created;
+    const grouped = (j) => j.project_id && sceneNo(j) != null;
+    if (grouped(a) && grouped(b) && a.project_id === b.project_id) return sceneNo(a) - sceneNo(b) || b.created - a.created;
+    return (when(b) - when(a)) || String(a.project_id || a.id).localeCompare(String(b.project_id || b.id));
   });
   $("#emptyState").classList.toggle("hidden", jobs.length > 0 || (st.merges || []).length > 0);
   if (!jobs.length) {
@@ -1218,6 +1237,7 @@ document.addEventListener("click", async (e) => {
       return;
     }
     if (a === "add-account") openAdd();
+    if (a === "stop-rest") { await post("/api/worker/stop-rest", {}); toast("Jeda aman dihentikan. Antrean lanjut sekarang.", "ok"); refresh(); return; }
     if (a === "upload-zip") $("#zipInput").click();
     if (a === "close-modal") $("#addModal").classList.add("hidden");
     if (a === "confirm-add") {
@@ -1341,8 +1361,9 @@ $("#settingsForm").addEventListener("submit", async (e) => {
     if (el.type === "number" && el.value.trim() === "") return;   // kosong → nilai lama tetap dipakai (bukan 0)
     body[el.name] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
   });
-  body.default_duration_sec = Math.min(15, Math.max(1, body.default_duration_sec || 10));
-  body.max_parallel = Math.min(6, Math.max(1, body.max_parallel || 1));
+  // kolom dikosongkan → tidak dikirim (nilai lama tetap), bukan diam-diam jadi 10 / 1
+  if (body.default_duration_sec !== undefined) body.default_duration_sec = Math.min(15, Math.max(1, body.default_duration_sec || 10));
+  if (body.max_parallel !== undefined) body.max_parallel = Math.min(6, Math.max(1, body.max_parallel || 1));
   // pastikan model default ada di daftar & punya biaya
   const cur = ui.state?.config || ui.settings;
   if (!cur) { toast("Tunggu pengaturan selesai dimuat, lalu coba lagi.", "err"); return; }
@@ -1393,6 +1414,7 @@ function render(st) {
   $("#chipQueue").textContent = w.rest_until
     ? `${w.queued} · jeda s/d ${new Date(w.rest_until * 1000).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}`
     : w.queued;
+  $("#restStop").classList.toggle("hidden", !w.rest_until);
   $("#chipCredits").textContent = t.credits ?? "—";
   setT("#chipDone", done);
   setT("#chipReady", ready);

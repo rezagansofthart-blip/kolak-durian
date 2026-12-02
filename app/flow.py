@@ -287,6 +287,10 @@ def parse_reset(text, now=None):
             dt = dt.replace(year=now.year + 1)
         except ValueError:   # 29 Februari di tahun berikutnya yang bukan kabisat
             dt = dt.replace(year=now.year + 1, day=28)
+    if dt <= now:
+        # Jam reset dari Flow sudah lewat (jam PC lebih cepat / Flow telat reset): jangan kembalikan waktu lampau,
+        # karena akun langsung diaktifkan lagi lalu Chrome akun kosong dibuka berulang. Coba lagi 15 menit lagi.
+        dt = now + timedelta(minutes=15)
     return dt.timestamp()
 
 
@@ -1169,11 +1173,9 @@ class FlowRunner:
         return re.compile("|".join(re.escape(t) for t in labels), re.I)
 
     def _picker_open(self):
-        op = self.p.get_by_role("button").filter(has_text=self._upload_media_rx())
-        try:
-            return op.count() > 0 and op.first.is_visible()
-        except Exception:
-            return False
+        # tombol "Upload media" yang TERLIHAT (dulu hanya yang pertama dicek: kalau yang pertama tersembunyi,
+        # pemilih yang masih terbuka dianggap sudah tertutup)
+        return self._picker_upload_button() is not None
 
     def _upload_via_picker(self, path):
         """Unggah 1 gambar lewat jendela pemilih aset Flow. Dipercepat (1.17.11): status unggahan diperiksa
@@ -1193,16 +1195,19 @@ class FlowRunner:
             old_imgs = set()
         chosen = False
         for attempt in range(2):
+            consented = False
             try:
                 with self.p.expect_file_chooser(timeout=15000) as fc:
                     btn.click()
                     time.sleep(0.3)
-                    self.accept_upload_consent()  # kalau dialog muncul sebelum jendela pilih file
+                    consented = self.accept_upload_consent()  # kalau dialog muncul sebelum jendela pilih file
                 fc.value.set_files(str(path))
                 chosen = True
                 break
             except Exception as e:
-                if attempt == 0 and self.accept_upload_consent():
+                # dialog persetujuan sudah ditutup di dalam blok di atas (lalu Flow tidak membuka pemilih file):
+                # klik tombol unggah sekali lagi
+                if attempt == 0 and (consented or self.accept_upload_consent()):
                     btn = self._picker_upload_button() or btn
                     continue
                 raise FlowError(f"Gagal membuka jendela upload: {str(e).splitlines()[0]}")
@@ -1212,6 +1217,7 @@ class FlowRunner:
         t0 = time.time()
         end = t0 + 60
         selected = False
+        selected_at = 0.0
         while time.time() < end:
             self.check()
             time.sleep(0.4)
@@ -1223,6 +1229,8 @@ class FlowRunner:
             if not self._picker_open():
                 time.sleep(0.3)
                 return
+            if selected and time.time() - selected_at > 5 and self._picker_confirm() is None:
+                selected = False   # klik pilih aset tidak terdaftar (pemilih masih terbuka): klik lagi
             if not selected:
                 # Pilih aset BARU (gambar yang belum ada sebelum unggah). Di Flow asli unggahan butuh ±10 dtk dan
                 # pemilih tidak menutup sendiri; aset lama di daftar tidak boleh terpilih. Hanya kalau sebelumnya
@@ -1240,7 +1248,7 @@ class FlowRunner:
                     try:
                         imgs.nth(idx).click()
                         time.sleep(0.4)
-                        selected = True
+                        selected, selected_at = True, time.time()
                     except Exception:
                         pass
                 if not selected:
@@ -1286,15 +1294,16 @@ class FlowRunner:
         if btn is None:
             raise FlowError("Tombol 'Upload media' di jendela pemilih aset tidak ditemukan.")
         for attempt in range(2):
+            consented = False
             try:
                 with self.p.expect_file_chooser(timeout=15000) as fc:
                     btn.click()
                     time.sleep(0.3)
-                    self.accept_upload_consent()
+                    consented = self.accept_upload_consent()
                 fc.value.set_files([str(x) for x in paths])
                 break
             except Exception as e:
-                if attempt == 0 and self.accept_upload_consent():
+                if attempt == 0 and (consented or self.accept_upload_consent()):
                     btn = self._picker_upload_button() or btn
                     continue
                 raise FlowError(f"Gagal membuka jendela upload: {str(e).splitlines()[0]}")
@@ -1602,6 +1611,9 @@ class FlowRunner:
                 if kind in ("unusual", "busy") and clicks < maxn and \
                         self._click_tile_retry(self.ui["tile"], text, kind, self._fail_texts, clicks + 1, maxn):
                     clicks += 1
+                    # Kartu gagal lama bisa tetap ada setelah ↻ (Flow membuat kartu baru): hitung ulang supaya yang
+                    # dideteksi berikutnya hanya kegagalan BARU, bukan kartu lama yang sama.
+                    before = Counter(self._fail_texts())
                     continue
                 self.snap()
                 raise FlowRejected(kind, fail_message(kind, text), text)
@@ -1770,6 +1782,7 @@ class FlowRunner:
                 if kind in ("unusual", "busy") and clicks < maxn and \
                         self._click_tile_retry(self.ui["image_tile"], text, kind, img_fails, clicks + 1, maxn):
                     clicks += 1
+                    fails_before = Counter(img_fails())   # lihat wait_for_video
                     continue
                 self.snap()  # sebelum project dihapus, supaya screenshot menampilkan kartu yang ditolak
                 self.cleanup_project()  # project gagal tidak berguna → hapus supaya tidak menumpuk

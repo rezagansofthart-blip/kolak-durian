@@ -8,9 +8,9 @@ if ((int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 12 * 1048576) {
     json_out(['ok' => false, 'error' => 'Kiriman terlalu besar.'], 413);
 }
 
-$action = $_GET['action'] ?? $_POST['action'] ?? 'check';
 $in = $_POST;
 if (empty($in)) { $raw = file_get_contents('php://input'); $j = json_decode($raw ?: 'null', true); if (is_array($j)) $in = $j; }
+$action = (string)($_GET['action'] ?? $in['action'] ?? 'check');   // setelah isi JSON dibaca
 
 $device_id = strtolower(trim((string)($in['device_id'] ?? '')));
 $name      = mb_substr(trim((string)($in['name'] ?? '')), 0, 120);
@@ -61,6 +61,9 @@ if ($action === 'license') {
 if ($action === 'log') {
     if (!isset($devices[$device_id])) json_out(['ok' => false, 'error' => 'Perangkat belum terdaftar.'], 403);
     if (!empty($devices[$device_id]['terminated'])) json_out(['ok' => false, 'error' => 'Akses perangkat ini dihentikan.'], 403);
+    // mode lisensi: perangkat tanpa lisensi yang sah tidak boleh mengisi log (bisa menggusur log pengguna asli)
+    if (device_access($s, $devices[$device_id], $licenses, $device_id)[0] !== '')
+        json_out(['ok' => false, 'error' => 'Perangkat ini belum diizinkan.'], 403);
     $last = device_logs($device_id)[0]['ts'] ?? 0;
     if ($last > $now - 60) json_out(['ok' => false, 'error' => 'Tunggu sebentar sebelum mengirim log lagi.'], 429);
     $gz = base64_decode((string)($in['data'] ?? ''), true);
@@ -80,6 +83,8 @@ if ($action === 'report') {
     // aplikasi asli selalu memanggil check dulu → perangkat tak terdaftar / diputus tidak boleh menulis laporan
     if (!isset($devices[$device_id])) json_out(['ok' => false, 'error' => 'Perangkat belum terdaftar.'], 403);
     if (!empty($devices[$device_id]['terminated'])) json_out(['ok' => false, 'error' => 'Akses perangkat ini dihentikan.'], 403);
+    if (device_access($s, $devices[$device_id], $licenses, $device_id)[0] !== '')
+        json_out(['ok' => false, 'error' => 'Perangkat ini belum diizinkan.'], 403);
     $reports = load_json('reports', []);
     $list = $reports[$device_id] ?? [];
     $ref = mb_substr((string)($in['ref'] ?? ''), 0, 64);

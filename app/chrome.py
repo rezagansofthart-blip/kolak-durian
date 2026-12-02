@@ -199,7 +199,7 @@ def open_for_login(cfg, prof_id, profile_dir, url):
             reserved = {
                 port for pid, port in LOGIN_PORTS.items()
                 if pid in _LOGIN_OPENING or pid in _LOGIN_CLOSING or login_running(pid)
-            }
+            } | _SESSION_PORTS   # port Chrome akun yang sedang dibuka worker (belum tentu sudah terpakai)
             port = _free_port(int(cfg.get("cdp_port", 9333)) + 40, reserved)
             LOGIN_PORTS[prof_id] = port
         _LOGIN_OPENING.add(prof_id)

@@ -131,6 +131,7 @@ def serve(open_window, timeout=TIMEOUT_SEC):
     token = secrets.token_urlsafe(16)
     result = {}
     done = threading.Event()
+    shown = threading.Event()   # halaman pilihan benar-benar dibuka jendela
     page = PAGE.replace("__TOKEN__", json.dumps(token)).encode("utf-8")
     icon = _icon()
 
@@ -148,6 +149,7 @@ def serve(open_window, timeout=TIMEOUT_SEC):
 
         def do_GET(self):
             if self.path == "/":
+                shown.set()
                 self._send(200, page, "text/html; charset=utf-8")
             elif self.path == "/icon.png" and icon:
                 self._send(200, icon, "image/png")
@@ -178,8 +180,12 @@ def serve(open_window, timeout=TIMEOUT_SEC):
             return UNAVAILABLE
         end = time.time() + timeout
         while not done.wait(0.3):
-            if proc.poll() is not None:           # jendela ditutup lewat tombol X → batal
-                return CODES["cancel"]
+            if proc.poll() is not None:
+                # Chrome berhenti sebelum halaman sempat dibuka (gagal start) → dialog Windows biasa sebagai
+                # cadangan. Dulu dianggap "Batalkan" sehingga uninstall batal tanpa pilihan.
+                if not shown.is_set():
+                    return UNAVAILABLE
+                return CODES["cancel"]            # jendela ditutup lewat tombol X → batal
             if time.time() > end:
                 return CODES["cancel"]
         time.sleep(0.8)                            # beri waktu halaman menampilkan pesan terakhir

@@ -244,7 +244,9 @@ def state(view: str = ""):
                        for j in store.jobs), key=lambda j: j["created"], reverse=True)
         merges = sorted((dict(m) for m in store.merges), key=lambda m: m["created"], reverse=True)
         running = set(worker.running_jobs())
-        running_profiles = {j.get("profile_id") for j in jobs if j["id"] in running}
+        # tahap gambar memakai image_profile_id (bukan profile_id) → akun itu juga "Sedang dipakai"
+        running_profiles = {pid for j in jobs if j["id"] in running
+                            for pid in (j.get("profile_id"), j.get("image_profile_id")) if pid}
         profiles = [dict(p, login_open=chrome.login_running(p["id"]), watching=p["id"] in worker.watch_logins,
                          in_use=p["id"] in worker.busy_profiles and p["id"] in running_profiles,
                          cleaning=worker.cleaning.get(p["id"]))
@@ -406,6 +408,10 @@ def update_install():
     up = (st or {}).get("update") or {}
     if not st.get("allowed", True) or not up.get("url"):
         raise HTTPException(400, "Tidak ada update atau tautan unduh.")
+    # Installer dijalankan diam-diam (/VERYSILENT): hanya dari server lisensi sendiri lewat HTTPS, sama seperti skill.
+    if not (str(up["url"]).startswith(lic.server_url(get_cfg()) + "/download.php?")
+            and str(up["url"]).startswith("https://")):
+        raise HTTPException(400, "Alamat unduhan update tidak dikenali.")
     with store.lock, _update_lock:
         if UPDATE["state"] in ("downloading", "installing"):
             return {"ok": True, **UPDATE}
@@ -452,6 +458,8 @@ async def import_project(file: UploadFile = File(...), dry_run: bool = False, qu
     try:
         # di thread: menyalin ribuan gambar dari ZIP tidak boleh membekukan UI (polling /api/state)
         return await asyncio.to_thread(_import_parsed, project, cfg, dry_run, quality, scene_from, scene_to)
+    except ZipImportError as e:   # gambar rusak di tengah ZIP: belum ada kartu yang diantrekan
+        raise HTTPException(400, str(e))
     finally:
         close_zip(project)
 
@@ -630,7 +638,7 @@ async def create_job(
     images: List[UploadFile] = File(default=[]),
 ):
     cfg = get_cfg()
-    _check_generation_access(cfg)
+    await asyncio.to_thread(_check_generation_access, cfg)   # cek lisensi = HTTP: jangan bekukan server
     if mode not in ("text", "frames", "ingredients"):
         raise HTTPException(400, "Mode tidak dikenal")
     duration = max(1, min(int(duration), int(cfg.get("max_duration_sec", 15))))
@@ -661,12 +669,17 @@ async def create_job(
         raise HTTPException(400, "Prompt kosong")
     count = max(1, min(int(count), 10))
     created = []
-    for p in prompts:
-        for _ in range(count):
-            j = store.add_job(prompt=p, mode=mode, orientation=orientation, resolution=resolution,
-                              quality=quality, duration=duration, model=model, images=saved)
-            created.append(j)
-            _report_job(cfg, j)  # laporan diam-diam
+    with store.lock:
+        for p in prompts:
+            for _ in range(count):
+                created.append(store.add_job(save=False, prompt=p, mode=mode, orientation=orientation,
+                                             resolution=resolution, quality=quality, duration=duration, model=model,
+                                             images=saved))
+        store.save(force_backup=True)
+    # laporan diam-diam di thread latar (HTTP per kartu tidak boleh membekukan UI), maks. REPORT_KEEP kartu
+    reports = created[-REPORT_KEEP:]
+    threading.Thread(target=lambda: [_report_job(cfg, jj) for jj in reports], daemon=True,
+                     name="report-jobs").start()
     store.log(f"{len(created)} video masuk antrean.")
     return {"created": [j["id"] for j in created]}
 
@@ -690,17 +703,7 @@ def retry_job(jid: str, payload: Optional[dict] = Body(default=None)):
         if _reviewing(j) and not worker.job_active(jid):
             # kartu "Tinjau gambar": "Simpan & coba ulang" = simpan prompt (kalau diubah) lalu setujui gambarnya
             replacement = payload.get("prompt", j.get("prompt_draft")) if payload is not None else j.get("prompt_draft")
-            updates = {"prompt_draft": None}
-            if replacement is not None:
-                prompt = scene_prompt_text(replacement)
-                if prompt != j.get("prompt"):
-                    history = list(j.get("prompt_history") or [])
-                    if j.get("prompt"):
-                        history.append(j["prompt"])
-                    updates.update(prompt=prompt, prompt_history=history[-10:],
-                                   original_prompt=j.get("original_prompt") or j.get("prompt"))
-            store.update_job(jid, **updates)
-            _approve(store.get_job(jid))
+            _approve(j, replacement)
             return {"ok": True, "approved": True}
         if j["status"] not in {"done", "failed", "cancelled"} or worker.job_active(jid):
             raise HTTPException(409, "Tunggu sampai proses video selesai.")
@@ -956,6 +959,9 @@ async def save_scene_images(jid: str, order: str = Form(...), files: List[Upload
             # gambar scene diganti sendiri → dianggap gambar scene yang sudah jadi
             history = [h for h in [job.get("image_file"), *(job.get("image_history") or [])] if h and h != scene_img][:5]
             updates.update(image_file=scene_img, image_history=history, image_status="review" if reviewing else "done")
+        elif not scene_img and job.get("image_file") in current and job.get("image_file") not in names:
+            # slot gambar scene dihapus: filenya ikut dibuang di bawah, jadi kartu tidak boleh menunjuk ke sana lagi
+            updates["image_file"] = None
         store.update_job(jid, **updates)
         _drop_unused_uploads((set(current) | {story}) - set(names))
     return {"ok": True, "images": names}
@@ -996,12 +1002,25 @@ def regenerate_image(jid: str, payload: dict = Body(default={})):
     return {"ok": True}
 
 
-def _approve(job):
-    store.update_job(job["id"], image_status="done", step="Gambar disetujui · menunggu video")
+def _approve(job, replacement=None):
+    """Setujui gambar scene. Prompt yang disimpan sebagai draf saat "Tinjau gambar" ikut dipakai untuk videonya
+    (dulu "Setujui" / "Setujui semua" tetap memakai prompt lama)."""
+    updates = {"image_status": "done", "step": "Gambar disetujui · menunggu video", "prompt_draft": None}
+    replacement = job.get("prompt_draft") if replacement is None else replacement
+    if replacement is not None:
+        prompt = scene_prompt_text(replacement)
+        if prompt != job.get("prompt"):
+            history = list(job.get("prompt_history") or [])
+            if job.get("prompt"):
+                history.append(job["prompt"])
+            updates.update(prompt=prompt, prompt_history=history[-10:],
+                           original_prompt=job.get("original_prompt") or job.get("prompt"))
+    store.update_job(job["id"], **updates)
 
 
 @app.post("/api/jobs/{jid}/image/approve")
 def approve_image(jid: str):
+    _check_generation_access(get_cfg())   # setujui = video mulai dibuat → sama dengan Generate
     with store.lock:
         job = store.get_job(jid)
         if not job or not _reviewing(job):
@@ -1012,6 +1031,7 @@ def approve_image(jid: str):
 
 @app.post("/api/images/approve-all")
 def approve_all_images():
+    _check_generation_access(get_cfg())
     with store.lock:
         jobs = [j for j in store.jobs if _reviewing(j)]
         for job in jobs:
@@ -1142,16 +1162,23 @@ def clean_storage():
     """Bersihkan file yang tidak dipakai lagi. Yang TIDAK disentuh: login akun, video di Downloads,
     dan file milik video yang masih antre/berjalan."""
     stats = {"freed": 0, "skipped_profiles": 0, "orphans": 0}
-    active = [j for j in store.jobs if j["status"] == "queued" or j["status"] in RUNNING_STATES]
-    keep_imgs = {n for j in store.jobs for n in job_image_names(j)}
-    with store.lock:
+    with store.lock:   # snapshot di dalam kunci: worker/impor bisa mengubah daftar kartu bersamaan
+        active = [j for j in store.jobs if j["status"] == "queued" or j["status"] in RUNNING_STATES]
+        keep_imgs = {n for j in store.jobs for n in job_image_names(j)}
         # proyek sudah dihapus → gambar master, gambar referensi & pustakanya ikut dibuang
         keep_imgs |= protected_uploads(prune=True)
-    keep_shots = {j.get("screenshot") for j in store.jobs if j.get("screenshot")}
+        keep_shots = {j.get("screenshot") for j in store.jobs if j.get("screenshot")}
+    fresh = time.time() - 600
     for folder, keep in ((DATA / "uploads", keep_imgs), (DATA / "screenshots", keep_shots)):
         if folder.is_dir():
             for f in folder.iterdir():
-                if f.is_file() and f.name not in keep:
+                # file < 10 menit bisa milik kartu yang sedang dibuat (gambar ZIP disimpan dulu sebelum kartunya
+                # masuk antrean, gambar Flow / screenshot yang baru ditulis worker) → jangan dihapus
+                try:
+                    young = f.stat().st_mtime > fresh
+                except OSError:
+                    continue
+                if f.is_file() and f.name not in keep and not young:
                     stats["freed"] += _remove(f)
     # video internal yang tidak dipakai kartu/gabungan mana pun (mis. video lama sebelum "Ulangi")
     vdir = DATA / "videos"
@@ -1192,8 +1219,11 @@ def clean_storage():
         store.save(force_backup=True)
         store.save_meta(force_backup=True)
         safejson.write_json(DATA / "merges.json", store.merges, force_backup=True)
-    for f in list(DATA.glob("*.json.rusak-*")) + list(DATA.glob(".*.json*.tmp")):
-        stats["freed"] += _remove(f)
+        # file sementara yang masih muda mungkin sedang ditulis thread lain (os.replace) → jangan dihapus
+        stale = time.time() - safejson.STALE_TEMP
+        temps = [f for f in DATA.glob(".*.json*.tmp") if f.exists() and f.stat().st_mtime < stale]
+        for f in list(DATA.glob("*.json.rusak-*")) + temps:
+            stats["freed"] += _remove(f)
     store.log(f"Bersihkan: {stats['freed'] / 1048576:.0f} MB dilepas.")
     return stats
 
@@ -1477,8 +1507,10 @@ def login_profile(pid: str):
         if pid in worker.auto_checking:
             raise HTTPException(409, "Verifikasi akun masih berjalan. Coba buka login lagi setelah selesai.")
         worker.starting_logins.add(pid)
-        if int(prof.get("flow_rejects") or 0) > 0:
-            worker.relogins[pid] = False   # "Login ulang" akun yang ditolak: tunggu pengguna logout dulu
+        if int(prof.get("flow_rejects") or 0) > 0 or prof.get("logged_in"):
+            # "Login ulang" akun yang ditolak / akun yang sudah login (mis. mau ganti akun Google): jendela tidak
+            # ditutup otomatis sampai pengguna benar-benar melewati halaman login Google
+            worker.relogins[pid] = False
     return _open_flow_login(prof, cfg)
 
 
@@ -1621,6 +1653,7 @@ def delete_profile(pid: str, purge: bool = True):
         with store.lock:
             worker.watch_logins.pop(pid, None)
             worker.auto_last.pop(pid, None)
+            worker.relogins.pop(pid, None)
             # Dicatat dulu sebagai "boleh dihapus" sebelum akun dikeluarkan dari daftar. Hanya folder
             # yang tercatat begini yang boleh dihapus otomatis (lihat cleanup_orphan_profiles).
             _queue_profile_folder(folder)
@@ -1713,7 +1746,10 @@ def cleanup_orphan_profiles():
         if not d.is_dir() or not d.name.startswith("profile_") or d.name in known:
             continue
         if d.name not in pending:
-            restored.append(store.restore_profile(d.name, _profile_email(d))["name"])
+            with store.lock:   # akun baru bisa ditambahkan saat Bersihkan berjalan (daftar `known` sudah lama)
+                if any(p.get("dir") == d.name for p in store.profiles):
+                    continue
+                restored.append(store.restore_profile(d.name, _profile_email(d))["name"])
             continue
         size = _dir_size(d)
         if _delete_profile_folder(d, tries=3):
@@ -1738,8 +1774,11 @@ def cleanup_orphan_profiles():
 
 @app.post("/api/profiles/reset-depleted")
 def reset_depleted():
-    for p in store.profiles:
-        store.update_profile(p["id"], depleted=False)
+    with store.lock:
+        for p in store.profiles:
+            # kredit lama ikut dikosongkan: akun dengan kredit 0/20 tetap dilewati pick_profile kalau hanya
+            # 'depleted' yang dinolkan
+            store.update_profile(p["id"], depleted=False, credits=None, reset_at=None)
     return {"ok": True}
 
 
@@ -1816,8 +1855,18 @@ def put_settings(payload: dict = Body(...)):
     updates = {k: _check_setting(k, v) for k, v in payload.items() if k in SETTINGS_KEYS and k not in PROGRAM_KEYS}
     cfg.update(updates)
     save_cfg(cfg)
+    if updates.get("batch_size") == 0:
+        worker.stop_rest()   # Jeda aman dimatikan: jeda yang sedang berjalan ikut berhenti
     store.log("Pengaturan disimpan.")
     return {k: cfg.get(k) for k in SETTINGS_KEYS}
+
+
+@app.post("/api/worker/stop-rest")
+def stop_rest():
+    """Tombol "Lanjut sekarang": akhiri jeda aman yang sedang berjalan."""
+    worker.stop_rest()
+    store.log("Jeda aman dihentikan, antrean lanjut sekarang.")
+    return {"ok": True}
 
 
 # ------------------------------------------------------------------ impor data versi portabel
@@ -1839,9 +1888,12 @@ def import_old_now(payload: dict = Body(default={})):
             raise HTTPException(409, "Masih ada proses berjalan. Coba lagi setelah selesai.")
         worker.pause_dispatch.set()
         try:
+            store.flush()
+            store.freeze()   # setelah ini memori lama tidak boleh menimpa data yang baru diimpor (sampai restart)
             n = migrate.import_old(src, DATA, src.parent / "config.json", CONFIG_PATH)
             _launch_restart()
         except OSError:
+            store.frozen = False
             worker.pause_dispatch.clear()
             raise HTTPException(500, "Impor data atau mulai ulang Kolak Durian gagal.") from None
     store.log(f"{n} akun diimpor dari Kolak Durian versi lama. Aplikasi dimulai ulang…", "success")

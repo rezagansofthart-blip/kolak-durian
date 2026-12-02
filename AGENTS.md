@@ -267,6 +267,53 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 39. Perbaikan audit 1.19.0 (1.19.1)
+
+- **Impor ZIP atomik**: semua gambar dibaca & disimpan dulu (`save_upload`), baru meta + kartu ditulis di dalam
+  `store.lock` (`_commit_v1` / `_commit_v2`). Gambar rusak → `ZipImportError` (HTTP 400), 0 kartu masuk antrean.
+  JANGAN pakai `zf.read()`: `_read_limited()` membaca maks. `limit` byte (zip bomb dengan `file_size` palsu).
+  `_keep_previous(..., data_dir)` membuat ulang referensi/master "done" yang filenya hilang. Schema 1.0 mode `text`
+  boleh tanpa storyboard. Master dari prompt (1.0) hanya dicatat kalau ada scene tahap gambar.
+- **Jeda aman**: dihitung saat Generate video diklik / gambar selesai dibuat (bukan saat klaim). `rest_until()`
+  mengikuti Pengaturan saat itu (0 = langsung berhenti, menit diperkecil = ikut). `POST /api/worker/stop-rest` +
+  tombol "Lanjut sekarang" di kartu Antrean.
+- **Lanjut otomatis**: `image_tried` juga dibersihkan dari akun yang terputus. Chrome tertutup SETELAH klik Generate
+  → gagal + "Unduh ulang" (tidak diulang dari awal = kredit dua kali).
+- **Gabung**: `_normalize_args` memakai `apad=whole_dur=<durasi klip>` (audio lebih pendek tidak memotong video).
+  `apad` tanpa batas + `-shortest` di filter_complex TIDAK berhenti (file membesar sampai disk penuh).
+- **Akun**: `_reset_due` / reset harian juga untuk akun dengan sisa kredit sebagian (kredit → None = dicek ulang);
+  reset-depleted mengosongkan `credits`/`reset_at`. `parse_reset` tidak pernah mengembalikan waktu lampau (+15 menit).
+  Job schema 2.0 yang butuh gambar referensi saat semua akun habis jatah gambar: tetap antre dengan langkah
+  "Menunggu jatah gambar harian". Klik "Login" pada akun yang sudah login tidak ditutup otomatis (bisa ganti akun).
+- **Flow**: setelah ↻ berhasil, kartu gagal dihitung ulang (`before` / `fails_before`); ulang klik unggah setelah
+  dialog persetujuan; `_picker_open()` = `_picker_upload_button() is not None`; aset diklik ulang kalau pemilih tetap
+  terbuka 5 dtk.
+- **Data**: `safejson.read_json` menulis balik hasil pemulihan dari `.bak`. `SAVE_NOW_FIELDS` (prompt, draf, gambar,
+  project_url, flow_video_ready) disimpan langsung. Impor versi lama mempertahankan `device_id`/`license_key`
+  (`migrate.KEEP_META`) dan `store.freeze()` mencegah memori lama menimpa data impor. Bersihkan: snapshot di dalam
+  kunci, file uploads/screenshots < 10 menit & `.tmp` < 60 dtk tidak dihapus; `restore_profile` tidak membuat akun
+  kedua untuk folder yang sama.
+- **Editor**: klip unggahan lama (101, …) yang bentrok dengan scene Studio dipindah otomatis ke > 10.000 beserta
+  rujukannya di draft (`_separate_uploads`). Geser/potong kanan musik yang lebih panjang dari video; teks & fade ikut
+  dirapikan saat kecepatan diubah; volume draf dipasang sebelum Play pertama; mono = stream audio pertama saja.
+- **Lain-lain**: setujui gambar memakai draf prompt + cek lisensi; hapus slot gambar scene mengosongkan `image_file`;
+  akun tahap gambar "Sedang dipakai"; `worker.busy()` ikut tugas antre (cek kredit, unduh ulang, hapus project);
+  POST /api/jobs: cek lisensi & laporan di thread; URL installer update wajib `https://<server lisensi>/download.php?`;
+  installer menghentikan `ffmpeg*.exe` bawaan; uninstall memakai dialog Windows kalau Chrome gagal start; urutan kartu
+  konsisten (waktu kelompok proyek); kolom pengaturan kosong tidak diubah jadi 1/10.
+- **Server** (`server/kt`): `client_ip()` hanya memercayai `CF-Connecting-IP` dari IP Cloudflare (`CF_RANGES`);
+  `login_fails` maks. 500 IP; `log`/`report` hanya untuk perangkat yang lolos `device_access`; `action` dibaca
+  setelah isi JSON.
+- **BUKAN bug (jangan dilaporkan lagi)**:
+  - `start_export` menyimpan draf sebelum `_begin` → yang disimpan memang draf terbaru pengguna (sama dengan simpan
+    otomatis).
+  - `slideText` tepi kiri tidak bisa menghilangkan teks (dibatasi `end - 0,05`).
+  - Pindah proyek / unggah saat ekspor berjalan → server menolak (409, `editor.busy()`), ekspor tetap jalan.
+  - Musik yang dihapus tetap di folder proyek sampai diganti / proyek dihapus: sengaja (hapus saat simpan otomatis
+    bisa membuang musik yang baru diunggah).
+  - Menutup jendela "Login ulang" tanpa logout tetap menolkan hitungan "Ditolak Flow" (keputusan 1.18.3).
+  - Video schema 1.0 mode ingredients tetap maks. 3 lampiran (format 1.0); schema 2.0 sampai 8.
+
 ## 38. Proyek besar 1.000+ scene (1.19.0)
 
 Format `manifest.json` (schema 1.0 & 2.0) TIDAK berubah. Yang berubah hanya batas dan cara aplikasi memprosesnya.
@@ -289,7 +336,8 @@ Format `manifest.json` (schema 1.0 & 2.0) TIDAK berubah. Yang berubah hanya bata
   gambar) kembali antre ("Dilanjutkan otomatis…"), akun yang sedang dipakai dikeluarkan dari `tried_profiles`
   (kalau tidak, akun tunggal langsung "Tidak ada akun"). Yang sudah klik Generate tetap gagal + "Unduh ulang".
 - **Jeda aman** (Pengaturan `batch_size` 0–1000, 0 = mati; `batch_rest_min` 1–240): setelah N generate dimulai,
-  `_claim` berhenti mengambil job sampai `meta.batch.rest_until`; chip antrean menampilkan "jeda s/d HH:MM".
+  `_claim` berhenti mengambil job sampai `meta.batch.rest_until`; chip antrean menampilkan "jeda s/d HH:MM"
+  (cara hitung diperbaiki di 1.19.1, lihat bagian 39).
 - **Gabung panjang** (`merge.py`): klip seragam → concat copy (timeout 3 jam); tidak seragam → setiap klip
   dinormalisasi SENDIRI (`part_NNNNN.mp4`, 48 kHz stereo, timescale 90000) lalu concat copy. Tidak ada lagi satu
   filter_complex dengan ribuan input. Editor: render per scene (`scene-00001.nut`) lalu concat; timeout akhir

@@ -872,9 +872,14 @@
         const musicGain = context.createGain();
         context.createMediaElementSource(video).connect(videoGain).connect(context.destination);
         context.createMediaElementSource(audio).connect(musicGain).connect(context.destination);
+        // volume draf langsung dipasang (dulu gain bawaan 1 = 0 dB terdengar sesaat saat Play pertama,
+        // walau suara dialog diatur −60 dB); musik diatur syncAudio sesuai posisi & fade
+        videoGain.gain.value = active()?.dialogue_volume ?? 1;
+        musicGain.gain.value = 0;
         audioGraph = { context, videoGain, musicGain };
         video.volume = 1;
         audio.volume = 1;
+        syncAudio();
       }
       audioGraph.context.resume().catch(() => {});
     } catch {}
@@ -1101,6 +1106,17 @@
     if (active().music) {
       const track = active().music;
       track.start = Math.min(track.start, Math.max(0, state.end - 0.05));
+      // linimasa jadi lebih pendek: fade tidak boleh lebih panjang dari bagian lagu yang masih terdengar
+      const playable = track.loop ? state.end - track.start
+        : Math.min(state.end - track.start, track.trim_end - track.trim_start);
+      track.fade_in = rounded(Math.min(track.fade_in || 0, Math.max(0, playable)));
+      track.fade_out = rounded(Math.min(track.fade_out || 0, Math.max(0, playable)));
+    }
+    // teks di linimasa ikut dirapikan ke durasi baru (sama dengan yang dilakukan server saat menyimpan)
+    const minimum = Math.min(0.05, state.end);
+    for (const item of active().texts || []) {
+      item.end = rounded(Math.min(item.end, state.end));
+      item.start = rounded(Math.min(item.start, Math.max(0, item.end - minimum)));
     }
     seek(timelineScene(scene.order).start);
     renderAll();
@@ -1304,15 +1320,20 @@
       track.trim_start = rounded(base.trim_start + offset);
     } else if (kind === "right") {
       const baseEnd = base.start + base.trim_end - base.trim_start;
-      const end = snap(baseEnd + delta);
-      track.trim_end = rounded(clamp(base.trim_end + end - baseEnd, base.trim_start + minClip, duration));
+      // Lagu lebih panjang dari video: pegangan kanan terlihat di ujung video, jadi tarikan dihitung dari situ
+      // (dulu dari ujung lagu yang tak terlihat → tarik ke kiri 10 dtk tidak mengubah apa pun di layar).
+      const shown = Math.min(baseEnd, state.end);
+      const end = snap(shown + delta);
+      const trim = end <= shown ? base.trim_start + end - base.start : base.trim_end + end - shown;
+      track.trim_end = rounded(clamp(trim, base.trim_start + minClip, duration));
     } else {
       const length = base.trim_end - base.trim_start;
       const candidate = base.start + delta;
       const nearIn = snap(candidate);
       const nearOut = snap(candidate + length) - length;
       const closest = nearIn !== candidate ? nearIn : nearOut;
-      track.start = rounded(clamp(closest, 0, Math.max(0, state.end - Math.min(length, state.end))));
+      // boleh digeser sampai hampir ujung video (sama dengan kolom "Mulai di linimasa"); sisa lagu terpotong di akhir
+      track.start = rounded(clamp(closest, 0, Math.max(0, state.end - minClip)));
     }
     renderMusicTrack();
     syncAudio();
