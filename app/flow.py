@@ -159,6 +159,9 @@ DEFAULT_UI = {
     "dismiss_buttons": ["Mulai", "Mengerti", "Oke", "OK", "Tutup", "Lewati", "Nanti", "Nanti saja", "Selesai",
                         "Got it", "Get started", "Start", "Dismiss", "Close", "Skip", "Not now", "No thanks",
                         "Tidak, terima kasih"],
+    # Banner cookie di bawah halaman Flow ("flow.google.com menggunakan cookie ..." → Setuju / Tidak, terima kasih).
+    # Selalu dipilih yang MENOLAK (pilihan paling menjaga privasi; permintaan pemilik). "Setuju" tidak pernah diklik.
+    "cookie_reject": ["Tidak, terima kasih", "No thanks", "Tolak semua", "Tolak", "Reject all", "Reject"],
     # Pop-up hadiah harian Flow ("Klaim 20 poin Flow" → "Klaim poin bonus"): diklaim otomatis atas permintaan
     # pemilik akun, karena poinnya gratis dan pop-up ini menutupi halaman. "Lain kali" tidak pernah diklik.
     "claim_buttons": ["Klaim poin bonus", "Klaim poin", "Klaim bonus", "Klaim", "Claim bonus points",
@@ -865,9 +868,48 @@ class FlowRunner:
             time.sleep(0.25)
         return False
 
+    def dismiss_cookie_bar(self):
+        """Banner cookie Flow (divalidasi di Chrome pemilik, Des 2026: div.glue-cookie-notification-bar dengan
+        tombol .glue-cookie-notification-bar__reject "Tidak, terima kasih"). Banner ini menutupi kotak perintah di
+        bawah halaman. Selalu klik tombol MENOLAK; tidak pernah "Setuju". Pilihan disimpan Flow di profil Chrome,
+        jadi biasanya hanya muncul sekali per akun."""
+        try:
+            hit = self.p.evaluate(
+                """(labels) => {
+                  const want = new Set(labels.map(t => t.toLowerCase()));
+                  const vis = e => {
+                    const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+                    return r.width > 0 && r.height > 0 && s.visibility === 'visible' && s.display !== 'none';
+                  };
+                  const bars = [...document.querySelectorAll('.glue-cookie-notification-bar, [class*=cookie-notification]')]
+                    .filter(b => vis(b) && b.getAttribute('aria-hidden') !== 'true'
+                                 && /cookie/i.test(b.innerText || ''));
+                  for (const bar of bars) {
+                    const btns = [...bar.querySelectorAll('button, [role=button], a[role=button]')].filter(vis);
+                    const target = btns.find(b => /__reject/.test(b.className || ''))
+                      || btns.find(b => want.has((b.innerText || '').trim().toLowerCase()));
+                    if (target) { target.click(); return (target.innerText || '').trim() || 'tolak'; }
+                  }
+                  return null;
+                }""",
+                self.ui["cookie_reject"],
+            )
+        except Cancelled:
+            raise
+        except Exception as e:
+            if self._closed(e):
+                raise FlowError(self.CLOSED) from None
+            return False
+        if hit:
+            self.log(f'Banner cookie Flow ditutup ("{hit}").')
+            time.sleep(0.6)
+        return bool(hit)
+
     def dismiss_popups(self, rounds=3):
         """Tutup pop-up perkenalan/pengumuman Flow yang menutupi halaman. Mengembalikan judul yang ditutup."""
         closed = []
+        if self.dismiss_cookie_bar():
+            closed.append("Banner cookie")
         if self._dismiss_changelog():
             closed.append("Log Perubahan")
             self.log('Pop-up Flow ditutup: "Log Perubahan"')
