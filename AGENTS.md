@@ -269,6 +269,13 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 47. Catatan pembaruan rapi (1.20.5)
+
+- `#updateNote` sekarang `<div>` yang diisi `renderUpdateNote()` (hanya `textContent`): baris yang diawali `•`, `- `,
+  `* `, `– ` atau `1. ` jadi daftar, baris lain jadi paragraf (baris pertama tebal kalau ada lebih dari satu baris).
+  Catatan satu baris "Judul • poin • poin" juga dipecah per `•`. Dulu baris baru dari dashboard melebur jadi satu
+  paragraf. Versi aplikasi lama tetap menampilkan satu paragraf.
+
 ## 46. Banner cookie Flow (1.20.4)
 
 - Flow menampilkan banner cookie di bawah halaman (`div.glue-cookie-notification-bar`, tombol
