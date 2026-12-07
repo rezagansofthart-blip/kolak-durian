@@ -427,6 +427,10 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 #sceneSuggestionBox { display: grid; gap: 6px; justify-items: start; }
 #sceneSuggestionBox label { width: 100%; }
 .upd-ver { color: var(--muted); font: 650 12px var(--mono); }
+.upd-note { max-height: 46vh; overflow: auto; font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.upd-note p { margin: 0 0 6px; }
+.upd-note .upd-lead { color: var(--ink, inherit); font-weight: 650; }
+.upd-note ul { margin: 2px 0 6px; padding-left: 18px; display: grid; gap: 5px; }
 .upd-progress { display: grid; gap: 6px; }
 .upd-bar { overflow: hidden; height: 7px; border-radius: 10px; background: var(--quiet); }
 .upd-bar i { display: block; width: 0; height: 100%; background: var(--forest); border-radius: inherit; transition: width .25s linear; }

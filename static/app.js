@@ -5,6 +5,35 @@ const setT = (sel, v) => {
   const element = document.querySelector(sel);
   if (element && element.textContent !== String(v)) element.textContent = v;
 };
+// Catatan pembaruan dari dashboard: baris "• ..." / "- ..." / "* ..." jadi daftar, baris lain jadi paragraf.
+// Catatan yang ditulis dalam satu baris ("Judul • poin 1 • poin 2") juga dipecah per "•". Hanya textContent (aman).
+function renderUpdateNote(text) {
+  const el = document.querySelector("#updateNote");
+  const raw = String(text ?? "");
+  if (!el || el.dataset.raw === raw) return;
+  el.dataset.raw = raw;
+  el.replaceChildren();
+  const lines = raw.replace(/\r\n?/g, "\n").split("\n")
+    .flatMap((line) => line.split(/\s+(?=•)/))
+    .map((line) => line.trim()).filter(Boolean);
+  let list = null, first = true;
+  for (const line of lines) {
+    const m = line.match(/^(?:•\s*|[*\-–]\s+|\d+[.)]\s+)(.*)$/);
+    if (m && m[1]) {
+      if (!list) { list = document.createElement("ul"); el.append(list); }
+      const li = document.createElement("li");
+      li.textContent = m[1];
+      list.append(li);
+    } else {
+      list = null;
+      const p = document.createElement("p");
+      p.textContent = line;
+      if (first && lines.length > 1) p.className = "upd-lead";
+      el.append(p);
+    }
+    first = false;
+  }
+}
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 const ICONS = {
@@ -1560,7 +1589,7 @@ function renderUpdate(L, gateHasPriority = false) {
   const version = up?.version || progress.version;
   setT("#updateTitle", mandatory ? "Pembaruan wajib" : "Pembaruan tersedia");
   setT("#updateVer", version ? `v${version}` : "");
-  setT("#updateNote", up?.changelog || (mandatory ? "Pasang pembaruan untuk melanjutkan menggunakan Kolak Durian." : "Versi baru Kolak Durian siap dipasang."));
+  renderUpdateNote(up?.changelog || (mandatory ? "Pasang pembaruan untuk melanjutkan menggunakan Kolak Durian." : "Versi baru Kolak Durian siap dipasang."));
   const requestError = ui.updateError?.version === version ? ui.updateError?.message : "";
   const error = requestError || (failed ? progress.error || "Pembaruan gagal. Coba pasang lagi." : "");
   setT("#updateErr", !up?.url && !working ? "Tautan pembaruan belum tersedia. Coba lagi setelah tautan tersedia." : error);
