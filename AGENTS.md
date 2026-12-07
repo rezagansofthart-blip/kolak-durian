@@ -269,6 +269,15 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 46. Banner cookie Flow (1.20.4)
+
+- Flow menampilkan banner cookie di bawah halaman (`div.glue-cookie-notification-bar`, tombol
+  `.glue-cookie-notification-bar__accept` "Setuju" dan `.glue-cookie-notification-bar__reject` "Tidak, terima kasih";
+  divalidasi di Chrome pemilik, Des 2026). Banner ini menutupi kotak perintah → job gagal dengan screenshot error.
+- `FlowRunner.dismiss_cookie_bar()` dipanggil di awal `dismiss_popups()`: selalu klik tombol MENOLAK (kelas
+  `__reject`, cadangan teks `ui["cookie_reject"]`). **"Setuju" tidak pernah diklik** (permintaan pemilik + pilihan
+  paling menjaga privasi). Pilihan disimpan Flow di profil Chrome, jadi biasanya sekali per akun.
+
 ## 45. Perkiraan lokasi dari IP di dashboard (server saja, tanpa versi aplikasi baru)
 
 - Kolom Perangkat "IP & lokasi": kota/provinsi (+ negara kalau bukan Indonesia) dan provider internet, dari IP
