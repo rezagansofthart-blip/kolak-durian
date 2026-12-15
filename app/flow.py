@@ -130,7 +130,10 @@ DEFAULT_UI = {
     "reset_label": ".refresh-daily-label",
     "account_email": ".flow-account-panel-overlay .user-email",
     "account_name": ".flow-account-panel-overlay .user-name",
-    "new_project": "button.new-project-button",
+    # Beranda Flow baru (Des 2026, dicek di Chrome pemilik): tombol "add Project baru" ada di grid project di bawah
+    # tab "Project" (button.projects-grid-new-project-button). Tombol lama tetap dicoba.
+    "new_project": "button.projects-grid-new-project-button, button.new-project-button",
+    "home_projects_tab": "button.home-tab-pill:has-text('Project'), button.home-tab-pill:has-text('Projects')",
     "prompt": "div[role='textbox'][contenteditable='true']",
     "settings": "button.settings-trigger-button, button[aria-label='Pemicu setelan'], button[aria-label='Settings trigger']",
     # Mode "Agen" (asisten obrolan) menyembunyikan chip setelan → harus dimatikan dulu
@@ -193,6 +196,11 @@ DEFAULT_UI = {
                           "daily limit", "reached your limit", "limit reached", "quota", "try again tomorrow"],
     "toggle_frame": ["Frame", "Frames"],
     "toggle_ingredients": ["Bahan", "Ingredients", "Ingredient"],
+    # Mode Gambar Flow baru (Des 2026, dicek di Chrome pemilik): rasio = menu tarik-turun
+    # (button.aspect-ratio-menu-trigger aria-label "Rasio aspek: 9:16" → menuitemradio "16:9 Layar lebar" /
+    # "9:16 Story"), bukan tombol radio lagi. Chip setelan lalu berisi "crop_16_9" / "crop_9_16".
+    "image_ratio_menu": ("button.aspect-ratio-menu-trigger, button[aria-label^='Rasio aspek'], "
+                         "button[aria-label^='Aspect ratio']"),
     "toggle_landscape": ["16:9", "Landscape"],
     "toggle_portrait": ["9:16", "Portrait"],
     "toggle_360": ["360p", "360P"],
@@ -798,6 +806,10 @@ class FlowRunner:
             self.visible(self.ui["new_project"], timeout=20000)
             self.dismiss_popups()
         self._close_account_panel() if self.p.locator(self.ui["account_panel"]).count() else None
+        if not self.visible(self.ui["new_project"], timeout=4000):
+            # tombol hanya tampil di tab "Project" beranda (bukan "Alur cepat")
+            self.click_css(self.ui["home_projects_tab"], timeout=3000)
+            self.p.wait_for_timeout(800)
         if not self.click_css(self.ui["new_project"], timeout=15000):
             if not self.click_text(["Project baru", "New project"], roles=("button",), timeout=6000):
                 raise FlowError("Tombol 'Project baru' tidak ditemukan.")
@@ -809,6 +821,10 @@ class FlowRunner:
             # pernah berubah, jadi dulu langkah ini selalu menunggu sampai batas 30 dtk.
             self.p.wait_for_timeout(200)
         self.project_url = self.p.url if "/project/" in self.p.url else None
+        if not self.project_url:
+            # Beranda Flow baru juga punya kotak perintah (agen) → tanpa cek ini prompt video bisa terketik di
+            # beranda dan dikirim ke agen, bukan ke project.
+            raise FlowError("Project Flow baru tidak terbuka setelah tombol 'Project baru' diklik." + self._blocker_note())
         self.dismiss_popups()
         if not self.visible(self.ui["prompt"], timeout=30000):
             self.dismiss_popups()
@@ -1794,7 +1810,11 @@ class FlowRunner:
         if not self.toggle(self.ui["toggle_image"]):
             raise FlowError("Mode Gambar tidak ditemukan di setelan Flow.")
         time.sleep(0.6)
-        self.toggle(self.ui["toggle_landscape"] if orientation == "landscape" else self.ui["toggle_portrait"])
+        want = "16:9" if orientation == "landscape" else "9:16"
+        if self.visible(self.ui["image_ratio_menu"], timeout=1500):
+            self._pick_image_ratio(want)
+        else:   # tampilan lama: rasio berupa tombol radio
+            self.toggle(self.ui["toggle_landscape"] if orientation == "landscape" else self.ui["toggle_portrait"])
         self.toggle(self.ui["toggle_x1"])
         btn = self._visible_css(self.ui["model_button"])
         cur = (btn.inner_text().split("\n")[0] if btn.count() else "").strip()
@@ -1813,12 +1833,41 @@ class FlowRunner:
             trig = self._visible_css(self.ui["settings"]).inner_text().replace("\n", " ")
         if model.lower() not in trig.lower() or not re.search(r"\bx1\b", trig):
             raise FlowError(f"Setelan gambar tidak sesuai (terbaca: {trig}).")
+        ratio_icon = "crop_16_9" if orientation == "landscape" else "crop_9_16"
+        if "crop_" in trig and ratio_icon not in trig:
+            raise FlowError(f"Rasio gambar tidak sesuai (terbaca: {trig}).")
         self.log(f"Setelan Flow (gambar): {trig}")
         self.p.keyboard.press("Escape")
         time.sleep(0.5)
         if self._panel_open():
             self.click_css(self.ui["settings"], timeout=3000)
             time.sleep(0.4)
+
+    def _pick_image_ratio(self, want):
+        """Pilih rasio gambar lewat menu tarik-turun Flow baru. Gagal = FlowError (gambar tidak boleh salah rasio)."""
+        def current():
+            try:
+                return self._visible_css(self.ui["image_ratio_menu"]).get_attribute("aria-label", timeout=2000) or ""
+            except Exception:
+                return ""
+
+        if re.search(r"(?:^|\s)" + re.escape(want) + r"\s*$", current()):
+            return True
+        for _ in range(2):
+            self.check()
+            self.click_css(self.ui["image_ratio_menu"], timeout=5000)
+            time.sleep(0.6)
+            item = self.p.locator("[role=menuitemradio]:visible, [role=menuitem]:visible").filter(
+                has_text=re.compile(r"^\s*" + re.escape(want) + r"\b"))
+            if item.count():
+                item.first.click()
+                time.sleep(0.6)
+            else:
+                self.p.keyboard.press("Escape")   # tutup menu rasio saja; panel setelan tetap terbuka
+                time.sleep(0.4)
+            if re.search(r"(?:^|\s)" + re.escape(want) + r"\s*$", current()):
+                return True
+        raise FlowError(f"Rasio gambar {want} tidak bisa dipilih di Flow (terbaca: {current() or '-'}).")
 
     def generate_image(self, prompt, refs, orientation, dest, timeout_sec=300):
         """Buat 1 gambar (x1) dari prompt + gambar referensi (mis. master), lalu unduh 1K ke dest.
