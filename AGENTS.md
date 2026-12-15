@@ -269,6 +269,22 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 48. Tampilan Flow Des 2026: tombol Project baru & rasio gambar (1.20.6)
+
+Dicek langsung di Chrome pemilik (15 Des 2026), sampai video (Omni 1.2 Flash 360p 3 dtk) dan gambar
+(Nano Banana 2.1) benar-benar jadi; project uji dihapus lagi.
+- Beranda baru: kotak agen di atas, tab "Alur cepat / Project / Academy", tombol `button.projects-grid-new-project-button`
+  ("add Project baru") di grid project. `new_project` memakai selector baru + lama, membuka tab "Project"
+  (`home_projects_tab`) kalau tombolnya belum tampil, dan GAGAL kalau alamat tidak pindah ke `/project/` (kotak agen
+  beranda juga `div[role=textbox]`, jadi tanpa cek ini prompt bisa terkirim ke agen).
+- Mode Gambar: rasio sekarang menu tarik-turun (`button.aspect-ratio-menu-trigger`, aria-label "Rasio aspek: 9:16",
+  `menuitemradio` "16:9 Layar lebar" / "9:16 Story"); `_pick_image_ratio` memilih & memverifikasi, chip setelan
+  berisi `crop_16_9`/`crop_9_16` dan ikut dicek. Ada "Tingkat penalaran" (Rendah/Sedang/Tinggi) — dibiarkan.
+- Tetap sama (dicek): panel setelan video (radio Video/Frame/Bahan/16:9/9:16/360p/720p/x1–x4, slider Durasi),
+  tombol kirim, `flow-video-tile`/`flow-image-tile`, menu "Opsi lainnya" → Download ("360p Ukuran asli",
+  "720p Resolusi ditingkatkan"; gambar "1K Ukuran asli (1K)"), `flow-project-card` + "Hapus project", pop-up
+  log perubahan (iframe changelog, tombol "Mulai").
+
 ## 47. Catatan pembaruan rapi (1.20.5)
 
 - `#updateNote` sekarang `<div>` yang diisi `renderUpdateNote()` (hanya `textContent`): baris yang diawali `•`, `- `,
