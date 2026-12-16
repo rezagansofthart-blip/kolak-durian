@@ -269,6 +269,15 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 49. Tur beranda Flow (1.20.7)
+
+- Sejak 16 Des 2026 beranda Flow menampilkan tur "Welcome to the new Flow homepage" (1/3, tombol "Next"/"Skip")
+  = `div.walkthrough-dialog` + `div.walkthrough-click-shield` yang menahan SEMUA klik (tab "Project" dan tombol
+  "Project baru" tidak bisa diklik → job gagal). Tab bawaan kini "Alur cepat"/"Quick Flows".
+- `FlowRunner.dismiss_walkthrough()`: klik "Skip"/"Lewati" (cadangan "Next" sampai habis, maks. 6 kali), dipanggil di
+  `dismiss_popups()` dan di `new_project()` sebelum & sesudah membuka tab "Project". Dicek di Chrome pemilik: setelah
+  Skip, tur tidak muncul lagi dan Flow mengingat tab "Project". Panel akun & halaman project tidak berubah.
+
 ## 48. Tampilan Flow Des 2026: tombol Project baru & rasio gambar (1.20.6)
 
 Dicek langsung di Chrome pemilik (15 Des 2026), sampai video (Omni 1.2 Flash 360p 3 dtk) dan gambar

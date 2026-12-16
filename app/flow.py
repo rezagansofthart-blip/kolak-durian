@@ -165,6 +165,11 @@ DEFAULT_UI = {
     # Banner cookie di bawah halaman Flow ("flow.google.com menggunakan cookie ..." → Setuju / Tidak, terima kasih).
     # Selalu dipilih yang MENOLAK (pilihan paling menjaga privasi; permintaan pemilik). "Setuju" tidak pernah diklik.
     "cookie_reject": ["Tidak, terima kasih", "No thanks", "Tolak semua", "Tolak", "Reject all", "Reject"],
+    # Tur "Welcome to the new Flow homepage" (Des 2026, dicek di Chrome pemilik): div.walkthrough-dialog dengan
+    # tombol .walkthrough-action-button "Next"/"Skip" + div.walkthrough-click-shield yang menahan SEMUA klik di
+    # beranda (tab "Project" & "Project baru" tidak bisa diklik). Selalu "Skip"; cadangan: "Next" sampai habis.
+    "walkthrough_skip": ["Skip", "Lewati", "Lewatkan"],
+    "walkthrough_next": ["Next", "Berikutnya", "Selanjutnya", "Done", "Selesai", "Got it", "Mengerti", "Oke", "OK"],
     # Pop-up hadiah harian Flow ("Klaim 20 poin Flow" → "Klaim poin bonus"): diklaim otomatis atas permintaan
     # pemilik akun, karena poinnya gratis dan pop-up ini menutupi halaman. "Lain kali" tidak pernah diklik.
     "claim_buttons": ["Klaim poin bonus", "Klaim poin", "Klaim bonus", "Klaim", "Claim bonus points",
@@ -806,10 +811,12 @@ class FlowRunner:
             self.visible(self.ui["new_project"], timeout=20000)
             self.dismiss_popups()
         self._close_account_panel() if self.p.locator(self.ui["account_panel"]).count() else None
+        self.dismiss_walkthrough()   # lapisan tur menahan semua klik di beranda
         if not self.visible(self.ui["new_project"], timeout=4000):
             # tombol hanya tampil di tab "Project" beranda (bukan "Alur cepat")
             self.click_css(self.ui["home_projects_tab"], timeout=3000)
             self.p.wait_for_timeout(800)
+            self.dismiss_walkthrough()
         if not self.click_css(self.ui["new_project"], timeout=15000):
             if not self.click_text(["Project baru", "New project"], roles=("button",), timeout=6000):
                 raise FlowError("Tombol 'Project baru' tidak ditemukan.")
@@ -921,11 +928,47 @@ class FlowRunner:
             time.sleep(0.6)
         return bool(hit)
 
+    _WALKTHROUGH_JS = """([skip, next]) => {
+      const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+      const dlg = [...document.querySelectorAll('.walkthrough-dialog')].find(vis);
+      if (!dlg) return null;
+      const btns = [...dlg.querySelectorAll('button')].filter(vis);
+      const norm = b => (b.innerText || '').trim().toLowerCase();
+      const pick = btns.find(b => skip.includes(norm(b))) || btns.find(b => next.includes(norm(b)))
+                || btns.find(b => /walkthrough-action-button/.test(b.className || ''));
+      if (!pick) return 'tanpa-tombol';
+      pick.click();
+      return (pick.innerText || '').trim() || 'tombol';
+    }"""
+
+    def dismiss_walkthrough(self):
+        """Tutup tur beranda Flow (lihat ui["walkthrough_skip"]). Mengembalikan True kalau ada yang ditutup."""
+        labels = [[t.lower() for t in self.ui["walkthrough_skip"]], [t.lower() for t in self.ui["walkthrough_next"]]]
+        done = False
+        for _ in range(6):   # "Skip" sekali cukup; "Next" bisa 3 langkah
+            try:
+                hit = self.p.evaluate(self._WALKTHROUGH_JS, labels)
+            except Cancelled:
+                raise
+            except Exception as e:
+                if self._closed(e):
+                    raise FlowError(self.CLOSED) from None
+                return done
+            if not hit or hit == "tanpa-tombol":
+                break
+            if not done:
+                self.log(f'Tur beranda Flow ditutup ("{hit}").')
+            done = True
+            time.sleep(0.7)
+        return done
+
     def dismiss_popups(self, rounds=3):
         """Tutup pop-up perkenalan/pengumuman Flow yang menutupi halaman. Mengembalikan judul yang ditutup."""
         closed = []
         if self.dismiss_cookie_bar():
             closed.append("Banner cookie")
+        if self.dismiss_walkthrough():
+            closed.append("Tur beranda")
         if self._dismiss_changelog():
             closed.append("Log Perubahan")
             self.log('Pop-up Flow ditutup: "Log Perubahan"')
