@@ -12,6 +12,7 @@ Elemen penting (lihat config.json -> "flow_ui" untuk mengubahnya tanpa menyentuh
               → pemilih aset → tombol "Upload media"
 - Hasil     : flow-video-tile (img.thumbnail) → tombol "Opsi lainnya" → "Download" → "720p Ukuran asli" / "1080p" / "4K"
 """
+import json
 import re
 from collections import Counter
 import time
@@ -474,8 +475,7 @@ class FlowRunner:
             return False
 
     def open_flow(self):
-        self.check()
-        self.p.goto(self.cfg["flow_url"], wait_until="domcontentloaded", timeout=60000)
+        self._go_home(timeout=60000)
         start = time.time()
         end = start + 40
         while time.time() < end:
@@ -607,8 +607,8 @@ class FlowRunner:
         if not m:
             return False
         pid = m.group(1)
-        self.check()
-        self.p.goto(self.cfg["flow_url"], wait_until="domcontentloaded")
+        self._go_home()
+        self._show_projects(20)
         end = time.time() + 25
         state = None
         while time.time() < end:
@@ -682,7 +682,8 @@ class FlowRunner:
 
     def _still_listed(self, ids, wait=12):
         """Muat ulang beranda Flow, lalu kembalikan id project yang ternyata MASIH ada (= tidak terhapus di server)."""
-        self.p.goto(self.cfg["flow_url"], wait_until="domcontentloaded")
+        self._go_home()
+        self._show_projects(wait)
         end = time.time() + wait
         cards = []
         while time.time() < end:
@@ -737,8 +738,8 @@ class FlowRunner:
             verified[0] = True
             pending.clear()
 
-        self.check()
-        self.p.goto(self.cfg["flow_url"], wait_until="domcontentloaded")
+        self._go_home()
+        self._show_projects(25)
         end = time.time() + max_secs
         empty_rounds = 0
         while time.time() < end and deleted < max_count:
@@ -753,7 +754,8 @@ class FlowRunner:
                 if empty_rounds > 4:
                     break  # gulir 2x + muat ulang 1x + tunggu: tetap kosong → selesai
                 if empty_rounds == 3:
-                    self.p.goto(self.cfg["flow_url"], wait_until="domcontentloaded")
+                    self._go_home()
+                    self._show_projects(15)
                 else:
                     self.p.evaluate(self._SCROLL_JS)
                 time.sleep(3)
@@ -803,31 +805,132 @@ class FlowRunner:
                 self.project_url = None
         return ok
 
-    def new_project(self):
-        if "/project/" in (self.p.url or ""):
-            # tombol 'Project baru' hanya ada di beranda (mis. setelah membuat gambar referensi di sesi yang sama)
+    # Beranda Flow (Des 2026) punya tab "Alur cepat" dan "Project". Tab terakhir DIINGAT per profil Chrome di
+    # localStorage 'flow-home-selected-tab' ({"tab":"quick-flows"|"projects",...}); profil baru mulai di "Alur
+    # cepat" yang TIDAK berisi kartu project maupun tombol 'Project baru'. Dulu tab "Project" baru diklik setelah
+    # menunggu 4 dtk dan hanya 1x (3 dtk): kalau beranda lambat dimuat, klik itu gagal → "Tombol 'Project baru'
+    # tidak ditemukan", dan hapus/cari project tidak menemukan kartu apa pun. Sekarang nilainya ditulis SEBELUM
+    # halaman Flow dimuat (init script), dan _show_projects() tetap mengklik tab-nya kalau masih salah.
+    _HOME_PREFS_JS = """(() => { try {
+        if (location.hostname !== %s) return;
+        const k = 'flow-home-selected-tab';
+        let v = {}; try { v = JSON.parse(localStorage.getItem(k) || '{}') || {}; } catch (e) { v = {}; }
+        if (v.tab !== 'projects') localStorage.setItem(k, JSON.stringify(Object.assign({hasQuickFlowsTab: true}, v, {tab: 'projects'})));
+        if (localStorage.getItem('flow-home-walkthrough-seen') !== 'true') localStorage.setItem('flow-home-walkthrough-seen', 'true');
+    } catch (e) {} })()"""
+
+    _HOME_STATE_JS = """() => {
+        const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+        const np = [...document.querySelectorAll('button.projects-grid-new-project-button, button.new-project-button')].some(vis);
+        const cards = document.querySelectorAll('flow-project-card').length;
+        const tab = [...document.querySelectorAll('button.home-tab-pill')].filter(vis)
+            .find(b => /(^|\\s)(projects?)\\s*$/i.test((b.innerText || '').replace(/\\s+/g, ' ').trim()));
+        const active = tab ? /unelevated|active|selected/.test(String(tab.className)) || tab.getAttribute('aria-selected') === 'true'
+                                                                                   || tab.getAttribute('aria-pressed') === 'true' : false;
+        return {np, cards, tab: !!tab, active};
+    }"""
+    _CLICK_PROJECTS_TAB_JS = """() => {
+        const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+        const tab = [...document.querySelectorAll('button.home-tab-pill')].filter(vis)
+            .find(b => /(^|\\s)(projects?)\\s*$/i.test((b.innerText || '').replace(/\\s+/g, ' ').trim()));
+        if (!tab) return false;
+        tab.click();
+        return true;
+    }"""
+
+    def _prefer_projects_tab(self):
+        """Pasang init script (sekali per halaman) yang memilih tab 'Project' & menandai tur beranda sudah dilihat."""
+        if getattr(self, "_home_prefs_done", False):
+            return
+        self._home_prefs_done = True
+        host = urlparse(self.cfg.get("flow_url") or "").hostname or "flow.google.com"
+        try:
+            self.p.add_init_script(self._HOME_PREFS_JS % json.dumps(host))
+        except Exception:
+            pass   # bukan masalah: _show_projects() tetap mengklik tab-nya
+
+    def _go_home(self, timeout=None):
+        """Buka beranda Flow (dengan tab 'Project' terpilih)."""
+        self.check()
+        self._prefer_projects_tab()
+        kw = {"wait_until": "domcontentloaded"}
+        if timeout:
+            kw["timeout"] = timeout
+        self.p.goto(self.cfg["flow_url"], **kw)
+
+    def _home_state(self):
+        try:
+            return self.p.evaluate(self._HOME_STATE_JS) or {}
+        except Cancelled:
+            raise
+        except Exception as e:
+            if self._closed(e):
+                raise FlowError(self.CLOSED) from None
+            return {}
+
+    def _show_projects(self, wait=25):
+        """Pastikan beranda Flow menampilkan tab 'Project' (kartu project / tombol 'Project baru'). Menunggu beranda
+        selesai dimuat, menutup tur/pop-up, dan mengklik tab 'Project' kalau tab lain yang aktif. True kalau siap."""
+        end = time.time() + wait
+        clicks = 0
+        while True:
             self.check()
-            self.p.goto(self.cfg["flow_url"], wait_until="domcontentloaded")
-            self.visible(self.ui["new_project"], timeout=20000)
-            self.dismiss_popups()
-        self._close_account_panel() if self.p.locator(self.ui["account_panel"]).count() else None
-        self.dismiss_walkthrough()   # lapisan tur menahan semua klik di beranda
-        if not self.visible(self.ui["new_project"], timeout=4000):
-            # tombol hanya tampil di tab "Project" beranda (bukan "Alur cepat")
-            self.click_css(self.ui["home_projects_tab"], timeout=3000)
-            self.p.wait_for_timeout(800)
-            self.dismiss_walkthrough()
-        if not self.click_css(self.ui["new_project"], timeout=15000):
-            if not self.click_text(["Project baru", "New project"], roles=("button",), timeout=6000):
-                raise FlowError("Tombol 'Project baru' tidak ditemukan.")
-        end = time.time() + 30
+            st = self._home_state()
+            if st.get("np") or st.get("cards") or (st.get("tab") and st.get("active")):
+                return True
+            if time.time() > end:
+                return False
+            if self.dismiss_walkthrough():
+                continue
+            if st.get("tab") and not st.get("active") and clicks < 4:
+                try:
+                    if self.p.evaluate(self._CLICK_PROJECTS_TAB_JS):
+                        clicks += 1
+                        self.log("Beranda Flow: tab 'Project' dipilih.")
+                        self.p.wait_for_timeout(800)
+                        continue
+                except Cancelled:
+                    raise
+                except Exception:
+                    pass
+            self.p.wait_for_timeout(400)
+
+    def _wait_project_url(self, sec):
+        end = time.time() + sec
         while "/project/" not in self.p.url and time.time() < end:
             self.check()
             # BUKAN time.sleep: Flow membuka project tanpa memuat ulang halaman (pushState), dan page.url di
             # Playwright (sync) baru diperbarui saat ada panggilan ke browser. Dengan time.sleep alamatnya tidak
             # pernah berubah, jadi dulu langkah ini selalu menunggu sampai batas 30 dtk.
             self.p.wait_for_timeout(200)
-        self.project_url = self.p.url if "/project/" in self.p.url else None
+        return "/project/" in self.p.url
+
+    def new_project(self):
+        if "/project/" in (self.p.url or ""):
+            # tombol 'Project baru' hanya ada di beranda (mis. setelah membuat gambar referensi di sesi yang sama)
+            self._go_home()
+        self._close_account_panel() if self.p.locator(self.ui["account_panel"]).count() else None
+        if not self._show_projects(25):
+            # beranda tidak termuat sempurna (koneksi lambat / Flow tersendat) → muat ulang sekali
+            self.log("Beranda Flow belum menampilkan daftar project → dimuat ulang.", "warn")
+            self._go_home()
+            self._show_projects(15)
+        opened = False
+        for attempt in range(3):
+            # tur/pop-up bisa muncul terlambat dan menahan klik → ditutup, lalu dicoba lagi (maks. 3x)
+            self.dismiss_popups(rounds=1)
+            if not self.click_css(self.ui["new_project"], timeout=5000):
+                if not self.click_text(["Project baru", "New project"], roles=("button",), timeout=1500):
+                    if attempt == 2:
+                        raise FlowError("Tombol 'Project baru' tidak ditemukan." + self._blocker_note())
+                    self._show_projects(4)
+                    continue
+            if self._wait_project_url(20 if attempt < 2 else 30):
+                opened = True
+                break
+            self.log("Project Flow belum terbuka setelah 'Project baru' diklik → dicoba lagi.", "warn")
+            self._show_projects(5)
+        self.project_url = self.p.url if opened else None
         if not self.project_url:
             # Beranda Flow baru juga punya kotak perintah (agen) → tanpa cek ini prompt video bisa terketik di
             # beranda dan dikirim ke agen, bukan ke project.
@@ -1316,6 +1419,8 @@ class FlowRunner:
             old_imgs = set(self.p.evaluate(self._PICKER_IMGS_JS))
         except Exception:
             old_imgs = set()
+        self._upload_errors(mark=True)
+        name = Path(path).name
         chosen = False
         for attempt in range(2):
             consented = False
@@ -1349,6 +1454,9 @@ class FlowRunner:
             if self.click_text(["Pangkas dan simpan", "Crop and save"], roles=("button",), timeout=0):
                 time.sleep(0.8)
                 continue
+            errs = self._upload_errors()
+            if errs and not selected and (any(name in t for t in errs) or not any("." in t for t in errs)):
+                raise self._upload_rejected([name], errs)
             if not self._picker_open():
                 time.sleep(0.3)
                 return
@@ -1399,17 +1507,107 @@ class FlowRunner:
             const pref = t.split('…')[0].trim().split(' ').pop() || '';
             return pref.length >= 6 && n.startsWith(pref);   // nama terpotong: awalan kosong/pendek tidak dihitung
         });
+        const st = rx => names.filter(n => items.some(t => t.includes(n) && rx.test(t)));
         return {open: true, found: names.map(has),
+                uploading: st(/^(mengupload|mengunggah|uploading)\b/i),
+                failed: st(/gagal|failed|error/i),
                 busy: p.querySelectorAll('mat-progress-spinner, [role=progressbar], mat-progress-bar').length};
     }"""
+
+    # Upload yang DITOLAK Flow (diuji Des 2026): snackbar merah <flow-snackbar class="error"> "Gagal mengupload
+    # <nama file>" muncul ±0,5 dtk setelah file dipilih, dan file itu TIDAK pernah muncul di pemilih aset. Dulu
+    # tidak dibaca → aplikasi menunggu 90 dtk penuh untuk tiap job yang memakai gambar itu.
+    # Snackbar yang sudah ada SEBELUM unggahan ditandai (data-kd-seen) lalu diabaikan: yang dihitung hanya elemen
+    # snackbar baru, jadi penolakan kedua dengan teks yang sama (setelah unggah ulang) tetap terbaca.
+    _UPLOAD_ERRORS_JS = """(mark) => [...document.querySelectorAll(
+            'flow-snackbar, mat-snack-bar-container, .mat-mdc-snack-bar-container')]
+        .filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
+        .filter(e => { const old = e.hasAttribute('data-kd-seen'); if (mark) e.setAttribute('data-kd-seen', '1'); return !old; })
+        .map(e => (e.innerText || '').replace(/\\s+/g, ' ').replace(/^(error|warning)\\s+/i, '').replace(/\\s*(Tutup|Close)$/i, '').trim())
+        .filter(t => /gagal (mengupload|mengunggah|upload)|failed to upload|upload failed|couldn.t upload|tidak dapat (mengupload|mengunggah)/i.test(t))"""
+
+    def _upload_errors(self, mark=False):
+        """Pesan 'gagal upload' dari snackbar Flow yang BELUM ditandai. mark=True: tandai semua yang tampil sekarang."""
+        try:
+            return list(dict.fromkeys(self.p.evaluate(self._UPLOAD_ERRORS_JS, bool(mark)) or []))
+        except Cancelled:
+            raise
+        except Exception:
+            return []
+
+    @staticmethod
+    def _upload_rejected(names, texts):
+        """FlowRejected untuk gambar yang upload-nya ditolak Flow (nama file dari pesan snackbar)."""
+        names = list(names) or ["?"]
+        flow_text = "; ".join(texts)
+        which = ", ".join(names)
+        return FlowRejected(
+            "upload",
+            f"Flow menolak upload gambar {which}" + (f' ("{flow_text}")' if flow_text else "") + ". Biasanya karena "
+            "gambarnya ditolak kebijakan Flow (mis. wajah anak/tokoh terkenal), rusak, atau terlalu besar. "
+            "Ganti/buat ulang gambar itu lalu klik Ulangi.",
+            flow_text)
 
     def _upload_many_via_picker(self, paths):
         """Unggah beberapa gambar sekaligus lewat 1 jendela pilih file, lalu tunggu semuanya selesai diproses Flow
         (nama filenya muncul di pemilih aset dan tidak ada indikator unggah). Pemilih tetap terbuka."""
         names = [Path(x).name for x in paths]
+        by_name = {Path(x).name: x for x in paths}
+        self._upload_errors(mark=True)   # snackbar lama (sebelum unggah ini) tidak dihitung
+        self._pick_files(paths)
+        self.log(f"{len(paths)} gambar diunggah sekaligus.")
+        retried = False
+        end = time.time() + 90
+        ready_since = None
+        st = {}
+        while time.time() < end:
+            self.check()
+            self.p.wait_for_timeout(400)
+            if self.accept_upload_consent():
+                continue
+            self.click_text(["Pangkas dan simpan", "Crop and save"], roles=("button",), timeout=0)
+            st = self.p.evaluate(self._ASSET_STATE_JS, names)
+            errs = self._upload_errors()
+            found = st.get("found") or [False] * len(names)
+            # gambar yang ditolak: disebut di snackbar 'Gagal mengupload …' / berstatus gagal di pemilih, dan
+            # belum ada di daftar aset (yang sudah selesai tidak dihitung walau namanya mirip)
+            bad = [n for n, ok in zip(names, found)
+                   if (n in (st.get("failed") or []) or any(n in t for t in errs)) and not (ok and n not in (st.get("uploading") or []))]
+            if errs and not bad and not any(any(n in t for n in names) for t in errs):
+                # pesan gagal tanpa nama file: hanya dipercaya kalau masih ada gambar yang belum muncul
+                bad = [n for n, ok in zip(names, found) if not ok]
+            if bad:
+                if not retried and st.get("open", True):
+                    # bisa jadi gangguan sesaat: unggah ulang SEKALI hanya gambar yang ditolak
+                    retried = True
+                    self.log(f"Flow menolak upload {', '.join(bad)} ({'; '.join(errs) or 'gagal'}) → diunggah ulang 1x.",
+                             "warn")
+                    self.p.wait_for_timeout(1500)
+                    self._upload_errors(mark=True)
+                    self._pick_files([by_name[n] for n in bad])
+                    end = max(end, time.time() + 60)
+                    ready_since = None
+                    continue
+                raise self._upload_rejected(bad, errs)
+            if not st.get("open"):
+                return  # pemilih tertutup sendiri
+            if all(found) and not st.get("busy"):
+                ready_since = ready_since or time.time()
+                if time.time() - ready_since >= 0.5:  # stabil sebentar
+                    return
+            else:
+                ready_since = None
+        missing = [n for n, ok in zip(names, (st or {}).get("found") or []) if not ok]
+        still = [n for n in (st or {}).get("uploading") or [] if n in missing]
+        raise FlowError("Upload gambar tidak selesai dalam 90 detik" + (f" ({', '.join(missing)})" if missing else "")
+                        + (". Flow masih mengunggahnya: koneksi internet mungkin lambat." if still else "."))
+
+    def _pick_files(self, paths):
+        """Klik 'Upload media' di pemilih aset yang terbuka lalu pilih file-file ini (1 jendela pilih file)."""
         end = time.time() + 25
         btn = None
         while time.time() < end and btn is None:
+            self.check()
             self.accept_upload_consent()
             btn = self._picker_upload_button()
             if btn is None:
@@ -1424,33 +1622,12 @@ class FlowRunner:
                     time.sleep(0.3)
                     consented = self.accept_upload_consent()
                 fc.value.set_files([str(x) for x in paths])
-                break
+                return
             except Exception as e:
                 if attempt == 0 and (consented or self.accept_upload_consent()):
                     btn = self._picker_upload_button() or btn
                     continue
                 raise FlowError(f"Gagal membuka jendela upload: {str(e).splitlines()[0]}")
-        self.log(f"{len(paths)} gambar diunggah sekaligus.")
-        end = time.time() + 90
-        ready_since = None
-        st = {}
-        while time.time() < end:
-            self.check()
-            self.p.wait_for_timeout(400)
-            if self.accept_upload_consent():
-                continue
-            self.click_text(["Pangkas dan simpan", "Crop and save"], roles=("button",), timeout=0)
-            st = self.p.evaluate(self._ASSET_STATE_JS, names)
-            if not st.get("open"):
-                return  # pemilih tertutup sendiri
-            if all(st.get("found") or [False]) and not st.get("busy"):
-                ready_since = ready_since or time.time()
-                if time.time() - ready_since >= 0.8:  # stabil sebentar
-                    return
-            else:
-                ready_since = None
-        missing = [n for n, ok in zip(names, (st or {}).get("found") or []) if not ok]
-        raise FlowError("Upload gambar tidak selesai dalam 90 detik" + (f" ({', '.join(missing)})." if missing else "."))
 
     def _choose_asset(self, name, timeout=20):
         """Di pemilih aset yang terbuka: klik aset bernama `name` lalu 'Tambahkan ke perintah'."""
@@ -1916,12 +2093,7 @@ class FlowRunner:
         """Buat 1 gambar (x1) dari prompt + gambar referensi (mis. master), lalu unduh 1K ke dest.
         Tiap gambar di project Flow sendiri. Tombol 'Project baru' hanya ada di beranda Flow, jadi kalau
         sesi masih di dalam project (mis. baru membuat gambar master) → kembali ke beranda dulu."""
-        if "/project/" in (self.p.url or ""):
-            self.check()
-            self.p.goto(self.cfg["flow_url"], wait_until="domcontentloaded")
-            self.visible(self.ui["new_project"], timeout=20000)
-            self.dismiss_popups()
-        self.new_project()
+        self.new_project()   # dari dalam project: new_project() kembali ke beranda dulu
         self.apply_image_settings(orientation)
         if refs:
             self.add_ingredients(refs)
@@ -2007,9 +2179,9 @@ class FlowRunner:
         """Cari project yang dibuat untuk sebuah job dari daftar di halaman awal Flow.
         Project dibuat beberapa detik–menit setelah job mulai, jadi dipilih judul (jam:menit) terdekat
         sesudah waktu mulai job (maks. 15 menit). Mengembalikan alamat project atau None."""
-        self.check()
-        self.p.goto(self.cfg["flow_url"], wait_until="domcontentloaded")
-        self.visible(self.ui["project_link"], timeout=20000)
+        self._go_home()
+        self._show_projects(25)
+        self.visible(self.ui["project_link"], timeout=10000)
         self.dismiss_popups()
         cards = self.p.locator(self.ui["project_card"])
         best = None

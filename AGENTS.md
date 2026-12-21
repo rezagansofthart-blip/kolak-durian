@@ -269,6 +269,27 @@ menambal file secara otomatis.
   menutup konfirmasinya ("... berhasil diklaim" → Oke). Atas permintaan pemilik: poinnya gratis dan pop-up ini
   menutupi halaman sehingga generate gagal. "Lain kali" tidak pernah diklik; panel akun tidak disentuh.
 
+## 50. Project tidak ditemukan & upload yang ditolak (1.20.8)
+
+Dari log pemilik (21 Des 2026, sejak 1.20.7): 26× "Tombol 'Project baru' tidak ditemukan" dan 21× "Upload gambar tidak
+selesai dalam 90 detik" (selalu file `*_char_02.png` yang sama). Keduanya dicek di Chrome pemilik.
+- **Tab beranda disimpan di localStorage**: `flow-home-selected-tab` = `{"tab":"quick-flows"|"projects",
+  "hasQuickFlowsTab":true}`, tur = `flow-home-walkthrough-seen` = `"true"`. Di tab "Alur cepat" ada 0
+  `flow-project-card` dan tidak ada tombol "Project baru" → hapus/cari project juga tidak menemukan apa pun.
+  Dulu tab "Project" baru diklik 1x setelah 4 dtk; kalau beranda lambat dimuat, klik itu meleset.
+- `FlowRunner._go_home()` (semua `goto(flow_url)`) memasang init script `_HOME_PREFS_JS` (sekali per halaman, hanya
+  untuk host `flow_url`) yang menulis tab "projects" + tur sudah dilihat SEBELUM halaman dimuat (terbukti di Flow asli:
+  muat ulang langsung di tab Project). `_show_projects(wait)` tetap menunggu kartu/tombol, menutup tur, dan mengklik
+  tab "Project" kalau perlu. Dipakai di `new_project`, `delete_project`, `_still_listed`, `delete_all_projects`,
+  `find_project`. `new_project`: beranda tidak siap → muat ulang 1x; klik "Project baru" maks. 3x.
+- **Upload ditolak**: Flow menampilkan `<flow-snackbar class="error">` "Gagal mengupload <nama file>" ±0,5 dtk setelah
+  file dipilih dan file itu tidak pernah masuk pemilih aset (diuji dengan file rusak). Item yang sedang diunggah
+  bertuliskan "Mengupload <nama>" (+ progress bar), sehat selesai ±7 dtk. `_upload_errors()` membaca snackbar baru
+  (yang lama ditandai `data-kd-seen`); `_upload_many_via_picker` mengunggah ulang 1x file yang ditolak lalu melempar
+  `FlowRejected("upload", …)` (nama file + teks asli Flow); `_upload_via_picker` langsung melempar. Job gagal dalam
+  hitungan detik, bukan 90 dtk. Alasan penolakan `char_02` di akun pemilik belum terlihat langsung (file sudah dibersihkan).
+- Jeda 10 dtk setelah unggah + 5 dtk sebelum generate (§28) TIDAK diubah: itu permintaan pemilik, bisa diatur di Pengaturan.
+
 ## 49. Tur beranda Flow (1.20.7)
 
 - Sejak 16 Des 2026 beranda Flow menampilkan tur "Welcome to the new Flow homepage" (1/3, tombol "Next"/"Skip")
